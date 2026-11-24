@@ -4,6 +4,7 @@ Runs only in its dedicated root systemd cgroup after the release operator dispat
 No publication, service/config changes, pruning, or historical path changes occur.
 """
 import ctypes
+import errno
 import base64
 import fcntl
 import hashlib
@@ -33,12 +34,34 @@ TOTAL_LOG_CEILING = 16*1024**2
 RECEIVE_TIMEOUT_SECONDS = 2700
 STAGE_TIMEOUT_SECONDS = 1800
 TRANSPORT_RUNTIME_SECONDS = 7800
+SOURCE_LOCK_WAIT_SECONDS = 600
 captured_log_bytes = 0
 
 
 def identity(s):
     return (s.st_dev, s.st_ino, s.st_mode, s.st_uid, s.st_gid, s.st_nlink,
             s.st_size, s.st_mtime_ns, s.st_ctime_ns)
+
+
+def acquire_transport_lock(path, descriptor, original_identity, wait_seconds=0):
+    """Wait on the original lock inode before admitting any source bytes."""
+    deadline = time.monotonic() + wait_seconds
+    while True:
+        if identity(os.fstat(descriptor)) != original_identity or identity(path.lstat()) != original_identity:
+            raise ValueError('Deployment lock changed before acquisition')
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            remaining = deadline - time.monotonic()
+            if error.errno not in (errno.EAGAIN, errno.EWOULDBLOCK) or remaining <= 0:
+                raise
+            time.sleep(min(0.25, remaining))
+            if time.monotonic() >= deadline:
+                raise
+        else:
+            if identity(path.lstat()) != original_identity or identity(os.fstat(descriptor)) != original_identity:
+                raise ValueError('Deployment lock changed during acquisition')
+            return
 
 
 def bound(path, expected, maximum=2*1024**2):
@@ -535,10 +558,16 @@ def source_receiver_code(receiver_path, receiver_sha, evidence_root):
 
 assert sys.flags.isolated and os.geteuid() == os.getegid() == 0
 os.umask(0o077); resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-plan_path, plan_sha, phase = sys.argv[1:]
+plan_path, plan_sha, phase, *options = sys.argv[1:]
+if options not in ([], ['--source-ready']):
+    raise ValueError('Unknown release transport option')
+source_ready = bool(options)
 assert phase in ('surfaces-stage', 'surfaces-stage-resume', 'preserved-stage-resume', 'preserved-capacity-resume', 'source')
 p = json.loads(bound(plan_path, plan_sha, 65536)); release = p['releaseId']
 release_format = p.get('releaseFormat', 'proofofwork-ui-release-v3')
+if source_ready and (sys.flags.optimize or not sys.dont_write_bytecode or phase != 'source'
+        or release_format != 'proofofwork-ui-release-v6' or 'amoDirectStage' not in p):
+    raise ValueError('Source readiness requires an isolated direct AMO source receiver')
 assert release_format in ('proofofwork-ui-release-v3', 'proofofwork-ui-release-v4', 'proofofwork-ui-release-v5', 'proofofwork-ui-release-v6')
 if 'managedSurfaces' in p:
     expected_surfaces = PAY_SURFACES if release_format == 'proofofwork-ui-release-v6' else PERMISSION_SURFACES if release_format == 'proofofwork-ui-release-v5' else PAGES_SURFACES if release_format == 'proofofwork-ui-release-v4' else SURFACES
@@ -575,7 +604,10 @@ assert lock.resolve() == lock and stat.S_ISREG(before.st_mode)
 assert before.st_uid == before.st_gid == 0 and before.st_nlink == 1 and not before.st_mode & 0o7022
 lock_fd = os.open(lock, os.O_RDONLY | os.O_NOFOLLOW)
 assert identity(os.fstat(lock_fd)) == identity(before) and identity(lock.lstat()) == identity(before)
-fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+if source_ready:
+    acquire_transport_lock(lock, lock_fd, identity(before), SOURCE_LOCK_WAIT_SECONDS)
+else:
+    fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
 installed_admission(*plan_gate(p), lock_fd)
 env = {**ENV, 'POW_UI_DEPLOY_LOCK_FD': str(lock_fd)}
 directory(BASE); directory(ARCHIVES)
@@ -704,6 +736,12 @@ if phase == 'source':
         receiver_code = source_receiver_code(tools / 'stream-ui-bundle.py', p['helperSha256']['receiver'], evidence_root)
         receiver = ['/usr/bin/python3', '-I', '-B', '-c', receiver_code, kind, release,
                     str(part['compressedBytes']), part['sha256'], str(evidence_root)]
+    if direct and source_ready:
+        source_outputs = (source_checkout, input_parent / ('.audit5-stream-source-' + release),
+                          input_parent / ('audit5-stream-source-' + release + '.json'))
+        if any(os.path.lexists(path) for path in source_outputs):
+            raise ValueError('Source intake namespace already occupied')
+        print(f"POW_SOURCE_READY {plan_sha} {part['sha256']}", flush=True)
     run(receiver, 'receiver.log',
          source=sys.stdin.buffer, length=part['compressedBytes'], timeout=RECEIVE_TIMEOUT_SECONDS)
 elif phase == 'surfaces-stage':

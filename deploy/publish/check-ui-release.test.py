@@ -3647,5 +3647,160 @@ class DispatchIntentBoundaryTests(unittest.TestCase):
             self.assertEqual(json.loads(log.with_name(log.name+'.supervision.json').read_bytes())['nativeExitCode'],7)
 
 
+class FreshSourceAdmissionDispatch(unittest.TestCase):
+    plan_sha = '1' * 64
+    payload = b'authentic source fixture\n' * 8192
+    receiver = r"""
+import fcntl,hashlib,json,os,select,struct,sys,termios,time
+mode,plan_sha,source_sha,release=sys.argv[1:]
+ready='POW_SOURCE_READY '+plan_sha+' '+source_sha
+terminal={'ok':True,'releaseId':release,'phase':'source',
+          'evidence':'/var/tmp/proofofwork-deploy/recovery-transport-'+release+'-source-initial',
+          'productionPublished':False,'historicalDeletion':False}
+if mode in ('busy','stderr-spoof'):
+    print(ready,file=sys.stderr,flush=True)
+    if select.select([0],[],[],0.025)[0]: sys.exit(3)
+    sys.exit(1 if mode=='busy' else 0)
+if mode=='stalled':
+    time.sleep(4); sys.exit(2)
+if mode=='noisy':
+    print('x'*800,file=sys.stderr,flush=True); sys.exit(2)
+if mode=='early-terminal':
+    print(json.dumps(terminal),flush=True); sys.exit(0)
+if mode=='wrong-plan': ready=ready.replace(plan_sha,'0'*64)
+if mode=='wrong-source': ready=ready.replace(source_sha,'0'*64)
+if mode=='malformed': ready+=' '
+if mode=='pump-fails': os.close(0)
+def fragment(fd,text):
+    os.write(fd,text.encode())
+    deadline=time.monotonic()+2
+    while struct.unpack('I',fcntl.ioctl(fd,termios.FIONREAD,bytes(4)))[0]:
+        if time.monotonic()>deadline: raise TimeoutError('fixture consumer failed to drain fragment')
+        time.sleep(.001)
+if mode=='fragmented':
+    fragment(1,ready[:9]); fragment(2,'Running as '); fragment(1,ready[9:]+'\n'); fragment(2,'unit: fixture.service\n')
+else:
+    print(ready,flush=True)
+if mode in ('wrong-plan','wrong-source','malformed'): sys.exit(2)
+if mode=='duplicate-ready': print(ready,flush=True)
+if mode!='pump-fails':
+    data=sys.stdin.buffer.read()
+    if hashlib.sha256(data).hexdigest()!=source_sha: sys.exit(5)
+if mode=='wrong-terminal': terminal['historicalDeletion']=True
+if mode=='no-terminal': sys.exit(0)
+line=json.dumps(terminal,sort_keys=True)
+if mode=='fragmented':
+    fragment(1,line[:13]); fragment(2,'Finished with re'); fragment(1,line[13:]+'\n')
+    fragment(2,'sult: success\nMain processes term'); fragment(2,'inated with: code=exited/status=0\n')
+else:
+    print(line,flush=True)
+if mode=='duplicate-terminal': print(json.dumps(terminal),flush=True)
+if mode=='ui-exit': sys.exit(2)
+"""
+
+    def setUp(self):
+        self.transport = safe_module('transport_preserve.py')
+        self.globals = self.transport.dispatch_ready_source.__globals__
+        self.opens = 0
+        self.plan = {'releaseId':RELEASE, 'publicationAttempt':'initial',
+                     'source':{'compressedBytes':len(self.payload), 'sha256':hashlib.sha256(self.payload).hexdigest()}}
+
+    def run_receiver(self, mode, *, node_fails=False, extra=b'', timeout=3, limit=8192):
+        @contextlib.contextmanager
+        def sender(plan, kind, host):
+            self.assertIs(plan,self.plan)
+            self.assertEqual((kind,host),('source','node-vps'))
+            self.opens += 1
+            with tempfile.TemporaryFile() as stream:
+                stream.write(self.payload + extra); stream.seek(0)
+                yield stream
+            if node_fails:
+                raise RuntimeError('Node sender failed')
+
+        args = [sys.executable,'-I','-B','-c',self.receiver,mode,self.plan_sha,self.plan['source']['sha256'],RELEASE]
+        with patch.dict(self.globals,{'bundle_source':sender,'TRANSPORT_REMOTE_TIMEOUT_SECONDS':timeout,
+                                      'DISPATCH_LOG_LIMIT':limit}), tempfile.TemporaryFile() as log:
+            try:
+                self.transport.dispatch_ready_source(args,self.plan,self.plan_sha,log)
+            finally:
+                log.seek(0); self.output=log.read()
+
+    def test_verified_source_opens_once_and_uses_original_terminal(self):
+        self.run_receiver('success')
+        self.assertEqual(self.opens,1)
+        lines=self.output.decode().splitlines()
+        self.assertEqual(lines[0],'POW_SOURCE_READY '+self.plan_sha+' '+self.plan['source']['sha256'])
+        self.assertEqual(json.loads(lines[-1])['evidence'],
+                         '/var/tmp/proofofwork-deploy/recovery-transport-'+RELEASE+'-source-initial')
+
+    def test_fragmented_native_records_remain_separate_in_the_combined_log(self):
+        self.run_receiver('fragmented')
+        self.assertEqual(self.opens,1)
+        lines=self.output.decode().splitlines()
+        self.assertIn('POW_SOURCE_READY '+self.plan_sha+' '+self.plan['source']['sha256'],lines)
+        self.assertIn('Running as unit: fixture.service',lines)
+        self.assertIn('Finished with result: success',lines)
+        self.assertIn('Main processes terminated with: code=exited/status=0',lines)
+        records=[json.loads(line) for line in lines if line.startswith('{')]
+        self.assertEqual(records,[dict(ok=True,releaseId=RELEASE,phase='source',evidence=
+            '/var/tmp/proofofwork-deploy/recovery-transport-'+RELEASE+'-source-initial',
+            historicalDeletion=False,productionPublished=False)])
+
+    def test_refusal_unbound_or_stderr_ready_never_opens_sender(self):
+        for mode in ('busy','stderr-spoof','wrong-plan','wrong-source','malformed','early-terminal'):
+            with self.subTest(mode=mode), self.assertRaises((RuntimeError,ValueError)):
+                self.run_receiver(mode)
+        self.assertEqual(self.opens,0)
+
+    def test_unready_source_is_bounded_by_runtime_and_log_size(self):
+        with self.assertRaises(TimeoutError):
+            self.run_receiver('stalled',timeout=0.1)
+        with self.assertRaisesRegex(ValueError,'log exceeded'):
+            self.run_receiver('noisy',limit=256)
+        self.assertEqual(len(self.output),256)
+        self.assertEqual(self.opens,0)
+
+    def test_sender_pump_receiver_and_original_terminal_all_required(self):
+        for mode in ('pump-fails','duplicate-ready','wrong-terminal','no-terminal','duplicate-terminal','ui-exit'):
+            with self.subTest(mode=mode), self.assertRaises((RuntimeError,ValueError)):
+                self.run_receiver(mode)
+        with self.assertRaisesRegex(RuntimeError,'Node sender failed'):
+            self.run_receiver('success',node_fails=True)
+        with self.assertRaises(RuntimeError):
+            self.run_receiver('success',extra=b'x'*200)
+        self.assertEqual(self.opens,8)
+
+    def test_only_desktop_node_direct_source_selects_handshake(self):
+        script_sha=hashlib.sha256((ROOT/'remote_transport.py').read_bytes()).hexdigest()
+        wrapper_sha=hashlib.sha256((ROOT/'transport_preserve.py').read_bytes()).hexdigest()
+        base=dict(self.plan, preservingTransportSha256=script_sha,
+                  wrapperSourceSha256={'publication_admission.py':ADMISSION_SHA,'remote_transport.py':script_sha,
+                                       'transport_preserve.py':wrapper_sha})
+        g=self.transport.main.__globals__
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp).resolve()
+            for i,(phase,host,direct) in enumerate((('source','node-vps',True),('source','local',True),
+                                                    ('source','node-vps',False),('surfaces-stage','node-vps',True))):
+                plan=dict(base)
+                if direct: plan['amoDirectStage']={'model':'amo-direct-stage-v1'}
+                raw=raw_json(plan); path=root/'plan.json'; path.write_bytes(raw); log=root/(str(i)+'.log')
+                args=['transport',str(path),phase,str(log),'--bundle-host',host]
+                with self.subTest(phase=phase,host=host,direct=direct),patch.object(sys,'argv',args), \
+                        patch.dict(g,{'phase_source':lambda *a:contextlib.nullcontext(subprocess.DEVNULL)}), \
+                        patch.dict(g,{'dispatch_ready_source':lambda *a:None}),patch.object(subprocess,'run') as ordinary:
+                    seen=[]
+                    def dedicated(cmd,p,pin,capture):
+                        seen.append(cmd);self.assertEqual(pin,hashlib.sha256(raw).hexdigest())
+                    with patch.dict(g,{'dispatch_ready_source':dedicated}):
+                        self.transport.main()
+                    self.assertEqual(bool(seen),i==0)
+                    cmd=seen[0] if seen else ordinary.call_args.args[0]
+                    remote=shlex.split(cmd[-1])
+                    self.assertEqual(remote.count('--source-ready'),int(i==0))
+                    self.assertIn('--unit=proofofwork-recovery-ui-transport-'+RELEASE+'-'+phase+'-initial.service',remote)
+                    self.assertIn('--property=RuntimeMaxSec=7800',remote)
+                    self.assertIn('--property=MemoryMax=4G',remote)
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

@@ -409,6 +409,101 @@ def save_supervision(path, value):
         os.close(fd)
 
 
+def source_receiver_lines(child, log, deadline):
+    """Frame each channel separately in the shared log. Only stdout speaks the protocol."""
+    pending = {child.stdout: bytearray(), child.stderr: bytearray()}
+    observed = 0
+    try:
+        with selectors.DefaultSelector() as events:
+            for pipe in pending:
+                events.register(pipe, selectors.EVENT_READ)
+            while events.get_map():
+                left = deadline - time.monotonic()
+                if left <= 0 or not (readable := events.select(left)):
+                    raise TimeoutError('Source receiver timed out; reconcile its original unit')
+                for key, _ in readable:
+                    buf = pending[key.fileobj]
+                    block = os.read(key.fd, 65536)
+                    if not block:
+                        events.unregister(key.fd)
+                        if key.fileobj is child.stdout and buf:
+                            raise ValueError('Incomplete source receiver output')
+                        continue
+                    buf.extend(block[:DISPATCH_LOG_LIMIT-observed])
+                    observed += len(block)
+                    if observed > DISPATCH_LOG_LIMIT:
+                        raise ValueError('Source receiver log exceeded its limit')
+                    while b'\n' in buf:
+                        line, _, rest = buf.partition(b'\n')
+                        buf[:] = rest
+                        log.write(line + b'\n')
+                        if key.fileobj is child.stdout:
+                            yield bytes(line)
+    finally:
+        # Keep a final unterminated diagnostic. Separate incomplete tails on failure.
+        tails = [buf for buf in pending.values() if buf]
+        if tails:
+            log.write(b'\n'.join(tails)[:DISPATCH_LOG_LIMIT-log.tell()])
+
+
+def close_local_waiter(process):
+    # Reap our own SSH client or byte pump. The native unit owns its runtime and journal.
+    if process is not None and process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
+
+
+def dispatch_ready_source(command, plan, plan_sha, log):
+    """Start the original Node reader only after the locked native receiver admits the source."""
+    part = plan['source']
+    if not (re.fullmatch('[0-9a-f]{64}', plan_sha) and re.fullmatch('[0-9a-f]{64}', part['sha256'])
+            and type(part['compressedBytes']) is int and 0 < part['compressedBytes'] <= 2*1024**3):
+        raise ValueError('Invalid source readiness binding')
+    marker = f"POW_SOURCE_READY {plan_sha} {part['sha256']}".encode('ascii')
+    journal = '/var/tmp/proofofwork-deploy/recovery-transport-' + plan['releaseId'] + '-source-' + plan['publicationAttempt']
+    expected = {'ok':True, 'releaseId':plan['releaseId'], 'phase':'source', 'evidence':journal,
+                'productionPublished':False, 'historicalDeletion':False}
+    deadline = time.monotonic() + TRANSPORT_REMOTE_TIMEOUT_SECONDS
+    child = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    pump = None
+    completed = False
+    try:
+        with contextlib.ExitStack() as streams:
+            lines = streams.enter_context(contextlib.closing(source_receiver_lines(child, log, deadline)))
+            for line in lines:
+                if line.startswith(b'POW_SOURCE_READY'):
+                    if line != marker or pump is not None:
+                        raise ValueError('Source readiness missing its exact binding or repeated')
+                    source = streams.enter_context(bundle_source(plan, 'source', 'node-vps'))
+                    # One extra byte lets the native receiver detect surplus input, with a finite pump bound.
+                    pump = subprocess.Popen(['/usr/bin/head', '--bytes=' + str(part['compressedBytes'] + 1)],
+                                            stdin=source, stdout=child.stdin, stderr=subprocess.DEVNULL)
+                    child.stdin.close()
+                elif line.startswith(b'{'):
+                    row = json.loads(line)
+                    if (pump is None or completed or row != expected or row.get('ok') is not True
+                            or row.get('productionPublished') is not False or row.get('historicalDeletion') is not False):
+                        raise ValueError('Unexpected or duplicate native source completion')
+                    completed = True
+            if child.wait(timeout=max(0, deadline - time.monotonic())) != 0 or not completed or pump is None:
+                raise RuntimeError('Native source transport unverified; reconcile the retained attempt')
+            if pump.wait(timeout=max(0, deadline - time.monotonic())) != 0:
+                raise RuntimeError('Original source transfer pump failed')
+        # bundle_source independently requires the Node sender's successful exit here.
+    finally:
+        child.stdin.close()
+        child.stdout.close()
+        child.stderr.close()
+        close_local_waiter(pump)
+        close_local_waiter(child)
+        log.flush()
+        os.fsync(log.fileno())
+
+
 def main():
     if sys.argv[1:2] == ['emit-node-bundle']:
         emit_node_bundle(sys.argv[2:])
@@ -428,6 +523,11 @@ def main():
     p = json.loads(raw); sha = hashlib.sha256(raw).hexdigest()
     script = (ROOT / 'remote_transport.py').read_bytes(); ast.parse(script)
     assert hashlib.sha256(script).hexdigest() == p['preservingTransportSha256']
+    ready_source = (not args.ui_host and args.phase == 'source' and args.bundle_host == 'node-vps' and 'amoDirectStage' in p)
+    if ready_source:
+        if (p['wrapperSourceSha256']['remote_transport.py'] != p['preservingTransportSha256'] or
+                hashlib.sha256(Path(__file__).read_bytes()).hexdigest() != p['wrapperSourceSha256']['transport_preserve.py']):
+            raise ValueError('Source readiness requires the exact planned transport wrappers')
     guard = admission_source(p['wrapperSourceSha256']['publication_admission.py'])
     script = guard + b'\n' + script
     kind = 'source' if args.phase == 'source' else 'surfaces'
@@ -450,6 +550,8 @@ def main():
         '--property=KillMode=control-group', '--property=RuntimeMaxSec=' + str(TRANSPORT_RUNTIME_SECONDS), '--property=TimeoutStopSec=30s',
         '--property=MemoryMax=4G', '--property=MemorySwapMax=0', '--property=TasksMax=128', '--property=UMask=0077',
         '/usr/bin/python3', '-I', '-B', '-c', script.decode(), remote_plan, sha, args.phase]
+    if ready_source:
+        argv.append('--source-ready')
     if args.ui_host:
         # systemd owns the nonce property atomically with unit creation.
         native_at = argv.index('/usr/bin/python3')
@@ -462,6 +564,10 @@ def main():
         'root@77.42.91.106', shlex.join(local)]
     assert args.log.resolve() == args.log and str(args.log).startswith('/tmp/')
     dispatch_admission(p, guard, args.ui_host)
+    if ready_source:
+        with args.log.open('xb') as log:
+            dispatch_ready_source(command, p, sha, log)
+        return
     context = phase_source(args.phase, args.bundle_host, args.ui_host, p, kind)
     supervision = args.log.with_name(args.log.name + '.supervision.json')
     intent_path = args.log.with_name(args.log.name + '.supervision-intent.json')

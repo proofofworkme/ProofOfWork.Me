@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Rehearse both native AMO staging phases and guarded helper reversal in a networkless mount namespace."""
+import ast
 import fcntl
+from concurrent.futures import ThreadPoolExecutor
+import threading
+from unittest.mock import patch
+import time
 import hashlib
 import importlib.util
 import json
@@ -19,6 +24,7 @@ BASE = 'ace27010a8e44886c0c22cf9fe5c98509d28f1bb'
 PRIOR_STAGES = (
     ('56da86069b0064a52ddc2880c2b3f00e3a651fd1', '25b9f4bcbcb980803efddc53766788c8d4c9daaf', '20261123T214728Z', 6),
     ('31d335e99ad8ffb4f22fa8a2aa18482919122ebb', '2e6335642d6a4051a3581295ff81f6c0f0e1dd09', '20261124T032904Z', 7),
+    ('5058d1b7f1be8331d88d61ad93c15c4019775d9f', '9b9b961e59732eb32d660715929a8d3046f10be5', '20261124T130342Z', 7.5),
 )
 BOX = Path('/fixture')
 SCRATCH = Path('/var/tmp/proofofwork-deploy')
@@ -68,6 +74,182 @@ def archive(tree, target, top):
     return {'path': str(target), 'sha256': digest(target), 'bytes': target.stat().st_size}
 
 
+def historical_hold(deploy, rollback, names):
+    """Make synthetic content and real four-way physical evidence for this fixture's retained pair."""
+    storage = load(deploy/'audit30/ui-storage.py')
+    previous, current = PAIR['previous'], PAIR['current']
+    commit, tree = (BOX/'rollback-git-identity').read_text().splitlines()
+    assert previous.startswith(commit[:12]+'-')
+    packaged = BOX/'old-managed'
+    old_archive = BACKUP/'releases'/('proofofwork-ui-release-'+previous+'.tgz')
+    manifest = {'format':'proofofwork-ui-release-v6','release_id':previous,'commit':commit,
+                'source_tree':tree,'archive_name':old_archive.name}
+    for name in names:
+        raw = ('synthetic historical '+name+'\n').encode()
+        for directory in (rollback/('proofofwork-'+name), packaged/name):
+            write(directory/'index.html', raw, 0o644)
+        row = b'index.html\0' + b'644\0' + hashlib.sha256(raw).hexdigest().encode() + b'\n'
+        manifest['surface.'+name+'.sha256'] = hashlib.sha256(row).hexdigest()
+        manifest['surface.'+name+'.file_count'] = '1'
+    archive(packaged,old_archive,'surfaces')
+    manifest['archive_sha256'] = digest(old_archive)
+    encoded = ''.join(k+'='+v+'\n' for k,v in manifest.items()).encode()
+    write(rollback/'.proofofwork-ui-release',encoded,0o644)
+    write(Path(str(old_archive)+'.provenance'),encoded,0o644)
+    write(Path(str(old_archive)+'.sha256'),(digest(old_archive)+'  '+old_archive.name+'\n').encode(),0o644)
+    cache = {}
+    held = storage.release_proof(rollback,storage.Layout(Path('/')),cache)
+    archived = cache[str(old_archive)]
+    evidence = BACKUP/'cleanup-evidence'
+    paths, pins = [], {}
+    for role, rid, entries in (
+            ('root',current,{'roots':[{'snapshot':held['snapshot']}]}),
+            ('archive',previous,{'archives':[{'snapshot':archived['snapshot'],'sidecars':archived['sidecars']}]})):
+        path = evidence/('audit30-policy-admission-release-'+rid+'.json')
+        pins[role] = write(path,entries)
+        paths.append({'path':str(path),'sha256':pins[role]})
+    snapshots = [held['snapshot'],archived['snapshot'],*archived['sidecars']]
+    hold = {'model':'verified-fallback-in-place-v1','releaseId':previous,'introducedBy':current,
+            'admissions':pins,'manifestSha256':held['manifestSha256'],'archivePayloadSha256':archived['payloadSha256'],
+            'snapshotSha256':{s['path']:s['sha256'] for s in snapshots}}
+    index = evidence/'fixture-index.json'
+    return hold, {'path':str(index),'sha256':write(index,{'admissions':paths,'admittedPaths':[s['path'] for s in snapshots]})}
+
+
+def fixture_controller(root, commit, tree, rid, config, state):
+    relative = 'deploy/ui-retention/lifecycle_remote.py'
+    files = {n:(root/n).read_bytes() for n in (relative,'deploy/audit30/ui-storage.py','deploy/audit30/ui-release-policy.py')}
+    manifest = {'schema':'pow-ui-retention-package-v1','sourceCommit':commit,'sourceTree':tree,
+                'files':{n:{'sha256':hashlib.sha256(b).hexdigest(),'bytes':len(b)} for n,b in files.items()}}
+    raw = (json.dumps(manifest,sort_keys=True,separators=(',',':'))+'\n').encode()
+    package = hashlib.sha256(raw).hexdigest()
+    directory = BACKUP/'cleanup-evidence'/('ui-lifecycle-tools-'+package)
+    write(directory/'package.json',raw)
+    for name, data in files.items():
+        write(directory/name,data)
+    path = directory/relative
+    controller = {'path':str(path),'sha256':digest(path)}
+    pin = write(config,{'schema':'pow-ui-retention-lifecycle-config-v1','sourceCommit':commit,'sourceTree':tree,
+                        'controller':controller,'package':{'path':str(directory),'sha256':package},'statePath':str(state)})
+    runtime = load(path).installed_runtime(config,pin)
+    observed = runtime.status({'requireComplete':True,'prospectiveRelease':rid})
+    assert observed['retentionComplete'] and observed['binding']['pair'] == PAIR
+    return pin, observed['binding'], observed['privateStageRetention']
+
+
+def normal_source_after_contention(dispatch, planfile, pin, plan, lock):
+    """Exercise the desktop dispatcher and UI receiver together across a genuine competing flock."""
+    transport = load(REPO/'deploy/publish/transport_preserve.py')
+    local_bundle = transport.bundle_source
+    rid = plan['releaseId']
+    out = SCRATCH/('recovery-transport-'+rid+'-source-initial')
+    source = SCRATCH/('proofofwork-ui-source-'+rid)
+    command = ['/usr/bin/python3','-I','-B',str(dispatch),str(planfile),pin,'source','--source-ready']
+    command_line = b'\0'.join(map(os.fsencode,command))+b'\0'
+    opened = threading.Event()
+    released = threading.Event()
+    sequence = threading.Lock()
+    children = Path('/proc/self/task',str(os.getpid()),'children')
+
+    def waiting_receiver():
+        # Only inspect our dispatcher's own child in the disposable PID namespace.
+        for pid in children.read_text().split():
+            process = Path('/proc',pid)
+            try:
+                if ((process/'cmdline').read_bytes()==command_line and
+                        any(p.resolve(strict=False)==LOCK for p in (process/'fd').iterdir())):
+                    return True
+            except FileNotFoundError:
+                continue
+        return False
+
+    def hold_until_waiting():
+        try:
+            deadline = time.monotonic()+10
+            while not waiting_receiver():
+                if time.monotonic()>=deadline:
+                    raise AssertionError('Dispatched receiver did not reach the fixture lock')
+                time.sleep(0.01)
+            assert not opened.wait(0.1) and not out.exists() and not source.exists()
+        finally:
+            with sequence:
+                fcntl.flock(lock,fcntl.LOCK_UN)
+                released.set()
+
+    def node_boundary(candidate, kind, host):
+        # Only the remote Node call is replaced. The real file reader validates
+        # the full SHA and byte count from the sealed plan before yielding it.
+        assert candidate is plan and (kind,host)==('source','node-vps')
+        with sequence:
+            assert released.is_set() and not opened.is_set()
+            opened.set()
+        return local_bundle(candidate,kind,'local')
+
+    log_path = BOX/'source-dispatch.log'
+    fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        holder = worker.submit(hold_until_waiting)
+        try:
+            with patch.object(transport,'bundle_source',node_boundary), log_path.open('xb') as log:
+                transport.dispatch_ready_source(command,plan,pin,log)
+        finally:
+            holder.result(timeout=12)
+    assert opened.is_set()
+    ready,terminal = log_path.read_bytes().splitlines()
+    assert ready==('POW_SOURCE_READY '+pin+' '+plan['source']['sha256']).encode()
+    assert json.loads(terminal)=={'ok':True,'releaseId':rid,'phase':'source','evidence':str(out),
+                                  'productionPublished':False,'historicalDeletion':False}
+
+
+def publisher_probe(deploy, guard, plan, pin, planfile):
+    """Run stock publish.py through creation of its intent, then its real descendant fence. No rename."""
+    publisher = (deploy/'publish/publish.py').read_text()
+    start = publisher.index("fields=dict(line.split('=',1) for line in subprocess.check_output(")
+    stop = publisher.index('lock_path=pathlib.Path(',start)
+    end = publisher.index("archive='/var/backups/proofofwork-ui/releases/",stop)
+    assert '/proc/self/cgroup' in publisher[start:stop] and "durable_json(out/'intent.json',intent)" in publisher[stop:end]
+    # The delegated shell is a real intermediate child. verify() inspects both
+    # /proc/<wrapper>/fdinfo and /proc/self/fdinfo and rechecks the same flock.
+    driver = BOX/'verify-exchange.py'
+    write(driver, b"""import hashlib,os,sys,json,subprocess,types
+from pathlib import Path
+from unittest.mock import patch
+source,publisher,release,commit,attempt,pin,fd = sys.argv[1:]
+fd=int(fd)
+f=Path(source)/'deploy/publish/native_exchange_fence.py'
+raw=f.read_bytes()
+mod=types.ModuleType('fixture_native_exchange')
+mod.__file__=str(f)
+exec(compile(raw,str(f),'exec'),mod.__dict__)
+assert Path('/fixture/namespace-marker').read_bytes()==b'synthetic-ui-controller-fixture-v1\\n'
+unit='proofofwork-recovery-release-'+release+'-ui-'+attempt+'.service'
+context=json.loads((Path('/var/tmp/proofofwork-deploy')/('recovery-publish-'+release+'-'+attempt)/'intent.json').read_bytes())
+actual_output=subprocess.check_output
+read_text=Path.read_text
+def systemd(args,*a,**kw):
+    if args[:3]==['/usr/bin/systemctl','show',unit]:
+        return 'ActiveState=active\\nMainPID='+str(context['lockHolderPid'])+'\\nKillMode=control-group\\nRuntimeMaxUSec=1h 10min\\nControlGroup=/system.slice/'+unit+'\\n'
+    return actual_output(args,*a,**kw)
+def cgroup(p,*a,**kw):
+    if str(p)=='/proc/self/cgroup': return '0::/system.slice/'+unit+'\\n'
+    return read_text(p,*a,**kw)
+with patch.object(subprocess,'check_output',systemd),patch.object(Path,'read_text',cgroup):
+    mod.verify(hashlib.sha256(raw).hexdigest(),source,publisher,'/var/www','/var/tmp/proofofwork-deploy',
+               '/var/backups/proofofwork-ui/releases','/var/backups/proofofwork-ui/rollback-roots',
+               '/run/proofofwork-ui/deploy.lock',fd,release,commit,attempt,pin,False)
+print('fixture-native-before-exchange-verified')
+""")
+    dispatch = BOX/'publisher-before-exchange.py'
+    tail = """
+args=[source,plan['publicationHelpers']['publisher']['path'],release,commit,attempt,plan_sha,str(fd)]
+subprocess.run(['/bin/bash','-c','/usr/bin/python3 -I -B /fixture/verify-exchange.py "$@"; exit $?','fixture',*args],
+               check=True,pass_fds=(fd,),timeout=120,env=env)
+"""
+    write(dispatch,(guard+'\n'+publisher[:start]+publisher[stop:end]+tail).encode())
+    result = run(['/usr/bin/python3','-I','-B',dispatch,planfile,pin,plan['commit'],plan['tree'],'initial'])
+    assert b'fixture-native-before-exchange-verified' in result
+
+
 def host_fixture(root):
     """Copy only the release-tool sources and one ancestor commit object, never a repository backup."""
     repo = root / 'fixture/source'
@@ -83,6 +265,14 @@ def host_fixture(root):
         output.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(REPO / name, output)
         output.chmod(0o755 if (REPO / name).stat().st_mode & 0o111 else 0o644)
+    # The historical lifecycle is simulated with the same reviewed controller
+    # used in the independent native exchange fixture. It recomputes all four
+    # physical preservation snapshots with the real storage/policy sources.
+    shutil.copy(REPO/'deploy/publish/test-fixtures/native_fence_controller.py',
+                repo/'deploy/ui-retention/lifecycle_remote.py')
+    previous = PAIR['previous'].split('-')[0]
+    history = subprocess.check_output(['git', '-C', REPO, 'rev-parse', previous, previous+'^{tree}'])
+    write(root/'fixture/rollback-git-identity', history)
     shutil.copy(HERE, root / 'fixture/rehearsal.py')
     (root / 'fixture').chmod(0o700)
     write(root / 'fixture/ancestor-commit', subprocess.check_output(['git', '-C', REPO, 'cat-file', 'commit', BASE]))
@@ -107,6 +297,54 @@ def host_fixture(root):
     for link in ('bin','sbin','lib','lib64'):
         (root/link).symlink_to('usr/'+link)
     write(root/'fixture/namespace-marker', b'synthetic-ui-controller-fixture-v1\n')
+
+
+class SourceLockWait(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        path = REPO/'deploy/publish/remote_transport.py'
+        nodes = [n for n in ast.parse(path.read_bytes()).body
+                 if isinstance(n,ast.FunctionDef) and n.name in ('identity','acquire_transport_lock')]
+        import errno
+        cls.native = dict(os=os,fcntl=fcntl,errno=errno,time=time)
+        exec(compile(ast.Module(body=nodes,type_ignores=[]),str(path),'exec'),cls.native)
+
+    def test_expiry_never_enters_the_archive_reader(self):
+        for seconds in (0, 0.04):
+            with self.subTest(seconds=seconds), tempfile.TemporaryDirectory() as tmp:
+                lock = Path(tmp)/'lock'
+                lock.touch(mode=0o600)
+                with lock.open('rb') as owner, lock.open('rb') as contender:
+                    fcntl.flock(owner,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                    before = self.native['identity'](lock.lstat())
+                    start = time.monotonic()
+                    with self.assertRaises(BlockingIOError):
+                        self.native['acquire_transport_lock'](lock,contender.fileno(),before,seconds)
+                    self.assertGreaterEqual(time.monotonic()-start,seconds)
+                    self.assertEqual(self.native['identity'](lock.lstat()),before)
+                    # While the owner still holds it, no shared or new lock arrived.
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(contender,fcntl.LOCK_EX|fcntl.LOCK_NB)
+
+    def test_wait_refuses_replaced_inode_or_symlink(self):
+        from unittest.mock import patch
+        for link in (False,True):
+            with self.subTest(symlink=link), tempfile.TemporaryDirectory() as tmp:
+                lock = Path(tmp)/'lock'
+                lock.touch(mode=0o600)
+                with lock.open('rb') as owner, lock.open('rb') as contender:
+                    fcntl.flock(owner,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                    before = self.native['identity'](lock.lstat())
+                    def replace_during_wait(_):
+                        previous = lock.with_suffix('.retained')
+                        lock.rename(previous)
+                        if link: lock.symlink_to(previous)
+                        else: lock.touch(mode=0o600)
+                        fcntl.flock(owner,fcntl.LOCK_UN)
+                    with patch.object(time,'sleep',replace_during_wait), self.assertRaisesRegex(ValueError,'lock changed'):
+                        self.native['acquire_transport_lock'](lock,contender.fileno(),before,1)
+                    self.assertEqual(os.fstat(contender.fileno()).st_ino,before[1])
+                    self.assertNotEqual(lock.lstat().st_ino,before[1])
 
 
 class InstalledStaging(unittest.TestCase):
@@ -164,6 +402,7 @@ def inside():
     write(live/'passthrough',b'old metadata and links',0o644)
     os.link(live/'passthrough', live/'passthrough-alias')
     os.setxattr(live/'passthrough','user.fixture',b'preserve')
+    hold, index = historical_hold(deploy, rollback, stage.PAY_SURFACES)
     baseline=[fingerprint(p) for p in (live,rollback)]
     # A real shallow boundary links the synthetic commit to ace without copying its history or source tree.
     git(root,'init','-q','--template=')
@@ -223,18 +462,24 @@ def inside():
         controls=[SCRATCH/('recovery-plan-'+old_rid+'-initial.json'),
                   SCRATCH/('recovery-control-'+old_rid+'-inventory-'+('a'*64)+'.zlib'),
                   old_archive,Path(str(old_archive)+'.sha256'),Path(str(old_archive)+'.provenance')]
-        for phase_name in ('source','surfaces-stage'):
+        partial = old_rid == '5058d1b7f1be-20261124T130342Z'
+        if partial:
+            controls.pop()  # The interrupted stage has no publication sidecar.
+        for phase_name in (('surfaces-stage',) if partial else ('source','surfaces-stage')):
             controls.append(SCRATCH/('recovery-transport-'+old_rid+'-'+phase_name+'-initial')/'receipt.json')
         for path in controls:
             write(path,(old_rid+' '+path.name+'\n').encode())
         for n in stage.PAY_SURFACES:
             write(old_stage/('proofofwork-'+n)/'index.html',(old_rid+' private candidate\n').encode(),0o644)
             write(old_surfaces/'surfaces'/n/'index.html',(old_rid+' received input\n').encode(),0o644)
-        write(old_source/'tracked.js',(old_rid+' prior source\n').encode())
-        os.link(old_source/'tracked.js',old_source/'alias.js')
-        os.setxattr(old_source/'tracked.js','user.fixture',old_rid.encode())
+        if not partial:
+            write(old_source/'tracked.js',(old_rid+' prior source\n').encode())
+            os.link(old_source/'tracked.js',old_source/'alias.js')
+            os.setxattr(old_source/'tracked.js','user.fixture',old_rid.encode())
         assert custody(held)==kept
-        held.extend([old_stage,old_source,old_surfaces,*controls])
+        held.extend([old_stage,old_surfaces,*controls])
+        if not partial:
+            held.append(old_source)
         kept=custody(held)
 
         prior_config=write(config,{'fixture':'prior config','rid':old_rid})
@@ -276,12 +521,9 @@ def inside():
     restored={k:pair['before'] for k,pair in saved['files'].items()}
     assert write(capacity_path,(deploy/'proofofwork-ui-capacity.py').read_bytes(),0o755)==install.CAPACITY_SHA
     assert native.MAX_DEPLOY_SCRATCH_BYTES==7680*1024**2
-    state_sha=write(state,{'completedContext':{'pair':PAIR},'status':'complete'})
-    # The historical controller obligation is represented by synthetic fixed state and manifest digests.
-    # All release helpers, pinned predecessor bytes, filesystem locks, archive receivers and receipts are real.
-    config_sha=write(config,{'fixture':'sealed completed pair','state':state_sha})
-    lifecycle={'config':{'path':str(config),'sha256':config_sha},'state':{'path':str(state),'sha256':state_sha},
-               'pair':PAIR,'controller':{'path':str(BOX/'fixture-controller'),'sha256':write(BOX/'fixture-controller',b'fixture historical controller\n')}}
+    state_sha=write(state,{'completedContext':{'pair':PAIR},'status':'complete','pair':PAIR,
+                           'hold':hold,'index':index,'pending':None,'activePhase':None})
+    config_sha, lifecycle, forecast = fixture_controller(root, commit, tree, rid, config, state)
     request,packed=release.closed_input(b,private_staging=True)
     approval={'schema':'pow-ui-amo-direct-stage-approval-v1','releaseId':rid,'commit':commit,'tree':tree,
               'publicationAttempt':'initial','sourceSha256':bundles['source']['sha256'],'surfacesSha256':bundles['surfaces']['sha256'],
@@ -315,12 +557,10 @@ def inside():
     release.bind_direct_request(request,b,build_sha,approval_sha,'initial')
     write(phase.inventory_path(rid,request['inventorySha256']),packed)
     closed=phase.recheck_closed_input(request,helpers,baseline[0],lock.fileno())
-    forecast={'model':'private-stage-zero-retirement-v1','releaseId':rid,'wouldRetire':[],'previousPair':PAIR,'stateSha256':state_sha}
     pre={'amoDirectApproval':stage.verify_active(binding),'closedArchive':closed,'helpers':helpers,'live':baseline[0],'retained':[baseline[1]],'retentionDeferred':True,
          'oldManaged':{'entries':1000,'logicalBytes':1048576},'checks':[{'exitCode':0}],
-         'retentionLifecycle':lifecycle,'privateStageRetention':forecast,'verifiedPreservedFallback':{'snapshotSha256':{'fixture':'1'*64}},
+         'retentionLifecycle':lifecycle,'privateStageRetention':forecast,'verifiedPreservedFallback':hold,
          'wholeSequenceCensus':sequence.capture(native)}
-    forecast['preservedFallback']=pre['verifiedPreservedFallback']
     prefile=BOX/'preflight.json';write(prefile,pre);planfile=SCRATCH/('recovery-plan-'+rid+'-initial.json')
     local_plan=Path('/tmp/sealed-plan.json')
     run(['/usr/bin/python3','-I','-B',deploy/'publish/release.py','make-plan',receipt,prefile,local_plan,'--input-storage','deploy-scratch-v1'])
@@ -356,7 +596,7 @@ def installed_admission(binding,release,private,rule,lock_fd):
     stage_model=json.loads(stage_record.read_bytes())['stageModel']
     assert stage_model['peakPhase']=='direct-surface-copy' and stage_model['amoDirectCapacity']==closed['amoDirectCapacity']
     assert 'constructor=amo-direct-stage-v1 direct_plan_sha256='+plan_sha in (stage_record.parent/'stager.log').read_text()
-    invoke('source',plan_sha)
+    normal_source_after_contention(dispatch,planfile,plan_sha,p,lock)
     receipts=[SCRATCH/('recovery-transport-'+rid+'-'+name+'-initial')/'receipt.json' for name in ('surfaces-stage','source')]
     vals=[json.loads(r.read_bytes()) for r in receipts]
     assert all(r['commit']==commit and r['tree']==tree and r['planSha256']==plan_sha and not r['productionPublished']
@@ -377,6 +617,12 @@ def installed_admission(binding,release,private,rule,lock_fd):
         assert 'completed direct candidate changed' in str(error)
     else:
         raise AssertionError('altered private-stage allocation was accepted at the exchange boundary')
+    fcntl.flock(lock,fcntl.LOCK_UN)
+    publisher_probe(deploy, guard, p, plan_sha, planfile)
+    fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    failed = '5058d1b7f1be-20261124T130342Z'
+    for entry in ('recovery-transport-'+failed+'-source-initial', 'proofofwork-ui-source-'+failed):
+        assert not os.path.lexists(SCRATCH/entry)
     assert custody(held)==kept
     for old_binding in old_bindings:
         try:stage.verify_active(old_binding)
@@ -388,7 +634,8 @@ def installed_admission(binding,release,private,rule,lock_fd):
     else:raise AssertionError('reversed authority remained active')
     assert {k:install.readinfo(path,mode=0o755)[1] for k,path in install.BINARY.items()}==restored
     print(json.dumps({'surfaces':len(stage.PAY_SURFACES),'privateStageAndSourceVerified':True,'reversalVerified':True,
-                      'stalePlanRefusedBeforeReceipt':True,'nativeExchangeGuardChecked':True,
+                      'stalePlanRefusedBeforeReceipt':True,'nativeExchangeGuardChecked':True,'ordinaryPublisherAndFinalFenceVerified':True,
+                      'failed5058SourceStillAbsent':True,'sourceReadyAfterHeldLock':True,'actualDispatcherAndBytePumpVerified':True,
                       'alteredStageReceiptRefused':True,'unchangedLiveAndRollback':True,'retainedStageAndJournalCount':len(old_bindings),
                       'scratchCeilingBytes':native.MAX_DEPLOY_SCRATCH_BYTES}))
 

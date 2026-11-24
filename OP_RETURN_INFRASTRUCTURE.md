@@ -311,6 +311,19 @@ A reviewed deployment-only tooling successor may use the existing artifact via
 `artifact_tooling_binding`; record separate tooling provenance and keep final
 GitHub/main, primary preview and public UI aligned to the product artifact commit.
 Do not relabel an artifact with the tooling commit.
+
+For a fresh direct AMO build, the desktop Node-to-UI source phase uses the
+ordinary source unit and its sealed plan. The receiver can wait up to 600
+seconds for the existing exclusive deployment lock within the service's
+7,800-second runtime. It checks the open descriptor and path identity while
+waiting. After it acquires the lock, the receiver rechecks the grant, staged
+surfaces, managed archive, capacity and vacant source paths. Only then does
+it signal the dispatcher with the plan and source digests. The dispatcher
+opens the Node archive after that signal. Both stream endpoints must succeed.
+The source terminal binds the original surfaces receipt and is verified by
+the ordinary publisher. An exhausted wait or changed lock leaves the source
+unread and the failed invocation available for reconciliation.
+
 Preflight and transport re-evaluate the candidate against the
 installed stager, current surfaces and pinned helper hashes before sending any
 release bytes. The received stage must reproduce the same closure. Historical
