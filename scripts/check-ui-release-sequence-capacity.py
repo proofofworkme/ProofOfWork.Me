@@ -424,6 +424,7 @@ class TransportPhaseOrder(unittest.TestCase):
                 received.append(True)
                 (scratch / ('audit5-stream-source-' + release + '.json')).write_text('{"status":"verified"}')
             scope = {'__name__': '_scratch_source_fixture', 'Path': Path, 'json': json,
+                'direct': False, 'source_ready': False,
                 'phase': 'source', 'release': release, 'scratch_inputs': True, 'private_staging': False, 'input_parent': scratch,
                 'BASE': scratch, 'ARCHIVES': archives, 'EVIDENCE': evidence, 'evidence_root': evidence,
                 'tools': tools, 'EVIDENCE_RESERVE': 32*1024**2, 'RECEIVE_TIMEOUT_SECONDS': 1800,
