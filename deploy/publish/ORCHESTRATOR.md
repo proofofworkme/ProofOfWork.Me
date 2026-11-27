@@ -335,3 +335,9 @@ readiness and systemd heartbeat expiry; the seed unit binds to it. The
 disposable PostgreSQL fixture exercises copy, verification, read-only
 recovery and exact slot cleanup, but does not attest production systemd
 custody or boot reconciliation.
+
+The managed host reader checks the protected plan hash, live boot and fixed
+paths, then checks exact systemd invocation and kernel cgroup membership.
+Its output grants no mutation or ownership authority. The Node user-manager
+rehearsal can verify that heartbeat loss stops a bound disposable service and
+runs its post-stop hook without touching production units.

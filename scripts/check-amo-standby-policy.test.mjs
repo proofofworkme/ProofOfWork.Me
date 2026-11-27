@@ -5,3 +5,5 @@ import '../deploy/amo-expanded-liquidity-replay/marketplace-standby-verified-cop
 import '../deploy/amo-expanded-liquidity-replay/marketplace-standby-stop.test.mjs';
 import '../deploy/amo-expanded-liquidity-replay/marketplace-standby-wal-sample.test.mjs';
 import '../deploy/amo-expanded-liquidity-replay/marketplace-standby-managed-hooks.test.mjs';
+import '../deploy/amo-expanded-liquidity-replay/marketplace-standby-managed-host.test.mjs';
+import '../deploy/amo-expanded-liquidity-replay/marketplace-standby-managed-plan.test.mjs';
