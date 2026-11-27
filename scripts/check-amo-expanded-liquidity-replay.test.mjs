@@ -480,7 +480,8 @@ test("the terminal fence, total time and native byte budget all remain bounded a
     await assert.rejects(qualifyExpandedLiquidityReplay(options), /qualification time budget exceeded/);
   });
   await t.test("individually admissible slices exceed the total corrected byte limit", async () => {
-    const frames = RESOURCE_LIMITS.maxNativePayloadBytes / RESOURCE_LIMITS.maxNativePayloadBytesPerBlock;
+    const { MAX_AMO_NATIVE_BYTES } = await import("../deploy/amo-expanded-liquidity-replay/limits.mjs");
+    const frames = MAX_AMO_NATIVE_BYTES / RESOURCE_LIMITS.maxNativePayloadBytesPerBlock;
     const fixture = scenario({ blockCount: frames + 1 });
     const terminal = fixture.options.tip;
     const { options, prefixes } = catchingUp(fixture, frames, (_, __, setLive) => { setLive(terminal); return terminal; });
@@ -493,13 +494,24 @@ test("the terminal fence, total time and native byte budget all remain bounded a
   });
 });
 
-test("AMO-only replay bounds cover the longer suffix with the original bytes and generic WORK bound", async () => {
-  const { MAX_AMO_REPLAY_BLOCKS, validAmoReplaySpan } =
+test("AMO-only cumulative bounds cover the measured multisnapshot suffix without increasing per-frame or generic WORK bounds", async () => {
+  const { MAX_AMO_REPLAY_BLOCKS, MAX_AMO_NATIVE_BYTES, MAX_AMO_RAW_BYTES, validAmoReplaySpan } =
     await import("../deploy/amo-expanded-liquidity-replay/limits.mjs");
   const { MAX_SUFFIX_BLOCKS, RESOURCE_LIMITS } = await import("../deploy/work-batch-replay/preflight.mjs");
   assert.equal(MAX_SUFFIX_BLOCKS, 512);
   assert.equal(MAX_AMO_REPLAY_BLOCKS, 768);
   assert.equal(RESOURCE_LIMITS.maxRawBlockBytes, 2 * 1024 ** 3);
+  assert.equal(RESOURCE_LIMITS.maxNativePayloadBytes, 8 * 1024 ** 3);
+  assert.equal(RESOURCE_LIMITS.maxNativePayloadBytesPerBlock, 128 * 1024 ** 2);
+  assert.equal(MAX_AMO_NATIVE_BYTES, 48 * 1024 ** 3);
+  assert.equal(MAX_AMO_RAW_BYTES, 4 * 1024 ** 3);
+  const { nativeSuffixCensusReady } = await import("../deploy/amo-expanded-liquidity-replay/preflight.mjs");
+  const measured = {frame_count:590, native_bytes:"29402978238", largest_frame_bytes:"51050535"};
+  assert.equal(nativeSuffixCensusReady(measured, 590), true);
+  assert.equal(nativeSuffixCensusReady(measured, 591), false);
+  assert.equal(nativeSuffixCensusReady({...measured, largest_frame_bytes:String(128 * 1024 ** 2 + 1)}, 590), false);
+  assert.equal(nativeSuffixCensusReady({...measured, native_bytes:String(MAX_AMO_NATIVE_BYTES)}, 590), false);
+  assert.equal(nativeSuffixCensusReady({...measured, native_bytes:"not bytes"}, 590), false);
   for (const count of [1, 512, 588, 768]) assert.equal(validAmoReplaySpan(count), true);
   for (const count of [0, 1.5, 769, -1, "588"]) assert.equal(validAmoReplaySpan(count), false);
 });

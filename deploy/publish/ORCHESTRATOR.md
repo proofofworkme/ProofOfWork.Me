@@ -282,8 +282,8 @@ source receipt with the 5058 sealed plan.
 1. Before an isolated build or irreversible grant reversal, verify the
    source-acceptance attestation and actual host inventory; old receipts do
    not establish fresh runtime identity. Forecast both stages with all
-   current evidence retained. The finite ceilings for the replay-corrected successor are 38 GiB on Node
-   and 8 GiB on UI, accounting for both newly retained verified builds. The
+   current evidence retained. The finite ceilings for the replay-corrected successor are 39 GiB on Node
+   and 8 GiB on UI, accounting for all newly retained verified builds. The
    unchanged 4 GiB reservation stays within the fresh census. No retained
    attempt or evidence is removed; the 4 GiB run reservation and physical, inode, backup
    and transport reserves are unchanged. An unproven floor or restoration

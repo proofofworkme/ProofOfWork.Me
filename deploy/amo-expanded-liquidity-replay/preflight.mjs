@@ -13,7 +13,7 @@ import { boundedJsonResponse, readDatabaseIdentity as bindPeerSession, RESOURCE_
 import { nativeTransitionStorageContractReady, nativeTransitionStorageContractSql } from "../../server/db/native-transition-storage.mjs";
 import { MAX_GOVERNED_ROWS_PER_BLOCK, GOVERNED_RELATIONAL_BINDINGS_SQL, readRelationalEvidence } from "./relations.mjs";
 import { DECLARATION_PINS, qualifyExpandedLiquidityReplay, verifyReplayDeclaration } from "./qualify.mjs";
-import { validAmoReplaySpan } from "./limits.mjs";
+import { MAX_AMO_NATIVE_BYTES, validAmoReplaySpan } from "./limits.mjs";
 
 const repository = fileURLToPath(new URL("../../", import.meta.url)).replace(/\/$/, "");
 const baselineCommit = "2084747c3f8c2a9928b0698254641b312edf1d1d";
@@ -371,7 +371,7 @@ export function replayEvidence({ client, freshClient, rpc }) {
       records <= RESOURCE_LIMITS.maxOrdinaryRecords && transactions <= records && records <= candidates && records <= events &&
       (records === 0 ? candidates === 0 && events === 0 : transactions > 0), "governed record counts incomplete or outside replay bounds");
     totalBytes += bytes;
-    check(totalBytes <= RESOURCE_LIMITS.maxNativePayloadBytes, "native suffix exceeds bound");
+    check(totalBytes <= MAX_AMO_NATIVE_BYTES, "native suffix exceeds bound");
     const { decoded } = await one(client, "SELECT proof_indexer.read_work_transition_payload_v1(t.network,t.block_height,t.block_hash,t.payload) AS decoded" +
       " FROM proof_indexer.work_amo_block_transitions t WHERE t.network='livenet' AND t.block_height=$1 AND t.block_hash=$2", [height, blockHash]);
     return { ...row, decoded };
@@ -408,6 +408,25 @@ export function databaseClient(env) {
     database: decodeURIComponent(url.pathname.slice(1)), user: decodeURIComponent(url.username), password: decodeURIComponent(url.password),
     application_name: "amo-expanded-replay-read", connectionTimeoutMillis: 5000, query_timeout: 45000,
     options: "-c default_transaction_read_only=on -c statement_timeout=40000 -c lock_timeout=1000 -c search_path=pg_catalog,pg_temp -c timezone=UTC" });
+}
+
+export function nativeSuffixCensusReady(census, blocks) {
+  const total = Number(census?.native_bytes);
+  const maximum = Number(census?.largest_frame_bytes);
+  return validAmoReplaySpan(blocks) && census?.frame_count === blocks &&
+    Number.isSafeInteger(total) && total >= blocks && total < MAX_AMO_NATIVE_BYTES &&
+    Number.isSafeInteger(maximum) && maximum >= 1 && maximum <= RESOURCE_LIMITS.maxNativePayloadBytesPerBlock;
+}
+
+async function requireNativeSuffixCensus(client, tip) {
+  const row = await one(client, `SELECT count(*)::int AS frame_count,
+    COALESCE(sum((a.payload->>'bytes')::bigint),0)::text AS native_bytes,
+    COALESCE(max((a.payload->>'bytes')::bigint),0)::text AS largest_frame_bytes
+    FROM proof_indexer.work_transition_archive_v1 a
+    JOIN proof_indexer.blocks b ON b.network=a.network AND b.height=a.block_height AND b.block_hash=a.block_hash AND b.canonical
+    WHERE a.network='livenet' AND a.block_height > $1 AND a.block_height <= $2`,
+  [DECLARATION_PINS.blockHeight,tip.height]);
+  check(nativeSuffixCensusReady(row,tip.height-DECLARATION_PINS.blockHeight), "canonical native suffix exceeds the reviewed input census");
 }
 
 export function plannedTip(height, blockHash) {
@@ -465,6 +484,7 @@ export async function runReadOnlyQualification({ client, freshClient, rpc, sourc
       check(equal(databaseIdentity, await readDatabaseIdentity(freshClient, readPeer)), "database sessions differ");
       const adapter = replayEvidence({ client, freshClient, rpc });
       check(equal(tip, await adapter.readTip()) && equal(tip, await readIndexTip(client)), "reviewed tip differs from Core or index");
+      await requireNativeSuffixCensus(client,tip);
       // Newly indexed rows are invisible to the previous REPEATABLE READ transaction.
       // Authenticate the entire already replayed range again before using the new snapshot.
       async function refreshTip(prefix, observeTip, checkDeadline) {

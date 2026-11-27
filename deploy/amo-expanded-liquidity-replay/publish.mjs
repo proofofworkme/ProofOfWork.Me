@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { validAmoReplaySpan } from "./limits.mjs";
+import { MAX_AMO_NATIVE_BYTES, MAX_AMO_RAW_BYTES, validAmoReplaySpan } from "./limits.mjs";
 import { isDeepStrictEqual as equal } from "node:util";
 import {
   NATIVE_TRANSITION_STORAGE_BASELINE_SHA256, NATIVE_TRANSITION_STORAGE_EXPANDED_SHA256,
@@ -101,7 +101,7 @@ function readQualification(bytes, expected) {
     oldTotal += b.oldNativeBytes; newTotal += b.newNativeBytes; rawTotal += b.rawBlockBytes;
     parent = b.hash;
   }
-  requireEvidence(Math.max(oldTotal,newTotal) <= 8 * 1024 ** 3 && rawTotal <= 2 * 1024 ** 3 &&
+  requireEvidence(Math.max(oldTotal,newTotal) <= MAX_AMO_NATIVE_BYTES && rawTotal <= MAX_AMO_RAW_BYTES &&
     recordTotal <= RESOURCE_LIMITS.maxOrdinaryRecords, "suffix resource budget exceeded");
   return q;
 }

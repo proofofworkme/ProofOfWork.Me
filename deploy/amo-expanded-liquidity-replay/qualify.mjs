@@ -12,7 +12,7 @@ import {
 } from "../../server/work-amo-v5.mjs";
 import { WORK_AMO_V8_BLOCK_SEQUENCER_MODEL, WORK_AMO_V8_TOKEN_STATE_PREIMAGE_MODEL } from "../../server/work-amo-v8.mjs";
 import { assertBaselineReplay, assertScalarSeal, RESOURCE_LIMITS } from "../work-batch-replay/preflight.mjs";
-import { validAmoReplaySpan } from "./limits.mjs";
+import { MAX_AMO_NATIVE_BYTES, MAX_AMO_RAW_BYTES, validAmoReplaySpan } from "./limits.mjs";
 
 export const DECLARATION_PINS = Object.freeze({
   txid: "57eb549372f2318bfc3ade62c62e9e1092cd42702e9ffb5e2733659acc241f33",
@@ -101,7 +101,7 @@ async function fullBlock(raw, height, expectedHash, previousHash, readParentTran
       if (!parents.has(input.txid)) {
         const parentBytes = rawBytes(await readParentTransaction(input.txid), "governed parent bytes unavailable");
         budget.parentBytes += parentBytes.length;
-        requireEvidence(budget.parentBytes <= RESOURCE_LIMITS.maxRawBlockBytes, "governed prevout budget exceeded");
+        requireEvidence(budget.parentBytes <= MAX_AMO_RAW_BYTES, "governed prevout budget exceeded");
         const parent = Transaction.fromBuffer(parentBytes);
         requireEvidence(parent.getId() === input.txid, "governed parent txid mismatch");
         parents.set(input.txid, outputs(parent));
@@ -312,7 +312,7 @@ export async function qualifyExpandedLiquidityReplay({
     requireEvidence(core.records.length === row.protocol_record_count && core.candidateOutputs === row.raw_protocol_candidate_count &&
       core.governedTransactions === row.transaction_count, "governed record counts differ from Core");
     totalRaw += core.bytes.length; totalOld += oldNative.bytes;
-    requireEvidence(totalRaw <= RESOURCE_LIMITS.maxRawBlockBytes && totalOld <= RESOURCE_LIMITS.maxNativePayloadBytes, "suffix budget exceeded");
+    requireEvidence(totalRaw <= MAX_AMO_RAW_BYTES && totalOld <= MAX_AMO_NATIVE_BYTES, "suffix budget exceeded");
     const input = replayInput(old, prior, core);
     // The immutable original commits the oracle as part of the raw transition.
     // Use it only when the historical sequencer requests an authenticated H-1 witness.
@@ -353,7 +353,7 @@ export async function qualifyExpandedLiquidityReplay({
     totalNew += proposed.bytes;
     requireEvidence(hash(proposed.sha256) && proposed.sha256 !== oldNative.sha256 && Number.isSafeInteger(proposed.bytes) &&
       proposed.bytes > 0 && proposed.bytes <= RESOURCE_LIMITS.maxNativePayloadBytesPerBlock &&
-      totalNew <= RESOURCE_LIMITS.maxNativePayloadBytes, "corrected native frame or suffix budget invalid");
+      totalNew <= MAX_AMO_NATIVE_BYTES, "corrected native frame or suffix budget invalid");
     blocks.push({ height, hash: blockHash, previousBlockHash, currentMainRowSha256: row.current_main_row_sha256,
       oldNativeSha256: oldNative.sha256, newNativeSha256: proposed.sha256, oldNativeBytes: oldNative.bytes, newNativeBytes: proposed.bytes,
       protocolCounts: { protocolRecordCount: core.records.length, rawProtocolCandidateCount: core.candidateOutputs,

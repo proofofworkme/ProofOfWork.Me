@@ -3863,7 +3863,15 @@ with accepted node overlays preserved. From that checkout:
    relationship and authorization with the declaration in effect. Qualify
    against the observed relational records and events, then recheck their
    ordered digests in a fresh database snapshot. The bounded suffix accepts up
-   to 1,024 logical records. The supplied tip must match Core and the index at
+   to 1,024 logical records. The confirmed 590-block mainnet suffix through
+   height 977819 reported 29,402,978,238 native bytes (largest frame:
+   51,050,535 bytes). Census the canonical frame count and size before the
+   expensive scan. Use finite AMO-only cumulative limits of 48 GiB native
+   against each generation and 4 GiB raw blocks (with a separate bounded
+   parent witness counter). The native per-frame cap, individual block cap,
+   receipt size and generic WORK limits do not change. Read and verify each
+   original block and native frame; never retain the whole suffix in memory.
+   The supplied tip must match Core and the index at
    entry. When the scan reaches it, rotate the read-only database snapshot.
    Recheck the stored scalar rows, immutable archive chunks, applicable hot
    frames, relational rows, declaration, loaded source, dependencies and
