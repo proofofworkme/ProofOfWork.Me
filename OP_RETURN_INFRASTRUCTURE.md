@@ -3900,6 +3900,12 @@ with accepted node overlays preserved. From that checkout:
    projections without changing their schema or omitting any field. Keep the
    per-frame, per-block, record and generic WORK limits unchanged. Preserve
    the candidate, original receipts, and all existing source and tip fences.
+   The exact sealed UI tooling and retained release pair may stay in place
+   for a replay-only correction. The installer independently authenticates
+   the same pinned config, state, package and status seal; packing requires a
+   clean descendant with only the reviewed verifier and test paths changed.
+   The new source and surface archives, approval and results are still bound
+   to the fresh release commit. No lifecycle upgrade is implied.
    Read and verify each
    original block and native frame; never retain the whole suffix in memory.
    The supplied tip must match Core and the index at

@@ -41,6 +41,21 @@ SEALED_CAPACITY_BASELINE = {
     'stateSha256': '7780af3fabeaff30bac8f46c05e70597fa8f018cdc0dca204eda0fa9f373d8ed',
     'intentSha256': 'c13baf8c39261bec163220cb1c0631d4d13bfa1f2129de06591f41a3088cef91',
 }
+# A replay-only source correction may use this already verified lifecycle
+# package. It does not install a new lifecycle package or change its authority.
+SEALED_TOOLING_BASELINE = {
+    'commit': '1c5ce0015c5906d05f4af07bd2427480607bcbe0',
+    'tree': 'ef39bf9afd4d780014eee7806d7ae1f76196964e',
+    'configSha256': '384afe7c570c5f709d17e9104b46b3f9da7d60c10e13155a88816b29ed3a4091',
+    'stateSha256': 'a87105254b01475b96b4636a39cd2d5305a59e154a3abb5a84bc75f728dbf725',
+}
+REPLAY_ONLY_SUCCESSOR_PATHS = {
+    'OP_RETURN_INFRASTRUCTURE.md', 'release-impact.json',
+    'scripts/check-amo-expanded-liquidity-replay.test.mjs',
+    'deploy/publish/amo_stage_installer.py', 'deploy/publish/check-amo-stage-installer.test.py',
+    *('deploy/amo-expanded-liquidity-replay/' + name + '.mjs' for name in
+      ('limits', 'preflight', 'publish-cli', 'publish-cli.test', 'publish', 'qualify')),
+}
 PREVIOUS = {'stager': '87ab4269461a91cf89ed50d6ddb81d116a35eb78f7cbcb6b4536946b5bbeb314',
             'publisher': '9aaba2b7378c1ddd38ad88a0d20322dd467d5dbd2393737ad1308349b350e22a'}
 SOURCE = {'stager': 'deploy/proofofwork-ui-release-stage.py', 'publisher': 'deploy/proofofwork-ui-release-publish.sh'}
@@ -300,6 +315,26 @@ def sealed_approval(path, expected):
     return a
 
 
+def lifecycle_source(approval):
+    baseline = SEALED_TOOLING_BASELINE
+    keys = ('configSha256','stateSha256')
+    matches = [approval[k] == baseline[k] for k in keys]
+    need(not any(matches) or all(matches), 'Sealed tooling requires the exact config and state pair')
+    return baseline if all(matches) else approval
+
+
+def require_replay_only_successor(approval, git):
+    baseline = lifecycle_source(approval)
+    if baseline is approval or approval['commit'] == baseline['commit']:
+        return
+    git('merge-base','--is-ancestor',baseline['commit'],approval['commit'])
+    files = {os.fsdecode(name) for name in git('diff','--no-renames','--name-only','-z',
+                                              baseline['commit'],approval['commit']).split(b'\0') if name}
+    need(files and files <= REPLAY_ONLY_SUCCESSOR_PATHS,
+         'Sealed tooling can only serve the reviewed replay-only source scope')
+
+
+
 def pack(approval, receipt_path, request_path, destination, root=None):
     checked_approval(approval)
     root = Path(__file__).resolve().parents[2] if root is None else root
@@ -310,6 +345,7 @@ def pack(approval, receipt_path, request_path, destination, root=None):
     need(git('rev-parse','HEAD','HEAD^{tree}').decode().splitlines()==[commit,tree]
          and not git('status','--porcelain','--untracked-files=all'), 'Exact clean successor checkout required')
     git('merge-base','--is-ancestor',BASE,commit)
+    require_replay_only_successor(approval, git)
     receipt_raw=readinfo(receipt_path.absolute(),65536)[0]
     need(len(receipt_raw)<=65536 and sha(receipt_raw)==approval['buildReceiptSha256'], 'Wrong build receipt')
     receipt=json.loads(receipt_raw)
@@ -340,7 +376,8 @@ def migrated_controller(approval):
     raw = readinfo(CONFIG)[0]
     need(sha(raw) == approval['configSha256'], 'Unexpected lifecycle configuration')
     config = json.loads(raw)
-    need(config['sourceCommit'] == approval['commit'] and config['sourceTree'] == approval['tree'],
+    source = lifecycle_source(approval)
+    need(config['sourceCommit'] == source['commit'] and config['sourceTree'] == source['tree'],
          'Wrong lifecycle package source')
     pin = config['package']['sha256']
     need(isinstance(pin, str) and HASH.fullmatch(pin), 'Invalid lifecycle package pin')
@@ -349,8 +386,8 @@ def migrated_controller(approval):
     raw = readinfo(path/'package.json')[0]
     need(sha(raw) == pin, 'Wrong lifecycle package digest')
     manifest = json.loads(raw)
-    need(manifest['schema'] == 'pow-ui-retention-package-v1' and manifest['sourceCommit'] == approval['commit']
-         and manifest['sourceTree'] == approval['tree'] and sha(encoded(manifest['files'])) == PACKAGE_FILES_SHA,
+    need(manifest['schema'] == 'pow-ui-retention-package-v1' and manifest['sourceCommit'] == source['commit']
+         and manifest['sourceTree'] == source['tree'] and sha(encoded(manifest['files'])) == PACKAGE_FILES_SHA,
          'Lifecycle package differs from reviewed committed files')
     controller = path/CONTROLLER
     pin = manifest['files'][CONTROLLER]
@@ -363,10 +400,11 @@ def migrated_controller(approval):
 def require_sealed_tooling_successor(approval):
     """Native full status has verified history; bind the current receipt to its exact capacity-bearing parent."""
     base = SEALED_CAPACITY_BASELINE
+    source = lifecycle_source(approval)
     raw, cpin, _ = readinfo(CONFIG); cfg = json.loads(raw)
     raw, spin, _ = readinfo(STATE, 64*MAX); state = json.loads(raw)
     need(cpin['sha256'] == approval['configSha256'] and spin['sha256'] == approval['stateSha256']
-         and cfg['sourceCommit'] == approval['commit'] and cfg['sourceTree'] == approval['tree']
+         and cfg['sourceCommit'] == source['commit'] and cfg['sourceTree'] == source['tree']
          and state['configSha256'] == approval['configSha256'] and state['status'] == 'complete'
          and state['activePhase'] is None and state['pending'] is None and state['revision'] == 347
          and state['completedContext']['pair'] == PAIR, 'Successor state or release pair differs')

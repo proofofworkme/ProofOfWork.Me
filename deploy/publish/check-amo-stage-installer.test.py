@@ -407,6 +407,20 @@ class InstallFixture(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,'exact migrated completion'):
                     tool.require_completed_migration(status,approval)
 
+    def test_replay_only_successor_reuses_exact_sealed_pair_not_other_source_paths(self):
+        seal=tool.SEALED_TOOLING_BASELINE
+        grant=dict(self.grant,configSha256=seal['configSha256'],stateSha256=seal['stateSha256'])
+        self.assertIs(tool.lifecycle_source(grant),seal)
+        remote=mock.Mock(side_effect=[b'',b'deploy/amo-expanded-liquidity-replay/limits.mjs\0'])
+        tool.require_replay_only_successor(grant,remote)
+        remote.assert_any_call('merge-base','--is-ancestor',seal['commit'],grant['commit'])
+        for paths in (b'',b'deploy/ui-retention/lifecycle_remote.py\0',b'server/proof-api.mjs\0'):
+            with self.subTest(paths=paths),self.assertRaisesRegex(ValueError,'reviewed replay-only'):
+                tool.require_replay_only_successor(grant,mock.Mock(side_effect=[b'',paths]))
+        for key in ('configSha256','stateSha256'):
+            with self.subTest(key=key),self.assertRaisesRegex(ValueError,'exact config and state'):
+                tool.lifecycle_source(dict(grant,**{key:'4'*64}))
+
     def test_reviewed_package_matches_sources_and_native_helper(self):
         installer = ROOT/'deploy/ui-retention/install_lifecycle.py'
         spec = importlib.util.spec_from_file_location('fixture_lifecycle_package',installer)
