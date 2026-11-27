@@ -203,7 +203,11 @@ class BaselineTests(unittest.TestCase):
             value,digest=self.records[str(path)]
             if expected is not None and expected!=digest: raise ValueError('SHA mismatch')
             return value,digest
+        real_read = M.read
         def read(path,expected=None,maximum=None):
+            if Path(path) == Path(M.__file__).with_name('amo_341_recovery.py'):
+                self.assertEqual(expected, M.AMO_341_PROOF_SOURCE_SHA)
+                return real_read(path, expected)
             raw=self.files[str(Path(path).relative_to(self.package))]
             if expected!=M.sha(raw):raise ValueError('SHA mismatch')
             return raw,M.sha(raw)

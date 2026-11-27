@@ -59,6 +59,10 @@ class Rehearsal(unittest.TestCase):
             self.remember()
         self.old_state=copy.deepcopy(f.state)
         self.old_files={APPROVAL:b'retained authority',CONTROLLER:b'old controller',POLICY:b'unchanged policy'}
+        capacity = 'deploy/proofofwork-ui-capacity.py'
+        self.new_capacity = (HERE.parents[1]/capacity).read_bytes()
+        self.old_files[capacity] = self.new_capacity.replace(b'MAX_DEPLOY_SCRATCH_BYTES = 8 * 1024**3\n',
+                b'MAX_DEPLOY_SCRATCH_BYTES = 15 * 1024**3 // 2\n')
         self.reversal={'pinnedPriorTerminal':'synthetic'}
         self.failed=self.append(341,self.old_files,{'priorStageReversal':self.reversal},None,seal=False)
         self.remember()
@@ -103,13 +107,15 @@ class Rehearsal(unittest.TestCase):
         plan={'schema':'pow-ui-retention-upgrade-plan-v1','scopeApprovalSha256':config['scopeApprovalSha256'],
               'request':req,'payload':payload,'before':before}
         p=W.projection(plan)
-        if revision==341:
-            # The normal failed predecessor uses its own real revision and hashes.
+        if revision != 343:
+            # The ordinary completed-cycle edges use their own revisions and receipts.
             t=p['intent']['stateTemplate'];t['revision']=revision
             p['intent']['stateTemplateSha256']=H(t)
             p['state']=dict(t,lastUpgrade=dict(t['lastUpgrade'],intentSha256=H(p['intent'])))
             p['completed']['stateRevision']=revision
             p['completed']['intent']['sha256']=H(p['intent']);p['completed']['state']['sha256']=H(p['state'])
+            p['verified']['state']=p['completed']['state'].copy()
+            p['verified']['upgradeReceipt']['sha256']=H(p['completed'])
         self.put(root/'package.json',manifest)
         for k,v in files.items():
             self.files[str(root/k)]=v
@@ -267,6 +273,122 @@ class Rehearsal(unittest.TestCase):
         with patch.object(A, '_BOUND_AMO_341_EXCHANGE_SOURCE', b'# wrong exchange', create=True):
             with self.assertRaisesRegex(ValueError, 'exchange verifier source'):
                 A.exchange_module(R.read_bound)
+
+    def add_ordinary_child(self, *, extra_file=False, bad_disposition=False, bad_request=False):
+        # Fixture authority is deliberately separate from the real retained hashes.
+        recovered = self.new
+        journal = recovered['journal']
+        pin = {'config': H(recovered['config']), 'state': H(recovered['state']),
+               'package': recovered['config']['package']['sha256']}
+        for name in ('intent.json', 'completed.json', 'verified.json', 'exchange/accepted.json'):
+            pin[name] = sha(self.files[str(journal / name)])
+        approval = {'release': 'fixture-predecessor'}
+        pin['grant'] = H(approval)
+        intent = {'schema': 'pow-ui-amo-stage-intent-v1', 'approvalSha256': pin['grant'], 'files': {}}
+        pin['grantIntent'] = H(intent)
+        self.stack.enter_context(patch.dict(R.RECOVERED_343, pin))
+        self.grant_dir = Path('/var/lib/proofofwork-ui-amo-stage')/pin['grant']
+        self.put(self.grant_dir/'approval.json', approval)
+        self.put(self.grant_dir/'intent.json', intent)
+        prefix = {'approvalSha256': pin['grant'], 'intentSha256': pin['grantIntent']}
+        qualified = dict(schema='pow-ui-amo-stage-qualified-v1', **prefix)
+        self.put(self.grant_dir/'qualified.json', qualified)
+        sealed = {}
+        for phase in ('installed','reversing','rolled-back'):
+            row = dict(schema='pow-ui-amo-stage-'+phase+'-v1', qualificationSha256=H(qualified), **prefix)
+            self.put(self.grant_dir/(phase+'.json'), row)
+            sealed[phase] = H(row)
+        before = {'priorStageReversal': dict(prefix, phase='status', rollbackComplete=True, active=False,
+                  positions={'stager':'before','publisher':'before'}, installedSha256=sealed['installed'],
+                  rolledBackSha256=sealed['rolled-back']), 'sourcePartialStage': R.SOURCE_PARTIAL_STAGE.copy()}
+        if bad_disposition:
+            before['sourcePartialStage']['sourceAbsent'] = False
+        files = {name: self.files[str(Path(recovered['config']['package']['path'])/name)]
+                 for name in recovered['intent']['plan']['payload']['manifest']['files']}
+        files[R.SOURCE_SCRATCH_SCOPE] = (HERE.parents[1]/R.SOURCE_SCRATCH_SCOPE).read_bytes()
+        files[CONTROLLER] = b'reviewed fixture source controller'
+        files['deploy/proofofwork-ui-capacity.py'] = self.new_capacity
+        if extra_file:
+            files['extra.py'] = b'out of scope'
+        request = {'mode':'completed-cycle','configSha256':pin['config'],'stateSha256':pin['state'],
+                   'priorStageApprovalSha256':pin['grant']}
+        if bad_request:
+            request['extraApproval'] = True
+        self.child = self.append(345, files, before, request, seal=True)
+        return self.child
+
+    def completion(self, pending_seal=False):
+        f=self.f
+        rt=L.Runtime(f.config,f.config_sha,SimpleNamespace(),SimpleNamespace(retirement_module=lambda:R),
+                     layout=f.fixture.layout,retirement=f.context)
+        rt.verify_upgrade=pending_seal
+        def read(path,expected=None,maximum=L.MAX_FRAME):
+            raw=f.fixture.read(path,maximum)
+            if expected is not None and expected != sha(raw):
+                raise ValueError('Wrong fixture completion digest')
+            return raw,sha(raw)
+        with patch.object(L,'read',read):
+            return rt.completion_transitions(f.state)
+
+    def test_one_ordinary_child_qualifies_and_extra_prefix_does_not(self):
+        f=self.f; p=self.add_ordinary_child()
+        self.assertEqual(f.context.verify_prospective_343_child(f.state,f.config)['configSha256'], f.origin_sha)
+        self.assertEqual(f.runtime_state()[0], p['state'])
+        self.assertEqual(len(self.completion()),5)
+        f.state=copy.deepcopy(f.state); f.state['revision']+=4
+        self.assertEqual(f.runtime_state()[0], f.state)
+        f.upgrade(19)
+        with self.assertRaisesRegex(ValueError,'direct package successor'):
+            f.verify()
+        with self.assertRaisesRegex(ValueError,'direct completed-cycle successor'):
+            self.completion()
+
+    def test_native_child_seal_failure_and_original_pair_restoration(self):
+        f=self.f; p=self.add_ordinary_child()
+        seal=self.files.pop(str(p['journal']/'verified.json'))
+        self.assertEqual(f.context.verify_prospective_343_child(f.state,f.config)['configSha256'],f.origin_sha)
+        self.assertEqual(len(self.completion(pending_seal=True)),5)
+        with self.assertRaises(FileNotFoundError): f.runtime_state()
+        self.files[str(p['journal']/'verified.json')]=seal
+        self.put(p['journal']/'verification-failed.json',{'error':'fixture status failure'})
+        for inspect in (f.verify,self.completion):
+            with self.assertRaisesRegex(ValueError,'failed native status'): inspect()
+        f.config,f.state=self.new['config'],self.new['state']; f.config_sha=H(f.config)
+        self.assertEqual(f.runtime_state()[0],self.new['state'])
+        self.assertEqual(len(self.completion()),4)
+
+    def test_missing_or_changed_recovered_ancestor_grant_package_or_ordinary_seal_refuses(self):
+        f=self.f; p=self.add_ordinary_child(); parent=self.new['journal']
+        files=[parent/'intent.json',parent/'completed.json',parent/'verified.json',self.j/'verified.json',
+               self.j/'accepted.json',self.failed['journal']/'verification-failed.json',
+               self.grant_dir/'rolled-back.json',self.grant_dir/'reversing.json',
+               Path(p['config']['package']['path'])/R.SOURCE_SCRATCH_SCOPE]
+        for path in files:
+            raw=self.files.pop(str(path))
+            with self.subTest(path=path):
+                with self.assertRaises((ValueError,FileNotFoundError)):
+                    f.context.verify_prospective_343_child(f.state,f.config)
+                with self.assertRaises((ValueError,FileNotFoundError)):
+                    self.completion(pending_seal=True)
+                self.files[str(path)]=raw+b' '
+                with self.assertRaises((ValueError,FileNotFoundError)): f.verify()
+            self.files[str(path)]=raw
+        with self.assertRaisesRegex(ValueError,'config chain differs'), patch.object(
+                R,'verify_publication_upgrade_edge',return_value={'priorConfig':f.config,
+                'priorConfigSha256':f.config_sha,'priorState':f.state}):
+            f.verify()
+
+    def test_wrong_ordinary_child_scope_refused(self):
+        self.add_ordinary_child(extra_file=True)
+        with self.assertRaisesRegex(ValueError,'package file scope'): self.f.verify()
+
+    def test_wrong_ordinary_child_request_refused(self):
+        self.add_ordinary_child(bad_request=True)
+        with self.assertRaisesRegex(ValueError,'direct package successor'): self.f.verify()
+
+    def test_wrong_ordinary_child_partial_stage_refused(self):
+        self.add_ordinary_child(bad_disposition=True)
+        with self.assertRaisesRegex(ValueError,'partial-stage disposition'): self.f.verify()
 
     def test_same_cycle_native_walk_authenticates_failed_341_and_terminal_343(self):
         f=self.f

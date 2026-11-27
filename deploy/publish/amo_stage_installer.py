@@ -20,20 +20,27 @@ PRIOR_CONFIG_SHA = '907edd6a4c2e4321dd3806cd6d24dba52683f9e5b160418ed470a99472ec
 PRIOR_STATE_SHA = 'b6a1f034323ac48ab4e953a0a954c1b55ec1ba85b8687c10f2998cb103872e21'
 FAILED_CONFIG_SHA = '40fc1e2d6e145fe0b4864bb45aa807fffc0b30e78c2cb60c0a1aeb1184759da6'
 FAILED_STATE_SHA = '191fa3f48f4bad423f7d326865a8bb2eca5d0df50a49fabf72dd34f27837f95f'
-RECOVERY_APPROVAL = '8a885c73739a34c176f2d13df997451471928e96da8efd24ba39bb2ed5d9acfb'
-PACKAGE_FILES_SHA = '89a59f52d48ff4776a667551344c280ee9eddfe2f7cca7d002f68b674bc8a114'
+INCUMBENT_COMMIT = '5058d1b7f1be8331d88d61ad93c15c4019775d9f'
+INCUMBENT_CONFIG_SHA = '56d4dbf221383824e6ffd24b5c896bb9e4da610206e0fc914bd94e9e05d45f38'
+INCUMBENT_STATE_SHA = '9b89ce25058822350eab59a06ae71674ce2e951457162f7c3a5b09c779a96d90'
+PRIOR_SCRATCH = {
+    'approvalSha256': '2bde67832b5a80106d226c49081e89c3637ac7b8a21959706392a237f00c379f',
+    'intentSha256': '1ee39537543a8ac0c3c6d5e7c04bbdd8c0ee6e4d9c500bbb7a0e7acb2aff7690',
+    'installedSha256': 'cf787a00ee75f99328c7b514082a88ed7a59bebf71c9db41e48da5b4c69b2a63',
+}
+PACKAGE_FILES_SHA = '93287065c9849b840e4cf5f7f14e71b8d012ea963cc7e91eaf76accaafb61cbe'
 PACKAGE_DIRECTORY = Path('/var/backups/proofofwork-ui/cleanup-evidence')
 CONTROLLER = 'deploy/ui-retention/lifecycle_remote.py'
-CAPACITY_SHA = '9c546b3053414eb52306c1e4098dbf1de6dc119a7fce63fa642dcc6bc7fa78df'
-SCRATCH_APPROVAL = '2bde67832b5a80106d226c49081e89c3637ac7b8a21959706392a237f00c379f'
+CAPACITY_SHA = 'e378195999f95e5d0c91e02047a0b86a1c8d16390386d23074cd142a59ff90fa'
+SCRATCH_APPROVAL = 'c0c4ed4f3a00187260d5577d7257b67091566f89e0d5fa83ba10b1d6e1fd2d23'
 SCRATCH_INTENT = Path('/var/lib/proofofwork-ui-scratch-capacity') / SCRATCH_APPROVAL / 'intent.json'
 PREVIOUS = {'stager': '87ab4269461a91cf89ed50d6ddb81d116a35eb78f7cbcb6b4536946b5bbeb314',
             'publisher': '9aaba2b7378c1ddd38ad88a0d20322dd467d5dbd2393737ad1308349b350e22a'}
 SOURCE = {'stager': 'deploy/proofofwork-ui-release-stage.py', 'publisher': 'deploy/proofofwork-ui-release-publish.sh'}
 BINARY = {'stager': Path('/usr/local/sbin/proofofwork-ui-release-stage'), 'publisher': Path('/usr/local/sbin/proofofwork-ui-release-publish')}
 STORE = Path('/var/lib/proofofwork-ui-amo-stage')
-PRIOR_GRANT = 'f08f5eb9450915470ebcd06c5030c562bcc8bdd0e190637e96f3f8fde717e16f'
-PRIOR_GRANT_INTENT = '52f64c3b783e3246c14fd1b91872a0f6291c85478615402c9673aafe8952d814'
+PRIOR_GRANT = '37817b8806f97eee66342a9d67aa5cb404c8b63c563e7c2ae5ea13b6b1f0db04'
+PRIOR_GRANT_INTENT = 'b0b5baf00f9933db9e9fc74c70b564e821d344304b27eb18fc8122136193a8a0'
 CONFIG = Path('/etc/proofofwork-retention/ui-lifecycle.json')
 STATE = Path('/var/lib/proofofwork-ui-retention/state.json')
 CAPACITY = Path('/usr/local/sbin/proofofwork-ui-capacity')
@@ -63,10 +70,10 @@ def checked_approval(a):
     need(type(a) is dict and set(a) == fields and a['schema'] == 'pow-ui-amo-direct-stage-approval-v1',
          'Unexpected approval schema')
     need(all(isinstance(a[k], str) and re.fullmatch('[a-f0-9]{40}', a[k]) for k in ('commit', 'tree'))
-         and a['commit'] != BASE and re.fullmatch(a['commit'][:12] + '-[0-9]{8}T[0-9]{6}Z', a['releaseId'])
+         and a['commit'] not in (BASE, INCUMBENT_COMMIT) and re.fullmatch(a['commit'][:12] + '-[0-9]{8}T[0-9]{6}Z', a['releaseId'])
          and re.fullmatch('[a-z0-9][a-z0-9-]{0,30}', a['publicationAttempt']), 'Invalid successor identity')
-    need(a['configSha256'] not in (PRIOR_CONFIG_SHA, FAILED_CONFIG_SHA)
-         and a['stateSha256'] not in (PRIOR_STATE_SHA, FAILED_STATE_SHA) and a['pair'] == PAIR,
+    need(a['configSha256'] not in (PRIOR_CONFIG_SHA, FAILED_CONFIG_SHA, INCUMBENT_CONFIG_SHA)
+         and a['stateSha256'] not in (PRIOR_STATE_SHA, FAILED_STATE_SHA, INCUMBENT_STATE_SHA) and a['pair'] == PAIR,
          'Protected baseline differs')
     need(set(a['helperHashes']) == set(SOURCE) and all(isinstance(h, str) and HASH.fullmatch(h)
          for h in [*(a[k] for k in fields if k.endswith('Sha256')), *a['helperHashes'].values()]),
@@ -353,19 +360,43 @@ def require_completed_migration(status, approval):
          and status['retentionComplete'] is True and status['unfinishedIntents'] == [],
          'Unhealthy or changed baseline')
     need(isinstance(scratch, dict) and scratch == status['binding'].get('scratchCapacity')
-         and scratch['model'] == 'verified-ui-scratch-successor-v1' and scratch['scratchBudgetBytes'] == 15 * 1024**3 // 2
+         and scratch['model'] == 'verified-ui-scratch-successor-v1' and scratch['scratchBudgetBytes'] == 8 * 1024**3
          and scratch['approvalSha256'] == SCRATCH_APPROVAL
          and all(isinstance(scratch.get(k), str) and HASH.fullmatch(scratch[k])
                  for k in ('intentSha256', 'installedSha256')),
-         'Missing verified 7.5 GiB scratch migration')
+         'Missing verified 8 GiB scratch migration')
     raw = readinfo(SCRATCH_INTENT, 64*MAX)[0]
     need(sha(raw) == scratch['intentSha256'], 'Capacity migration intent differs')
     intent = json.loads(raw)
     protected = intent['protected']
-    need(protected.get('amo341Recovery') == RECOVERY_APPROVAL
+    need(intent.get('approvalSha256') == SCRATCH_APPROVAL and intent.get('predecessorAuthority') == PRIOR_SCRATCH
          and intent['commit'] == approval['commit'] and intent['tree'] == approval['tree']
          and protected['configSha256'] == approval['configSha256'] and protected['stateSha256'] == approval['stateSha256']
          and protected['pair'] == PAIR, 'Grant does not bind the exact migrated completion')
+
+
+def reversed_grant_predecessors(store):
+    """Require the immutable, originally installed 5058 grant's completed reversal."""
+    journal = store / PRIOR_GRANT
+    safe_directory(journal, private=True)
+    need(readinfo(journal / 'approval.json', mode=0o600)[1]['sha256'] == PRIOR_GRANT,
+         'Retained predecessor approval differs')
+    raw = readinfo(journal / 'intent.json', mode=0o600)[0]
+    need(sha(raw) == PRIOR_GRANT_INTENT, 'Retained predecessor grant intent differs')
+    files = json.loads(raw)['files']
+    prefix = {'approvalSha256': PRIOR_GRANT, 'intentSha256': PRIOR_GRANT_INTENT}
+    qualified = {'schema': 'pow-ui-amo-stage-qualified-v1', **prefix}
+    need(readinfo(journal / 'qualified.json', mode=0o600)[0] == encoded(qualified),
+         'Retained predecessor qualification differs')
+    end = {**prefix, 'qualificationSha256': sha(encoded(qualified))}
+    for name in ('installed', 'reversing', 'rolled-back'):
+        expected = {'schema': 'pow-ui-amo-stage-' + name + '-v1', **end}
+        need(readinfo(journal / (name + '.json'), mode=0o600)[0] == encoded(expected),
+             'Retained predecessor grant terminal differs: ' + name)
+    for name in SOURCE:
+        need(readinfo(journal / name, mode=0o755)[1] == files[name]['after'],
+             'Retained predecessor helper inode differs')
+    return {name: files[name]['before'] for name in SOURCE}
 
 
 def installed(action, approval, frame_path, installer_sha):
@@ -406,9 +437,7 @@ def installed(action, approval, frame_path, installer_sha):
             runtime.S.require_execution_lock(fd,runtime.layout)
         def budget():
             runtime.S.capacity(runtime.layout,'amo-direct-stage-helper-install',additional_bytes=8*MAX)
-        prior_raw = readinfo(STORE / PRIOR_GRANT / 'intent.json', mode=0o600)[0]
-        need(sha(prior_raw) == PRIOR_GRANT_INTENT, 'Retained predecessor grant intent differs')
-        before = {k: pair['before'] for k, pair in json.loads(prior_raw)['files'].items()}
+        before = reversed_grant_predecessors(STORE)
         return operate(action,STORE,BINARY,approval,payloads,check,budget,verify_complete=complete,
                        expected_predecessors=before)
     finally:

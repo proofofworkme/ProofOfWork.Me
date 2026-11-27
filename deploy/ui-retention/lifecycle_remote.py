@@ -66,6 +66,7 @@ PACKAGE_FILES = (
     'deploy/ui-retention/amo_341_recovery.py',
     'deploy/ui-retention/recovery_exchange.py',
     'deploy/ui-retention/reconcile_completed_341.py',
+    'audits/2026-11-24-amo-source-ui-scratch-capacity-scope.json',
 )
 
 # Frozen completed scratch bridge authority; never derive from the current package.
@@ -223,7 +224,7 @@ SCRATCH_NAMES = {'approval.json', 'capacity', 'intent.json', 'qualified.json',
                  'verification-failed.json', 'preverified-forward.json', 'preverified-rollback.json'}
 
 
-def verify_prior_stage_reversal(plan, *, catchup=False):
+def verify_prior_stage_reversal(plan, *, catchup=False, source=False):
     request = plan['request']
     proof = plan['before'].get('priorStageReversal', {})
     require(request.get('mode') == 'completed-cycle' and proof.get('phase') == 'status'
@@ -233,6 +234,15 @@ def verify_prior_stage_reversal(plan, *, catchup=False):
             and all(isinstance(proof.get(key), str) and SHA.fullmatch(proof[key]) for key in
                     ('approvalSha256', 'intentSha256', 'installedSha256', 'rolledBackSha256')),
             'AMO bridge lacks the verified predecessor stage reversal')
+    if source:
+        require(proof['approvalSha256'] == '37817b8806f97eee66342a9d67aa5cb404c8b63c563e7c2ae5ea13b6b1f0db04'
+                and proof['intentSha256'] == 'b0b5baf00f9933db9e9fc74c70b564e821d344304b27eb18fc8122136193a8a0'
+                and proof['installedSha256'] == '8c127ae891fee6838c36fcc77312619a58c5d29e0a1aa8f970e8db410ae5923b'
+                and proof['rolledBackSha256'] == '809a66275696e1022ef8f821f31edb31ccaa71ebab5f7641d119e081714aa73f',
+                'Source bridge lacks the exact 5058 stage reversal')
+        require(sha(encoded(plan['before'].get('sourcePartialStage'))) ==
+                '5511706cbea10f3e72e65a6db69c34eaaa4c3f6748a2141789fdc2441e7a2537',
+                'Source bridge lacks the sealed 5058 partial-stage disposition')
     if catchup:
         require(proof['approvalSha256'] == 'f08f5eb9450915470ebcd06c5030c562bcc8bdd0e190637e96f3f8fde717e16f'
                 and proof['intentSha256'] == '52f64c3b783e3246c14fd1b91872a0f6291c85478615402c9673aafe8952d814',
@@ -370,6 +380,8 @@ def scratch_bridge_baseline(intent, grant, *, package_files=SCRATCH_BRIDGE_PACKA
         verify_prior_stage_reversal(upgrade_plan)
     elif grant['migrationId'] == 'ui-scratch-7-to-7-5-gib-20261124':
         verify_prior_stage_reversal(upgrade_plan, catchup=True)
+    elif grant['migrationId'] == 'ui-scratch-7-5-to-8-gib-20261124':
+        verify_prior_stage_reversal(upgrade_plan, source=True)
     guards = json.loads(json.dumps(upgrade_intent['plan']['before']['guards']))
     require(str(SCRATCH_CAPACITY_PATH) in guards['files'], 'Bridge capacity guard is missing')
     guards['files'].pop(str(SCRATCH_CAPACITY_PATH))
@@ -548,16 +560,22 @@ def amo_scratch_module():
     return load_module('lifecycle_amo_scratch', Path(__file__).with_name('amo_scratch_successor.py'))
 
 
-def read_amo_scratch_chain(layout, *, catchup, allow_pending):
+def read_amo_scratch_chain(layout, *, catchup=False, source=False, allow_pending):
     if getattr(layout, 'capacity', None) != SCRATCH_CAPACITY_PATH:
         return None
     module = amo_scratch_module()
-    directory = module.CATCHUP_EDGE.directory if catchup else module.DIRECTORY
+    if source:
+        directory = module.SOURCE_EDGE.directory
+        read_position, read_predecessor = module.verify_source_position, module.verify_source_predecessor
+    elif catchup:
+        directory = module.CATCHUP_EDGE.directory
+        read_position, read_predecessor = module.verify_catchup_position, module.verify_catchup_predecessor
+    else:
+        directory = module.DIRECTORY
+        read_position, read_predecessor = module.verify_position, module.verify_predecessor
     if not os.path.lexists(directory):
         return None
     runtime = SimpleNamespace(**globals())
-    read_position = module.verify_catchup_position if catchup else module.verify_position
-    read_predecessor = module.verify_catchup_predecessor if catchup else module.verify_predecessor
     position = read_position(layout, runtime, allow_pending=allow_pending)
     require(position is not None, 'AMO scratch journal disappeared')
     return position, read_predecessor(layout, runtime, position['predecessorDescriptor'])
@@ -571,8 +589,12 @@ def catchup_scratch_chain(layout, *, allow_pending=False):
     return read_amo_scratch_chain(layout, catchup=True, allow_pending=allow_pending)
 
 
+def source_scratch_chain(layout, *, allow_pending=False):
+    return read_amo_scratch_chain(layout, source=True, allow_pending=allow_pending)
+
+
 def scratch_capacity_position(layout, allow_pending=False):
-    chain = catchup_scratch_chain(layout) or amo_scratch_chain(layout)
+    chain = source_scratch_chain(layout) or catchup_scratch_chain(layout) or amo_scratch_chain(layout)
     if chain is not None:
         require(not allow_pending, 'Predecessor scratch migration has a successor')
         return chain[1]['original']
@@ -582,7 +604,8 @@ def scratch_capacity_position(layout, allow_pending=False):
 
 
 def scratch_capacity_authority(layout):
-    for read_chain, previous in ((catchup_scratch_chain, 'amo'), (amo_scratch_chain, 'boost')):
+    for read_chain, previous in ((source_scratch_chain, 'catchup'), (catchup_scratch_chain, 'amo'),
+                                 (amo_scratch_chain, 'boost')):
         chain = read_chain(layout)
         if chain is not None:
             position, predecessor = chain
@@ -964,6 +987,7 @@ class Runtime:
         """Only sealed upgrades preserving this exact completed cycle qualify."""
         chain = []; checkpoint = state
         recovery = None
+        head_plan = None
         completed_cycle = state.get('lastCompleted', {}).get('cycleId')
         for _ in range(16):
             upgrade = checkpoint.get('lastUpgrade', {})
@@ -985,7 +1009,14 @@ class Runtime:
                                         skip=self.verify_upgrade and checkpoint is state)
             prior, _ = read_json(completed['priorState']['path'], upgrade['priorStateSha256'])
             if 'amo341Recovery' in intent.get('plan', {}).get('request', {}):
-                require(checkpoint is state, 'AMO recovery must be the direct completed-cycle successor')
+                ancestor = checkpoint is not state
+                if ancestor:
+                    require(len(chain) == 1 and head_plan is not None,
+                            'AMO recovery must be the direct completed-cycle successor or its exact reviewed ancestor')
+                    require(not os.path.lexists(Path(chain[0]['intent']['path']).with_name('verification-failed.json')),
+                            'Recovered 343 child has a failed native status')
+                    self.P.retirement_module().verify_343_child(head_plan, self.config, intent['plan']['payload']['config'],
+                                                                checkpoint, lambda path, pin: read(path, pin)[0])
                 recovery = amo_341_recovery_module()
                 prior_config, _ = read_json(completed['priorConfig']['path'], upgrade['priorConfigSha256'])
                 successor_config = intent['plan']['payload']['config']
@@ -993,9 +1024,11 @@ class Runtime:
                     return read(path, pin)[0]
                 recovery.verify_edge(intent['plan'], successor_config, prior_config, prior, recovery_read, os.path.lexists)
                 recovery.verify_exchange(successor_config, completed, recovery_read,
-                                         checking=getattr(self, '_amo_341_checking', False) == 'checking',
-                                         provisional=getattr(self, '_amo_341_checking', False) == 'provisional',
-                                         require_current_seal=not self.verify_upgrade, lexists=os.path.lexists)
+                                         checking=not ancestor and getattr(self, '_amo_341_checking', False) == 'checking',
+                                         provisional=not ancestor and getattr(self, '_amo_341_checking', False) == 'provisional',
+                                         require_current_seal=ancestor or not self.verify_upgrade, lexists=os.path.lexists)
+            elif checkpoint is state:
+                head_plan = intent['plan']
             require(all(prior[k] == state[k] for k in ('index', 'completedContext', 'lastCompleted', 'lastIntent'))
                     and prior['status'] == 'complete' and not prior.get('pending') and not prior.get('activePhase'),
                     'Config transition changed completed proof')
@@ -1176,15 +1209,22 @@ class Runtime:
         return transport_retirement
 
     def status(self, frame, *, scratch_pending_intent=None, scratch_successor_pending_intent=None,
-               amo_scratch_pending_intent=None, amo_catchup_scratch_pending_intent=None):
+               amo_scratch_pending_intent=None, amo_catchup_scratch_pending_intent=None,
+               amo_source_scratch_pending_intent=None):
         transport_retirement = self.transport_retirement_status()
         pending = None
-        if amo_scratch_pending_intent is not None or amo_catchup_scratch_pending_intent is not None:
+        amo_pending = (amo_scratch_pending_intent, amo_catchup_scratch_pending_intent, amo_source_scratch_pending_intent)
+        if any(intent is not None for intent in amo_pending):
             self.S.require_execution_lock(self.lock_fd, self.layout)
             require(scratch_pending_intent is None and scratch_successor_pending_intent is None
-                    and not (amo_scratch_pending_intent is not None and amo_catchup_scratch_pending_intent is not None),
+                    and sum(intent is not None for intent in amo_pending) == 1,
                     'Mixed scratch migration intents')
-            if amo_catchup_scratch_pending_intent is not None:
+            if amo_source_scratch_pending_intent is None:
+                require(source_scratch_chain(self.layout) is None, 'Predecessor scratch migration has a successor')
+            if amo_source_scratch_pending_intent is not None:
+                chain = source_scratch_chain(self.layout, allow_pending=True)
+                expected = amo_source_scratch_pending_intent
+            elif amo_catchup_scratch_pending_intent is not None:
                 chain = catchup_scratch_chain(self.layout, allow_pending=True)
                 expected = amo_catchup_scratch_pending_intent
             else:
@@ -1200,7 +1240,8 @@ class Runtime:
         elif scratch_successor_pending_intent is not None:
             self.S.require_execution_lock(self.lock_fd, self.layout)
             require(scratch_pending_intent is None, 'Mixed scratch migration intents')
-            require(catchup_scratch_chain(self.layout) is None and amo_scratch_chain(self.layout) is None,
+            require(source_scratch_chain(self.layout) is None and catchup_scratch_chain(self.layout) is None
+                    and amo_scratch_chain(self.layout) is None,
                     'Predecessor scratch migration has a successor')
             pending = scratch_successor_module().verify_position(self.layout, SimpleNamespace(**globals()), allow_pending=True)
             require(pending is not None and pending['intentSha256'] == scratch_successor_pending_intent

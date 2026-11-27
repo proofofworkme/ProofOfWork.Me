@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Authenticate the two AMO scratch exchanges and their historical inodes."""
+"""Authenticate the AMO scratch exchanges and their historical inodes."""
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -30,6 +30,17 @@ CATCHUP_EDGE = SimpleNamespace(
         'installedSha256': '1efa5921893c7c1f1d1d5572e96447a6c0d3f2f099eccf1ea0c59481bcdacc9d',
         'intentSha256': '4faa7cc20b3304719ab6f5c9efa9f07cf21368d050ba614d6e11645f978723ee'})
 
+SOURCE_EDGE = SimpleNamespace(
+    approval='c0c4ed4f3a00187260d5577d7257b67091566f89e0d5fa83ba10b1d6e1fd2d23',
+    migration='ui-scratch-7-5-to-8-gib-20261124',
+    grant='audits/2026-11-24-amo-source-ui-scratch-capacity-scope.json',
+    prior_sha=CATCHUP_EDGE.next_sha, next_sha='e378195999f95e5d0c91e02047a0b86a1c8d16390386d23074cd142a59ff90fa',
+    prior_bytes=CATCHUP_EDGE.next_bytes, next_bytes=8 * 1024**3,
+    predecessor={'approvalSha256': CATCHUP_APPROVAL,
+        'installedSha256': 'cf787a00ee75f99328c7b514082a88ed7a59bebf71c9db41e48da5b4c69b2a63',
+        'intentSha256': '1ee39537543a8ac0c3c6d5e7c04bbdd8c0ee6e4d9c500bbb7a0e7acb2aff7690'})
+SOURCE_EDGE.directory = DIRECTORY.parent / SOURCE_EDGE.approval
+
 
 def verify_position(layout, runtime, *, allow_pending=False, capacity_descriptor=None):
     boost = runtime.scratch_successor_module()
@@ -38,10 +49,20 @@ def verify_position(layout, runtime, *, allow_pending=False, capacity_descriptor
                              capacity_descriptor=capacity_descriptor)
 
 
-def verify_catchup_position(layout, runtime, *, allow_pending=False):
+def verify_catchup_position(layout, runtime, *, allow_pending=False, capacity_descriptor=None):
     boost = runtime.scratch_successor_module()
     package = (*boost.SUCCESSOR_PACKAGE_FILES, 'deploy/ui-retention/amo_scratch_successor.py', GRANT, CATCHUP_EDGE.grant)
-    return boost.verify_edge(layout, runtime, CATCHUP_EDGE, package, allow_pending=allow_pending)
+    return boost.verify_edge(layout, runtime, CATCHUP_EDGE, package, allow_pending=allow_pending,
+                             capacity_descriptor=capacity_descriptor)
+
+
+def verify_source_position(layout, runtime, *, allow_pending=False):
+    boost = runtime.scratch_successor_module()
+    package = (*boost.SUCCESSOR_PACKAGE_FILES, 'deploy/ui-retention/amo_scratch_successor.py', GRANT,
+               CATCHUP_EDGE.grant, 'deploy/ui-retention/amo_341_recovery.py',
+               'deploy/ui-retention/recovery_exchange.py', 'deploy/ui-retention/reconcile_completed_341.py',
+               SOURCE_EDGE.grant)
+    return boost.verify_edge(layout, runtime, SOURCE_EDGE, package, allow_pending=allow_pending)
 
 
 def verify_predecessor(layout, runtime, capacity_descriptor):
@@ -68,3 +89,13 @@ def verify_catchup_predecessor(layout, runtime, capacity_descriptor):
                     'Catch-up scratch predecessor differs from the verified AMO installation')
     historical = verify_predecessor(layout, runtime, seven['predecessorDescriptor'])
     return dict(historical, amo=seven['authority'])
+
+
+def verify_source_predecessor(layout, runtime, capacity_descriptor):
+    catchup = verify_catchup_position(layout, runtime, capacity_descriptor=capacity_descriptor)
+    runtime.require(catchup and catchup['position'] == 'after' and catchup['authority']
+                    and catchup['authority']['scratchBudgetBytes'] == SOURCE_EDGE.prior_bytes
+                    and all(catchup['authority'].get(k) == v for k, v in SOURCE_EDGE.predecessor.items()),
+                    'Source scratch predecessor differs from the verified catch-up installation')
+    historical = verify_catchup_predecessor(layout, runtime, catchup['predecessorDescriptor'])
+    return dict(historical, catchup=catchup['authority'])

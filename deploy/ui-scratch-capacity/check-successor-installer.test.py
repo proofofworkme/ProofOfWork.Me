@@ -356,7 +356,7 @@ class InstalledCliTests(unittest.TestCase):
              patch.object(C,'operate',return_value={'ok':True}) as operate, \
              patch.object(C.os,'umask'),contextlib.redirect_stdout(io.StringIO()):
             C.main()
-        installed.assert_called_once_with('a'*40, amo=False, catchup=False);source.assert_not_called();git.assert_not_called()
+        installed.assert_called_once_with('a'*40, amo=False, catchup=False, source=False);source.assert_not_called();git.assert_not_called()
         operate.assert_called_once_with('prepare','a'*40,'b'*40,ns,{},b'grant',b'candidate')
 
     def test_installed_amo_cli_uses_only_the_selected_grant(self):
@@ -367,7 +367,7 @@ class InstalledCliTests(unittest.TestCase):
              patch.object(C, 'operate', return_value={'ok':True}), \
              patch.object(C.os, 'umask'), contextlib.redirect_stdout(io.StringIO()):
             C.main()
-        installed.assert_called_once_with('a'*40, amo=True, catchup=False)
+        installed.assert_called_once_with('a'*40, amo=True, catchup=False, source=False)
         source.assert_not_called()
         git.assert_not_called()
 
@@ -378,7 +378,7 @@ class InstalledCliTests(unittest.TestCase):
              patch.object(C, 'operate', return_value={'ok':True}), patch.object(C.os, 'umask'), \
              contextlib.redirect_stdout(io.StringIO()):
             C.main()
-        loader.assert_called_once_with('a'*40, amo=False, catchup=True)
+        loader.assert_called_once_with('a'*40, amo=False, catchup=True, source=False)
         self.assertEqual(C.scope_and_authority(False,True),(C.CATCHUP_SCOPE,C.AMO_SUCCESSOR))
         with self.assertRaisesRegex(ValueError,'Select one'):
             C.scope_and_authority(True,True)
@@ -441,28 +441,33 @@ class InstalledInputTests(unittest.TestCase):
 
 class AmoTransactionTests(unittest.TestCase):
     catchup = False
+    source = False
 
     def setUp(self):
         case = TransactionTests()
         case.setUp()
         self.addCleanup(case.doCleanups)
         self.case = case
-        scope, authority = C.scope_and_authority(not self.catchup,self.catchup)
+        scope, authority = C.scope_and_authority(not (self.catchup or self.source),self.catchup,self.source)
         scope = (C.ROOT / scope).read_bytes()
-        selected = C.load_modules(authority,not self.catchup,self.catchup)['successor']
+        selected = C.load_modules(authority,not (self.catchup or self.source),self.catchup,self.source)['successor']
         self.assertEqual(sha(scope), selected.APPROVAL)
         case.grant = json.loads(scope)
         case.raw = scope
         current = (C.ROOT / case.grant['target']['source']).read_bytes()
-        seven = current.replace(b'MAX_DEPLOY_SCRATCH_BYTES = 15 * 1024**3 // 2', b'MAX_DEPLOY_SCRATCH_BYTES = 7 * 1024**3')
-        if self.catchup:
-            old, case.new = seven, current
+        catchup = current.replace(b'MAX_DEPLOY_SCRATCH_BYTES = 8 * 1024**3', b'MAX_DEPLOY_SCRATCH_BYTES = 15 * 1024**3 // 2')
+        seven = catchup.replace(b'MAX_DEPLOY_SCRATCH_BYTES = 15 * 1024**3 // 2', b'MAX_DEPLOY_SCRATCH_BYTES = 7 * 1024**3')
+        if self.source:
+            old, case.new = catchup, current
+        elif self.catchup:
+            old, case.new = seven, catchup
         else:
             old, case.new = seven.replace(b'MAX_DEPLOY_SCRATCH_BYTES = 7 *', b'MAX_DEPLOY_SCRATCH_BYTES = 6 *'), seven
         case.live.write_bytes(old)
         case.original = case.descriptor(case.live)
         case.ns['amo'] = True
         case.ns['catchup'] = self.catchup
+        case.ns['source'] = self.source
         case.successor.APPROVAL = selected.APPROVAL
         case.successor.PRIOR_SHA = selected.PRIOR_SHA
         case.successor.NEXT_SHA = selected.NEXT_SHA
@@ -473,6 +478,8 @@ class AmoTransactionTests(unittest.TestCase):
         def status(frame, **pending):
             if pending:
                 expected = 'amo_catchup_scratch_pending_intent' if self.catchup else 'amo_scratch_pending_intent'
+                if self.source:
+                    expected = 'amo_source_scratch_pending_intent'
                 self.assertEqual(set(pending), {expected})
                 return case.runtime.scratch_migration_status(pending[expected])
             return case.status(frame)
@@ -481,7 +488,7 @@ class AmoTransactionTests(unittest.TestCase):
         self.exchange_budget = case.stack.enter_context(patch.object(C, 'exchange_budget'))
         self.native_budget = C.native_budget
         self.sentinels = []
-        for kind in ('live', 'rollback', '56da-stage', '31d-stage', 'archive', 'surface-receipt', 'source-receipt'):
+        for kind in ('live', 'rollback', '56da-stage', '31d-stage', '5058-surfaces-stage', '5058-failed-unit', 'archive', 'surface-receipt', 'source-receipt'):
             p = case.base / ('retained-' + kind)
             p.write_bytes(('retained ' + kind).encode())
             p.chmod(0o600)
@@ -531,7 +538,7 @@ class AmoTransactionTests(unittest.TestCase):
         # Even an internally matching new digest must not legitimize a second source edit.
         altered = copy.deepcopy(case.grant)
         altered['target']['afterSha256'] = sha(case.new)
-        with self.assertRaisesRegex(ValueError, 'outside the approved ceiling'): C.check_amo_helper(case.new, altered, catchup=self.catchup)
+        with self.assertRaisesRegex(ValueError, 'outside the approved ceiling'): C.check_amo_helper(case.new, altered, catchup=self.catchup, source=self.source)
 
     def test_amo_free_space_failure_precedes_exchange_or_reversal_intent(self):
         case = self.case
@@ -599,6 +606,29 @@ class CatchupTransactionTests(AmoTransactionTests):
     def test_wrong_edge_refused_even_for_untampered_bytes(self):
         with self.assertRaisesRegex(ValueError, 'outside the approved ceiling'):
             C.check_amo_helper(self.case.new,self.case.grant,catchup=False)
+
+
+class SourceTransactionTests(AmoTransactionTests):
+    source = True
+
+    def test_7_5_gib_reversal_boundary_with_partial_stage_retained(self):
+        self.assertEqual(self.case.grant['priorScratchBytes'], 15 * 1024**3 // 2)
+        rollback = runpy.run_path(str(HERE/'successor_installer.py'))['rollback_budget']
+        path = self.case.base
+        for allocated, valid in [(8053063680, True), (8053063681, False), (8261615616, False)]:
+            with self.subTest(allocated=allocated), patch.dict(rollback.__globals__, {'Path': lambda _: path}), patch.object(
+                    subprocess, 'check_output', return_value=f'{allocated}\t{path}\n'.encode()):
+                if valid:
+                    rollback(self.case.grant)
+                else:
+                    with self.assertRaisesRegex(ValueError, 'prior ceiling'):
+                        rollback(self.case.grant)
+
+    def test_predecessor_cli_and_changed_limits_refused(self):
+        with self.assertRaisesRegex(ValueError, 'outside the approved ceiling'):
+            C.check_amo_helper(self.case.new, self.case.grant, catchup=True)
+        with self.assertRaisesRegex(ValueError, 'Select one'):
+            C.scope_and_authority(False, True, True)
 
 
 if __name__=='__main__':unittest.main()

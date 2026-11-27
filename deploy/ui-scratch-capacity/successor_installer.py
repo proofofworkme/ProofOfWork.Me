@@ -18,6 +18,7 @@ GRANT = 'audits/2026-11-18-ui-scratch-capacity-approval.json'
 SUCCESSOR = 'deploy/ui-retention/scratch_successor.py'
 AMO_SCOPE = 'audits/2026-11-24-amo-ui-scratch-capacity-scope.json'
 CATCHUP_SCOPE = 'audits/2026-11-24-amo-catchup-ui-scratch-capacity-scope.json'
+SOURCE_SCOPE = 'audits/2026-11-24-amo-source-ui-scratch-capacity-scope.json'
 AMO_SUCCESSOR = 'deploy/ui-retention/amo_scratch_successor.py'
 TOOLS = 'deploy/ui-stream-tools/installer.py'
 INSTALL = 'deploy/ui-retention/install_lifecycle.py'
@@ -50,37 +51,41 @@ def committed(commit, relative):
     return raw
 
 
-def scope_and_authority(amo, catchup):
-    need(not (amo and catchup), 'Select one scratch migration')
+def scope_and_authority(amo, catchup, source=False):
+    need(sum((amo, catchup, source)) <= 1, 'Select one scratch migration')
+    if source:
+        return SOURCE_SCOPE, AMO_SUCCESSOR
     if catchup:
         return CATCHUP_SCOPE, AMO_SUCCESSOR
     return (AMO_SCOPE, AMO_SUCCESSOR) if amo else (GRANT, SUCCESSOR)
 
 
-def load_modules(authority, amo, catchup):
+def load_modules(authority, amo, catchup, source=False):
     ns = {key: SimpleNamespace(**runpy.run_path(str(ROOT / relative)))
           for key, relative in (('tools', TOOLS), ('old', INSTALL), ('floor', REMOTE), ('successor', authority))}
-    if catchup:
+    if catchup or source:
         module = ns['successor']
-        edge = module.CATCHUP_EDGE
+        edge = module.SOURCE_EDGE if source else module.CATCHUP_EDGE
         ns['successor'] = SimpleNamespace(APPROVAL=edge.approval, PRIOR_SHA=edge.prior_sha, NEXT_SHA=edge.next_sha,
-            DIRECTORY=edge.directory, verify_position=module.verify_catchup_position,
-            verify_predecessor=module.verify_catchup_predecessor)
-    ns['amo'] = amo or catchup
+            DIRECTORY=edge.directory,
+            verify_position=module.verify_source_position if source else module.verify_catchup_position,
+            verify_predecessor=module.verify_source_predecessor if source else module.verify_catchup_predecessor)
+    ns['amo'] = amo or catchup or source
+    ns['source'] = source
     ns['catchup'] = catchup
     return ns
 
 
-def inputs(commit, *, amo=False, catchup=False):
+def inputs(commit, *, amo=False, catchup=False, source=False):
     need(os.geteuid() == os.getegid() == 0 and sys.flags.isolated and not sys.flags.optimize,
          'Require isolated root on the UI host')
     need(re.fullmatch('[a-f0-9]{40}', commit) and git('rev-parse', 'HEAD').decode().strip() == commit
          and not git('status', '--porcelain', '--untracked-files=all'), 'Require exact clean committed source')
-    scope, authority = scope_and_authority(amo, catchup)
+    scope, authority = scope_and_authority(amo, catchup, source)
     for relative in (str(Path(__file__).resolve().relative_to(ROOT)), TOOLS, INSTALL, REMOTE, authority,
                      'deploy/ui-retention/lifecycle.py', scope):
         committed(commit, relative)
-    ns = load_modules(authority, amo, catchup)
+    ns = load_modules(authority, amo, catchup, source)
     runpy.run_path(str(ROOT / 'deploy/ui-retention/lifecycle.py'))['require_ui_host'](ROOT)
     raw = committed(commit, scope); grant = json.loads(raw); floor = ns['floor']; successor = ns['successor']
     need(sha(raw) == successor.APPROVAL, 'Scratch approval differs')
@@ -137,7 +142,8 @@ def protected(runtime, grant, commit, tree, ns):
             'completedUpgrade': {'path': upgrade['completionPath'], 'sha256': sha(complete_raw)}}
     if recovery is not None:
         snapshot['amo341Recovery'] = recovery.request()['amo341Recovery']
-        # Authenticate the completed 343 terminal and the original failed ancestry
+    if recovery is not None or ns.get('source'):
+        # Verify the actual completed bridge and its authenticated predecessor evidence
         # before creating a scratch journal or exchanging either helper inode.
         floor.scratch_bridge_baseline({'commit': commit, 'tree': tree, 'protected': snapshot}, grant,
                                       package_files=floor.PACKAGE_FILES)
@@ -182,11 +188,15 @@ def rollback_budget(grant):
     need(int(output[0]) <= grant['priorScratchBytes'], 'Rollback refuses scratch above the prior ceiling')
 
 
-def check_amo_helper(candidate, grant, *, catchup=False):
+def check_amo_helper(candidate, grant, *, catchup=False, source=False):
     """Prove the pinned successor is exactly the existing helper with one changed limit."""
     seven = b'MAX_DEPLOY_SCRATCH_BYTES = 7 * 1024**3\n'
-    if catchup:
-        before, after = seven, b'MAX_DEPLOY_SCRATCH_BYTES = 15 * 1024**3 // 2\n'
+    catchup_line = b'MAX_DEPLOY_SCRATCH_BYTES = 15 * 1024**3 // 2\n'
+    if source:
+        before, after = catchup_line, b'MAX_DEPLOY_SCRATCH_BYTES = 8 * 1024**3\n'
+        prior_bytes, next_bytes = 15 * 1024**3 // 2, 8 * 1024**3
+    elif catchup:
+        before, after = seven, catchup_line
         prior_bytes, next_bytes = 7 * 1024**3, 15 * 1024**3 // 2
     else:
         before, after = b'MAX_DEPLOY_SCRATCH_BYTES = 6 * 1024**3\n', seven
@@ -216,7 +226,7 @@ def operate(action, commit, tree, ns, grant, grant_raw, candidate, checkpoint=la
          'Unapproved migration input')
     amo = ns.get('amo', False)
     if amo:
-        check_amo_helper(candidate, grant, catchup=ns.get('catchup', False))
+        check_amo_helper(candidate, grant, catchup=ns.get('catchup', False), source=ns.get('source', False))
     runtime = old.existing_runtime(sha(old.read_bound(old.CONFIG)))
     lock = runtime.S.lock(runtime.layout)
     try:
@@ -307,7 +317,9 @@ def operate(action, commit, tree, ns, grant, grant_raw, candidate, checkpoint=la
         def preverify(phase):
             try:
                 pending = 'amo_scratch_pending_intent' if amo else 'scratch_successor_pending_intent'
-                if ns.get('catchup'):
+                if ns.get('source'):
+                    pending = 'amo_source_scratch_pending_intent'
+                elif ns.get('catchup'):
                     pending = 'amo_catchup_scratch_pending_intent'
                 status = runtime.status({'requireComplete': True}, **{pending: intent_sha})
                 need(status['ok'] is True and status['stateSha256'] == baseline['stateSha256']
@@ -375,15 +387,15 @@ def operate(action, commit, tree, ns, grant, grant_raw, candidate, checkpoint=la
         os.close(lock)
 
 
-def installed_inputs(commit, *, amo=False, catchup=False):
+def installed_inputs(commit, *, amo=False, catchup=False, source=False):
     """Use the native hash-verified installed package, never a partial Git checkout."""
     need(os.geteuid() == os.getegid() == 0 and sys.flags.isolated and not sys.flags.optimize,
          'Require isolated root on UI')
     interfaces = json.loads(subprocess.check_output(['/usr/sbin/ip', '-j', '-4', 'address', 'show'], timeout=10))
     need(any(address.get('local') == '77.42.91.106' for interface in interfaces
              for address in interface.get('addr_info', [])), 'Installed migration requires production UI host')
-    scope, authority = scope_and_authority(amo, catchup)
-    ns = load_modules(authority, amo, catchup)
+    scope, authority = scope_and_authority(amo, catchup, source)
+    ns = load_modules(authority, amo, catchup, source)
     old, floor, successor = ns['old'], ns['floor'], ns['successor']
     config_raw = old.read_bound(old.CONFIG)
     runtime = floor.installed_runtime(old.CONFIG, sha(config_raw))
@@ -414,9 +426,10 @@ def main():
     migration = parser.add_mutually_exclusive_group()
     migration.add_argument('--amo', action='store_true', help='Select the pinned 6-to-7 GiB AMO migration')
     migration.add_argument('--amo-catchup', action='store_true', help='Select the pinned 7-to-7.5 GiB AMO migration')
+    migration.add_argument('--amo-source', action='store_true', help='Select the pinned 7.5-to-8 GiB AMO migration')
     args = parser.parse_args(); os.umask(0o077)
     loader = installed_inputs if args.installed else inputs
-    ns, grant, raw, candidate = loader(args.commit, amo=args.amo, catchup=args.amo_catchup)
+    ns, grant, raw, candidate = loader(args.commit, amo=args.amo, catchup=args.amo_catchup, source=args.amo_source)
     tree = ns['manifest']['sourceTree'] if args.installed else git('rev-parse','HEAD^{tree}').decode().strip()
     print(json.dumps(operate(args.action,args.commit,tree,
                              ns,grant,raw,candidate)))

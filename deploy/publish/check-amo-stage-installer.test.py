@@ -300,10 +300,10 @@ class InstallFixture(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'installed lifecycle controller'):
                 tool.migrated_controller(self.grant)
 
-    def test_require_completed_and_current_7_5g_migration(self):
+    def test_require_completed_and_current_8g_migration(self):
         protected = {k:self.grant[k] for k in ('configSha256','stateSha256','pair')}
-        protected['amo341Recovery'] = tool.RECOVERY_APPROVAL
-        intent = {'commit':self.grant['commit'],'tree':self.grant['tree'],'protected':protected}
+        intent = {'commit':self.grant['commit'],'tree':self.grant['tree'],'protected':protected,
+                  'approvalSha256':tool.SCRATCH_APPROVAL,'predecessorAuthority':dict(tool.PRIOR_SCRATCH)}
         path = self.base/'scratch-intent.json'
         path.write_bytes(tool.encoded(intent))
         path.chmod(0o600)
@@ -311,12 +311,12 @@ class InstallFixture(unittest.TestCase):
         replacement_path.start()
         self.addCleanup(replacement_path.stop)
         scratch = {'model':'verified-ui-scratch-successor-v1','approvalSha256':tool.SCRATCH_APPROVAL,
-                   'installedSha256':'7'*64,'intentSha256':tool.sha(path.read_bytes()),'scratchBudgetBytes':7_680*1024**2}
+                   'installedSha256':'7'*64,'intentSha256':tool.sha(path.read_bytes()),'scratchBudgetBytes':8*1024**3}
         status = {'ok':True,'publicationHealthy':True,'retentionComplete':True,'unfinishedIntents':[],
                   'configSha256':self.grant['configSha256'],'stateSha256':self.grant['stateSha256'],
                   'pair':dict(tool.PAIR),'verifiedScratchCapacity':scratch,'binding':{'scratchCapacity':dict(scratch)}}
         tool.require_completed_migration(status,self.grant)
-        for key,replacement in [('scratchBudgetBytes',7*1024**3),
+        for key,replacement in [('scratchBudgetBytes',15*1024**3//2),
                                 ('approvalSha256','512d190246031cbaa5ff8ceec32955ddfa742a4c893e0777d03f6af0967459a8'),
                                 ('installedSha256',None),('model','pending')]:
             bad = {**scratch,key:replacement}
@@ -328,23 +328,23 @@ class InstallFixture(unittest.TestCase):
                 tool.require_completed_migration({**status,key:replacement},self.grant)
         with self.assertRaisesRegex(ValueError,'exact migrated completion'):
             tool.require_completed_migration({**status,'stateSha256':'3'*64},{**self.grant,'stateSha256':'3'*64})
-        for marker in (None, tool.SCRATCH_APPROVAL):
-            bad = dict(protected)
-            if marker is None:
-                del bad['amo341Recovery']
-            else:
-                bad['amo341Recovery'] = marker
-            raw = tool.encoded(dict(intent, protected=bad))
+        for key in tool.PRIOR_SCRATCH:
+            raw = tool.encoded(dict(intent, predecessorAuthority=dict(tool.PRIOR_SCRATCH, **{key:'0'*64})))
             path.write_bytes(raw)
             rejected = dict(scratch, intentSha256=tool.sha(raw))
-            with self.subTest(marker=marker), self.assertRaisesRegex(ValueError,'exact migrated completion'):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError,'exact migrated completion'):
                 tool.require_completed_migration(dict(status,verifiedScratchCapacity=rejected,
                         binding={'scratchCapacity':rejected}),self.grant)
         path.write_bytes(b'{}')
         with self.assertRaisesRegex(ValueError,'migration intent'):
             tool.require_completed_migration(status,self.grant)
+        with mock.patch.dict(self.grant,commit=tool.INCUMBENT_COMMIT,
+                             releaseId=tool.INCUMBENT_COMMIT[:12]+'-20261125T001000Z'):
+            with self.assertRaisesRegex(ValueError,'Invalid successor identity'):
+                tool.checked_approval(self.grant)
         for key,old in [('configSha256',tool.PRIOR_CONFIG_SHA),('stateSha256',tool.PRIOR_STATE_SHA),
-                        ('configSha256',tool.FAILED_CONFIG_SHA),('stateSha256',tool.FAILED_STATE_SHA)]:
+                        ('configSha256',tool.FAILED_CONFIG_SHA),('stateSha256',tool.FAILED_STATE_SHA),
+                        ('configSha256',tool.INCUMBENT_CONFIG_SHA),('stateSha256',tool.INCUMBENT_STATE_SHA)]:
             with self.subTest(key=key),mock.patch.dict(self.grant,{key:old}),self.assertRaisesRegex(ValueError,'baseline'):
                 tool.checked_approval(self.grant)
 
@@ -359,20 +359,37 @@ class InstallFixture(unittest.TestCase):
             files[name] = {'sha256':tool.sha(raw),'bytes':len(raw)}
         self.assertEqual(tool.sha(tool.encoded(files)),tool.PACKAGE_FILES_SHA)
         self.assertEqual(files['deploy/proofofwork-ui-capacity.py']['sha256'],tool.CAPACITY_SHA)
-        scope_name = 'audits/2026-11-24-amo-catchup-ui-scratch-capacity-scope.json'
+        self.assertEqual(package.SOURCE_PRIOR_STAGE['approvalSha256'],tool.PRIOR_GRANT)
+        self.assertEqual(package.SOURCE_PRIOR_STAGE['intentSha256'],tool.PRIOR_GRANT_INTENT)
+        self.assertEqual(package.SOURCE_PRIOR_STAGE['commit'],tool.INCUMBENT_COMMIT)
+        scope_name = package.SOURCE_SCRATCH_SCOPE
         self.assertEqual(files[scope_name]['sha256'],tool.SCRATCH_APPROVAL)
         scope = json.loads((ROOT/scope_name).read_bytes())
-        self.assertEqual(package.CATCHUP_PRIOR_STAGE['approvalSha256'],tool.PRIOR_GRANT)
-        self.assertEqual(package.CATCHUP_PRIOR_STAGE['intentSha256'],tool.PRIOR_GRANT_INTENT)
-        self.assertEqual(scope['preBridge']['configSha256'],tool.PRIOR_CONFIG_SHA)
-        self.assertEqual(scope['preBridge']['stateSha256'],tool.PRIOR_STATE_SHA)
-        recovery = importlib.util.spec_from_file_location('fixture_recovery_scope', installer.with_name('amo_341_recovery.py'))
-        module = importlib.util.module_from_spec(recovery)
-        recovery.loader.exec_module(module)
-        self.assertEqual(module.request()['amo341Recovery'], tool.RECOVERY_APPROVAL)
-        self.assertEqual(module.AUTHORITY['scratchApprovalSha256'], tool.SCRATCH_APPROVAL)
-        self.assertEqual((module.AUTHORITY['configSha256'], module.AUTHORITY['stateSha256']),
-                         (tool.FAILED_CONFIG_SHA, tool.FAILED_STATE_SHA))
+        self.assertEqual(scope['predecessorAuthority'],tool.PRIOR_SCRATCH)
+        self.assertEqual(scope['preBridge']['configSha256'],tool.INCUMBENT_CONFIG_SHA)
+        self.assertEqual(scope['preBridge']['stateSha256'],tool.INCUMBENT_STATE_SHA)
+
+    def test_predecessor_must_have_been_installed_and_fully_reversed(self):
+        self.run_action('prepare')
+        self.run_action('apply')
+        grant_sha = tool.sha(tool.encoded(self.grant))
+        intent_sha = tool.sha((self.journal/'intent.json').read_bytes())
+        with mock.patch.object(tool, 'PRIOR_GRANT', grant_sha), mock.patch.object(tool, 'PRIOR_GRANT_INTENT', intent_sha):
+            with self.assertRaises(FileNotFoundError):
+                tool.reversed_grant_predecessors(self.store)
+            self.run_action('rollback')
+            self.assertEqual(tool.reversed_grant_predecessors(self.store), self.before)
+            for name in ('approval','intent','qualified','installed','reversing','rolled-back'):
+                path = self.journal/(name + '.json')
+                raw = path.read_bytes()
+                path.write_bytes(raw + b' ')
+                with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'Retained predecessor'):
+                    tool.reversed_grant_predecessors(self.store)
+                path.write_bytes(raw)
+            self.assertEqual(tool.reversed_grant_predecessors(self.store), self.before)
+            os.setxattr(self.journal/'stager', 'user.fixture', b'different')
+            with self.assertRaisesRegex(ValueError, 'predecessor helper inode'):
+                tool.reversed_grant_predecessors(self.store)
 
     def test_context_drift_after_first_exchange_blocks_until_reconciled(self):
         self.run_action('prepare')

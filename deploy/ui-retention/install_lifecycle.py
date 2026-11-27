@@ -65,7 +65,9 @@ CATCHUP_SCRATCH_SCOPE = 'audits/2026-11-24-amo-catchup-ui-scratch-capacity-scope
 CATCHUP_FILES = (*SEVEN_GIB_FILES, CATCHUP_SCRATCH_SCOPE)
 RECOVERY_FILES = tuple('deploy/ui-retention/' + name for name in (
     'amo_341_recovery.py', 'recovery_exchange.py', 'reconcile_completed_341.py'))
-FILES = (*CATCHUP_FILES, *RECOVERY_FILES)
+RECOVERED_FILES = (*CATCHUP_FILES, *RECOVERY_FILES)
+SOURCE_SCRATCH_SCOPE = 'audits/2026-11-24-amo-source-ui-scratch-capacity-scope.json'
+FILES = (*RECOVERED_FILES, SOURCE_SCRATCH_SCOPE)
 # Frozen predecessor scope for authenticated native package upgrades.
 PRE_SIX_GIB_FILES = ('audits/2026-10-16-ui-retention-repair-approval.json', 'audits/2026-10-16-ui-retention-repair-proposal.json', 'deploy/audit30/ui-storage.py', 'deploy/audit30/ui-release-policy.py', 'deploy/proofofwork-ui-verified-retention.py', 'deploy/ui-retention/custody.py', 'deploy/ui-retention/inventory.py', 'deploy/ui-retention/removal.py', 'deploy/ui-retention/lifecycle_remote.py', 'deploy/ui-retention/install_lifecycle.py', 'deploy/ui-retention/lifecycle.py', 'deploy/ui-retention/retirement_receipt.py', 'deploy/ui-retention/retirement_transition.py', 'deploy/ui-retention/retirement_controller.py', 'deploy/ui-retention/failed_prepare_repair.py', 'deploy/ui-retention/failed_prepare_review.py', 'deploy/ui-retention/reconcile_failed_prepare.py', 'deploy/ui-retention/transport_retirement.py')
 
@@ -207,7 +209,7 @@ def validate_payload(payload, *, allow_legacy=False):
                       'deploy/ui-retention/failed_prepare_review.py',
                       'deploy/ui-retention/reconcile_failed_prepare.py'}
     require(set(payload['files']) == set(manifest['files'])
-            and (set(payload['files']) == scope or allow_legacy and set(payload['files']) in (legacy, previous, prior, set(SIX_GIB_FILES), set(SEVEN_GIB_FILES), set(CATCHUP_FILES))),
+            and (set(payload['files']) == scope or allow_legacy and set(payload['files']) in (legacy, previous, prior, set(SIX_GIB_FILES), set(SEVEN_GIB_FILES), set(CATCHUP_FILES), set(RECOVERED_FILES))),
             'Expanded package file scope')
     require(manifest['schema'] == 'pow-ui-retention-package-v1'
             and re.fullmatch('[0-9a-f]{40}', manifest['sourceCommit'])
@@ -328,7 +330,7 @@ def existing_runtime(config_sha, prefix=Path('/')):
     package = prefix / config['package']['path'].lstrip('/')
     manifest_raw = read_bound(package / 'package.json', config['package']['sha256'])
     manifest = json.loads(manifest_raw)
-    require(set(manifest['files']) in (set(FILES), set(CATCHUP_FILES), set(SEVEN_GIB_FILES), set(SIX_GIB_FILES), set(PRE_SIX_GIB_FILES), set(PRE_SIX_GIB_FILES) - {'deploy/ui-retention/transport_retirement.py'}, set(PRE_SIX_GIB_FILES) - {'deploy/ui-retention/transport_retirement.py', 'deploy/ui-retention/failed_prepare_repair.py',
+    require(set(manifest['files']) in (set(FILES), set(RECOVERED_FILES), set(CATCHUP_FILES), set(SEVEN_GIB_FILES), set(SIX_GIB_FILES), set(PRE_SIX_GIB_FILES), set(PRE_SIX_GIB_FILES) - {'deploy/ui-retention/transport_retirement.py'}, set(PRE_SIX_GIB_FILES) - {'deploy/ui-retention/transport_retirement.py', 'deploy/ui-retention/failed_prepare_repair.py',
                           'deploy/ui-retention/failed_prepare_review.py',
                           'deploy/ui-retention/reconcile_failed_prepare.py'}),
             'Installed package scope differs')
@@ -925,11 +927,85 @@ CATCHUP_PRIOR_STAGE = {
 }
 
 
+SOURCE_SCRATCH_SHA = 'c0c4ed4f3a00187260d5577d7257b67091566f89e0d5fa83ba10b1d6e1fd2d23'
+SOURCE_PRIOR_STAGE = {
+    'releaseId': '5058d1b7f1be-20261124T130342Z',
+    'commit': '5058d1b7f1be8331d88d61ad93c15c4019775d9f',
+    'tree': '9b9b961e59732eb32d660715929a8d3046f10be5',
+    'installerSha256': 'e0aedaf9b0a26dce815e0e3611c482f915c76118946cc034dac23db11b337a6e',
+    'approvalSha256': '37817b8806f97eee66342a9d67aa5cb404c8b63c563e7c2ae5ea13b6b1f0db04',
+    'frameSha256': '6ea55a82c1745c4f40392e85e8bb91f53acdd1b1ee8692cfddc857b813394a3c',
+    'intentSha256': 'b0b5baf00f9933db9e9fc74c70b564e821d344304b27eb18fc8122136193a8a0',
+    'installedSha256': '8c127ae891fee6838c36fcc77312619a58c5d29e0a1aa8f970e8db410ae5923b',
+    'rolledBackSha256': '809a66275696e1022ef8f821f31edb31ccaa71ebab5f7641d119e081714aa73f',
+}
+SOURCE_SURFACE_STREAM_SHA = '6296a606dbed278584bda07a754684488e3004ce5e4126b72485a56a4f70d477'
+SOURCE_PARTIAL_STAGE = {
+    'releaseId': SOURCE_PRIOR_STAGE['releaseId'],
+    'planSha256': '4788f5a9740d3f51f6775c26afcef983efae1a225757972248d54140c03f6e56',
+    'surfaceTerminalSha256': '33e17c19ca9025bb4cdca9e7807ed8d07635c40cea9bf5d52098d0b842abf059',
+    'managedArchiveSha256': '331b17d3c527fc5b3166a42d221aa5a2b8cafa3e67bf6789d5fd5f71fd7d9816',
+    'sourceAbsent': True, 'publicationAbsent': True,
+}
+
+
+def source_partial_stage(prefix):
+    """Bind the retained surface stage and the empty source/publication names under the deploy lock."""
+    prior = SOURCE_PARTIAL_STAGE
+    rid = prior['releaseId']
+    base = prefix / 'var/tmp/proofofwork-deploy'
+    archive = prefix / 'var/backups/proofofwork-ui/releases' / ('proofofwork-ui-release-' + rid + '.tgz')
+    plan = json.loads(read_bound(base / ('recovery-plan-' + rid + '-initial.json'), prior['planSha256']))
+    stage = base / ('proofofwork-www-stage-' + rid)
+    surface = json.loads(read_bound(base / ('recovery-transport-' + rid + '-surfaces-stage-initial') /
+                                    'receipt.json', prior['surfaceTerminalSha256']))
+    require(all(plan[k] == surface[k] == SOURCE_PRIOR_STAGE[k] for k in ('releaseId', 'commit', 'tree'))
+            and plan['publicationAttempt'] == 'initial' and plan['amoDirectStage']['approvalSha256'] == SOURCE_PRIOR_STAGE['approvalSha256']
+            and surface['ok'] is True and surface['productionPublished'] is False and surface['historicalDeletion'] is False
+            and surface['phase'] == 'surfaces-stage' and surface['planSha256'] == prior['planSha256']
+            and surface['archiveSha256'] == prior['managedArchiveSha256']
+            and surface['managedArchive'] == '/' + str(archive.relative_to(prefix)), '5058 partial stage evidence differs')
+    safe(stage, True)
+    archive_stat = safe(archive)
+    require(archive_stat.st_nlink == 1 and 0 < archive_stat.st_size <= plan['stageArchiveUpperBoundBytes']
+            and read_bound(Path(str(archive) + '.sha256')).decode('ascii').split() == [surface['archiveSha256'], archive.name],
+            '5058 retained archive or sidecar differs')
+    # The historical sidecar alone does not prove present archive bytes. Bound the
+    # stream by the sealed plan and retain the descriptor and named inode at both ends.
+    with os.fdopen(os.open(archive, os.O_RDONLY | os.O_NOATIME | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as source:
+        require(os.fstat(source.fileno()) == archive_stat, '5058 archive changed on open')
+        digest = hashlib.sha256()
+        remaining = archive_stat.st_size
+        while remaining:
+            chunk = source.read(min(1024**2, remaining))
+            require(chunk, 'Truncated 5058 archive')
+            digest.update(chunk)
+            remaining -= len(chunk)
+        require(not source.read(1) and os.fstat(source.fileno()) == archive_stat == archive.lstat()
+                and digest.hexdigest() == prior['managedArchiveSha256'], '5058 archive contents changed')
+    stream = json.loads(read_bound(base / ('audit5-stream-surfaces-' + rid + '.json'), SOURCE_SURFACE_STREAM_SHA))
+    require(stream['status'] == 'verified' and stream['releaseId'] == rid and stream['kind'] == 'surfaces'
+            and stream['archiveSha256'] == plan['surfaces']['sha256']
+            and stream['compressedBytes'] == plan['surfaces']['compressedBytes'], '5058 surface stream differs')
+    preserved = base / ('proofofwork-ui-surfaces-' + rid)
+    safe(preserved, True)
+    require(surface['preservedInput'] == stream['extractedRoot'] == '/' + str(preserved.relative_to(prefix)),
+            '5058 surface input differs')
+    alternate = prefix / 'var/backups/proofofwork-ui/transport-evidence' / rid
+    source_names = ('proofofwork-ui-source-' + rid, 'audit5-stream-source-' + rid + '.json', '.audit5-stream-source-' + rid)
+    missing = [root / name for root in (base, alternate) for name in source_names]
+    missing.extend((stage / '.proofofwork-ui-release', Path(str(archive) + '.provenance'),
+                    base / ('recovery-transport-' + rid + '-source-initial'), base / ('amo-source-recovery-' + rid + '-r1'),
+                    base / ('recovery-publish-' + rid + '-initial')))
+    require(not any(os.path.lexists(path) for path in missing), '5058 source or publication disposition changed')
+    return dict(prior)
+
+
 def prior_stage_reversal(prefix, request):
     """Under the existing deploy lock, re-use the retained installer's read-only inode verifier."""
     digest = request['priorStageApprovalSha256']
-    catchup = digest == CATCHUP_PRIOR_STAGE['approvalSha256']
-    stage = CATCHUP_PRIOR_STAGE if catchup else {
+    stages = {item['approvalSha256']: item for item in (CATCHUP_PRIOR_STAGE, SOURCE_PRIOR_STAGE)}
+    stage = stages.get(digest) or {
         'releaseId': PRIOR_AMO_RELEASE, 'installerSha256': PRIOR_AMO_INSTALLER,
         'commit': '56da86069b0064a52ddc2880c2b3f00e3a651fd1', 'tree': '25b9f4bcbcb980803efddc53766788c8d4c9daaf',
     }
@@ -944,8 +1020,8 @@ def prior_stage_reversal(prefix, request):
             and request['configSha256'] == approval['configSha256']
             and request['stateSha256'] == approval['stateSha256'], 'Wrong predecessor stage or lifecycle')
     frame_raw = native['readinfo'](directory / 'amo-helper-frame.json', 4 * native['MAX'], mode=0o600)[0]
-    if catchup:
-        require(sha(frame_raw) == stage['frameSha256'], 'Retained 31d helper frame differs')
+    if 'frameSha256' in stage:
+        require(sha(frame_raw) == stage['frameSha256'], 'Retained helper frame differs')
     frame = json.loads(frame_raw)
     require(frame_raw == native['encoded'](frame) and set(frame) == {'approvalSha256','helpers'}
             and frame['approvalSha256'] == digest and set(frame['helpers']) == set(native['SOURCE']),
@@ -961,16 +1037,17 @@ def prior_stage_reversal(prefix, request):
     status = native['operate']('status', store, binaries, approval, payloads, protected, None)
     require(status['rollbackComplete'] and not status['active'] and set(status['positions'].values()) == {'before'},
             'Prior stage grant requires terminal reversal and both original helpers')
-    if catchup:
-        require(status['intentSha256'] == stage['intentSha256'], 'Retained 31d stage intent differs')
+    if 'intentSha256' in stage:
+        require(status['intentSha256'] == stage['intentSha256'], 'Retained stage intent differs')
     # A reversal before installation cannot represent this previously active grant.
-    return dict(status, installedSha256=sha(read_bound(store / digest / 'installed.json')),
-                rolledBackSha256=sha(read_bound(store / digest / 'rolled-back.json')))
+    return dict(status, installedSha256=sha(read_bound(store / digest / 'installed.json', stage.get('installedSha256'))),
+                rolledBackSha256=sha(read_bound(store / digest / 'rolled-back.json', stage.get('rolledBackSha256'))))
 
 
 def require_stage_reversal(payload, old_config, request, before, prefix):
     files = payload['manifest']['files']
-    edges = ((AMO_SCRATCH_SCOPE, AMO_SCRATCH_SHA), (CATCHUP_SCRATCH_SCOPE, CATCHUP_SCRATCH_SHA))
+    edges = ((AMO_SCRATCH_SCOPE, AMO_SCRATCH_SHA), (CATCHUP_SCRATCH_SCOPE, CATCHUP_SCRATCH_SHA),
+             (SOURCE_SCRATCH_SCOPE, SOURCE_SCRATCH_SHA))
     if not any(scope in files for scope, _ in edges):
         return
     package = old_config['package']
@@ -988,6 +1065,14 @@ def require_stage_reversal(payload, old_config, request, before, prefix):
                 and request['configSha256'] == baseline['configSha256'] and request['stateSha256'] == baseline['stateSha256']
                 and proof.get('rollbackComplete') is True,
                 'AMO capacity bridge requires the exact baseline and verified predecessor stage reversal')
+        if scope == SOURCE_SCRATCH_SCOPE:
+            require(request.get('priorStageApprovalSha256') == SOURCE_PRIOR_STAGE['approvalSha256']
+                    and all(proof.get(k) == SOURCE_PRIOR_STAGE[k] for k in
+                            ('approvalSha256', 'intentSha256', 'installedSha256', 'rolledBackSha256'))
+                    and proof.get('phase') == 'status' and proof.get('active') is False
+                    and proof.get('positions') == {'stager': 'before', 'publisher': 'before'}
+                    and before.get('sourcePartialStage') == SOURCE_PARTIAL_STAGE,
+                    'AMO capacity bridge requires the exact 5058 partial stage and terminal grant reversal')
         if scope == CATCHUP_SCRATCH_SCOPE:
             require(request.get('priorStageApprovalSha256') == proof.get('approvalSha256') == CATCHUP_PRIOR_STAGE['approvalSha256']
                     and proof.get('intentSha256') == CATCHUP_PRIOR_STAGE['intentSha256'],
@@ -1014,6 +1099,8 @@ def upgrade_inventory_locked(request, prefix):
         if 'priorStageApprovalSha256' in request:
             require(request['mode'] == 'completed-cycle', 'Stage reversal requires completed-cycle mode')
             prior_reversal['priorStageReversal'] = prior_stage_reversal(prefix, request)
+            if request['priorStageApprovalSha256'] == SOURCE_PRIOR_STAGE['approvalSha256']:
+                prior_reversal['sourcePartialStage'] = source_partial_stage(prefix)
         require(set(request) == {'mode', 'configSha256', 'stateSha256'}
                 | ({'priorStageApprovalSha256'} if prior_reversal else set()) | ({'verificationPayload', 'guardRefusal'} if repair
                 else {'verificationPayload'} if boot or journal else set()),

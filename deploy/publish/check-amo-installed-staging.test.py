@@ -517,10 +517,21 @@ def inside():
         held.append(journal)
         kept=custody(held)
 
-    # Use the exercised 31d reversal's own intent to bind the new helper pair.
-    restored={k:pair['before'] for k,pair in saved['files'].items()}
+    # The namespace has synthetic inode and journal hashes. The production
+    # binding must refuse it before we exercise the same verifier on its records.
+    assert old_rid == '5058d1b7f1be-20261124T130342Z' and partial
+    try:
+        install.reversed_grant_predecessors(install.STORE)
+    except (FileNotFoundError, ValueError):
+        pass
+    else:
+        raise AssertionError('Synthetic reversal satisfied the production 5058 binding')
+    with patch.object(install, 'PRIOR_GRANT', old_binding['approvalSha256']), \
+            patch.object(install, 'PRIOR_GRANT_INTENT', digest(journal/'intent.json')):
+        restored = install.reversed_grant_predecessors(install.STORE)
+    assert restored == predecessors
     assert write(capacity_path,(deploy/'proofofwork-ui-capacity.py').read_bytes(),0o755)==install.CAPACITY_SHA
-    assert native.MAX_DEPLOY_SCRATCH_BYTES==7680*1024**2
+    assert native.MAX_DEPLOY_SCRATCH_BYTES==8*1024**3
     state_sha=write(state,{'completedContext':{'pair':PAIR},'status':'complete','pair':PAIR,
                            'hold':hold,'index':index,'pending':None,'activePhase':None})
     config_sha, lifecycle, forecast = fixture_controller(root, commit, tree, rid, config, state)

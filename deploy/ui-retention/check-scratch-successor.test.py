@@ -24,8 +24,11 @@ class GrantTests(unittest.TestCase):
         raw=(ROOT/M.SCRATCH_GRANT).read_bytes()
         self.assertEqual(R.sha(raw),M.SCRATCH_APPROVAL)
         helper=(ROOT/'deploy/proofofwork-ui-capacity.py').read_bytes()
-        self.assertEqual(R.sha(helper),A.CATCHUP_EDGE.next_sha)
-        seven = helper.replace(b'MAX_DEPLOY_SCRATCH_BYTES = 15 * 1024**3 // 2', b'MAX_DEPLOY_SCRATCH_BYTES = 7 * 1024**3')
+        self.assertEqual(R.sha(helper),A.SOURCE_EDGE.next_sha)
+        self.assertEqual(R.sha((ROOT/A.SOURCE_EDGE.grant).read_bytes()), A.SOURCE_EDGE.approval)
+        catchup = helper.replace(b'MAX_DEPLOY_SCRATCH_BYTES = 8 * 1024**3', b'MAX_DEPLOY_SCRATCH_BYTES = 15 * 1024**3 // 2')
+        self.assertEqual(R.sha(catchup),A.CATCHUP_EDGE.next_sha)
+        seven = catchup.replace(b'MAX_DEPLOY_SCRATCH_BYTES = 15 * 1024**3 // 2', b'MAX_DEPLOY_SCRATCH_BYTES = 7 * 1024**3')
         self.assertEqual(R.sha(seven),A.NEXT_SHA)
         self.assertEqual(R.sha(seven.replace(b'MAX_DEPLOY_SCRATCH_BYTES = 7 *',
                                             b'MAX_DEPLOY_SCRATCH_BYTES = 6 *')), M.NEXT_SHA)
@@ -199,8 +202,17 @@ class CatchupPositionTests(PositionTests):
         self.assertEqual(R.PACKAGE_FILES, (*catchup_files,
             'deploy/ui-retention/amo_341_recovery.py',
             'deploy/ui-retention/recovery_exchange.py',
-            'deploy/ui-retention/reconcile_completed_341.py'))
-        self.assertEqual(len(R.PACKAGE_FILES), 29)
+            'deploy/ui-retention/reconcile_completed_341.py', A.SOURCE_EDGE.grant))
+        self.assertEqual(len(R.PACKAGE_FILES), 30)
+        A.verify_source_position(self.layout, runtime)
+        self.assertEqual(boost.verify_edge.call_args.args[3], R.PACKAGE_FILES)
+
+
+class SourcePositionTests(PositionTests):
+    edge = A.SOURCE_EDGE
+    migration = types.SimpleNamespace(GRANT=edge.grant, APPROVAL=edge.approval, DIRECTORY=edge.directory,
+        PRIOR_SHA=edge.prior_sha, NEXT_SHA=edge.next_sha, NEXT_BYTES=edge.next_bytes,
+        PREDECESSOR_AUTHORITY=edge.predecessor, verify_position=A.verify_source_position)
 
 
 class SuccessorPendingStatusTests(unittest.TestCase):
@@ -396,6 +408,80 @@ class CatchupChainTests(unittest.TestCase):
                 R.verify_prior_stage_reversal(plan, catchup=True)
         with patch.dict(proof,approvalSha256='0'*64), patch.dict(plan['request'],priorStageApprovalSha256='0'*64):
             with self.assertRaisesRegex(ValueError,'exact 31d335e9'): R.verify_prior_stage_reversal(plan,catchup=True)
+
+
+class SourceChainTests(unittest.TestCase):
+    def setUp(self):
+        self.base = CatchupChainTests()
+        self.base.setUp()
+        self.layout, self.runtime = self.base.base.layout, self.base.base.runtime
+        self.predecessor = {'position': 'after', 'authority': dict(A.SOURCE_EDGE.predecessor,
+                scratchBudgetBytes=A.SOURCE_EDGE.prior_bytes), 'predecessorDescriptor': {'inode': 'saved-7.5-prior'}}
+        self.descriptor = {'inode': 'saved-7.5'}
+        self.history = self.base.trace()
+
+    def trace(self):
+        with patch.object(A,'verify_catchup_position',return_value=self.predecessor) as position, \
+             patch.object(A,'verify_catchup_predecessor',return_value=self.history) as lower:
+            chain = A.verify_source_predecessor(self.layout, self.runtime, self.descriptor)
+            position.assert_called_once_with(self.layout, self.runtime, capacity_descriptor=self.descriptor)
+            lower.assert_called_once_with(self.layout, self.runtime, self.predecessor['predecessorDescriptor'])
+            return chain
+
+    def test_both_old_inodes_and_frozen_receipts_are_required(self):
+        self.assertEqual(self.trace(), {**self.history, 'catchup': self.predecessor['authority']})
+        for key in self.predecessor['authority']:
+            with self.subTest(key=key), patch.dict(self.predecessor['authority'],{key:'bad'}), self.assertRaises(ValueError):
+                self.trace()
+        with patch.dict(self.predecessor,position='before'), self.assertRaises(ValueError): self.trace()
+
+    def test_pending_or_unsealed_source_never_grants_authority(self):
+        fixture = SuccessorPendingStatusTests()
+        fixture.setUp()
+        with patch.object(R, 'source_scratch_chain', return_value=(fixture.position,self.trace())) as reader:
+            result = fixture.runtime.status({'requireComplete': True}, amo_source_scratch_pending_intent=fixture.intent)
+            self.assertEqual(result['verifiedCapacityFloor'], self.history['floor'])
+            self.assertNotIn('verifiedScratchCapacity',result)
+            fixture.runtime.S.require_execution_lock.assert_called_once_with(7, fixture.runtime.layout)
+            reader.assert_called_once_with(fixture.runtime.layout, allow_pending=True)
+            for key in ('amo_scratch_pending_intent','amo_catchup_scratch_pending_intent','scratch_pending_intent',
+                        'scratch_successor_pending_intent'):
+                with self.subTest(key=key), self.assertRaisesRegex(ValueError,'Mixed'):
+                    fixture.runtime.status({}, amo_source_scratch_pending_intent=fixture.intent, **{key:fixture.intent})
+                with self.assertRaisesRegex(ValueError,'has a successor'):
+                    fixture.runtime.status({}, **{key:fixture.intent})
+            with self.assertRaisesRegex(ValueError,'not the exact bridge'):
+                fixture.runtime.status({}, amo_source_scratch_pending_intent='0'*64)
+        with patch.object(R,'source_scratch_chain',side_effect=ValueError('unsealed migration')):
+            with self.assertRaisesRegex(ValueError, 'unsealed migration'):
+                R.scratch_capacity_authority(self.layout)
+
+    def test_sealed_source_and_exact_restored_catchup_authority(self):
+        source = {'position':'after','authority':{'scratchBudgetBytes':A.SOURCE_EDGE.next_bytes}}
+        with patch.object(R,'source_scratch_chain',return_value=(source,self.trace())), \
+             patch.object(R,'catchup_scratch_chain',side_effect=AssertionError('wrong live inode')):
+            self.assertEqual(R.scratch_capacity_authority(self.layout),source['authority'])
+            source.update(position='before',authority=None)
+            self.assertEqual(R.scratch_capacity_authority(self.layout),self.predecessor['authority'])
+            self.assertEqual(R.scratch_capacity_position(self.layout),self.history['original'])
+
+    def test_source_bridge_requires_exact_installed_and_reversed_5058_receipts(self):
+        approval='37817b8806f97eee66342a9d67aa5cb404c8b63c563e7c2ae5ea13b6b1f0db04'
+        proof={'approvalSha256':approval,'phase':'status','rollbackComplete':True,'active':False,
+               'positions':{'stager':'before','publisher':'before'},
+               'installedSha256':'8c127ae891fee6838c36fcc77312619a58c5d29e0a1aa8f970e8db410ae5923b',
+               'rolledBackSha256':'809a66275696e1022ef8f821f31edb31ccaa71ebab5f7641d119e081714aa73f',
+               'intentSha256':'b0b5baf00f9933db9e9fc74c70b564e821d344304b27eb18fc8122136193a8a0'}
+        partial = load('scratch_source_prior_stage', 'install_lifecycle.py').SOURCE_PARTIAL_STAGE.copy()
+        plan={'request':{'mode':'completed-cycle','priorStageApprovalSha256':approval},
+              'before':{'priorStageReversal':proof, 'sourcePartialStage':partial}}
+        R.verify_prior_stage_reversal(plan, source=True)
+        for key in ('approvalSha256','intentSha256','installedSha256','rolledBackSha256'):
+            with self.subTest(key=key), patch.dict(proof,{key:'0'*64}), self.assertRaises(ValueError):
+                R.verify_prior_stage_reversal(plan, source=True)
+        for key, bad in [('planSha256','0'*64),('sourceAbsent',1),('publicationAbsent',False)]:
+            with self.subTest(key=key), patch.dict(partial,{key:bad}), self.assertRaisesRegex(ValueError,'disposition'):
+                R.verify_prior_stage_reversal(plan, source=True)
 
 
 class ChainTests(unittest.TestCase):

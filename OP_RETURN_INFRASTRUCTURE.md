@@ -9121,6 +9121,16 @@ may use the additional depth. Its own normal status requires a new terminal
 seal. The other completed-cycle verifier follows four transitions at 343
 back to revision 335.
 
+The proposed revision 345 is the one exact completed-cycle child of the
+authenticated 343 recovery. It may visit 19 configurations only after
+authenticating the exact 343 state and recovery seal, every earlier link,
+the original 5058 grant's terminal reversal, and the retained partial 5058
+stage. Keep the failed source invocation as separate evidence. The recovery proof as an ancestor
+must be fully sealed. Only the child's own initial locked verification may
+defer the child's seal; normal verification still requires it. The separate
+8 GiB scratch intent must bind the completed child and preserve the previous
+7.5 GiB capacity authority. See [the operator sequence](deploy/publish/ORCHESTRATOR.md#fresh-amo-stage-after-the-partial-5058-attempt).
+
 The guarded recovery preserves the original 341 journal, both prior private
 stages, and the live and rollback roots. A failed config/state exchange
 restores the two 341 files and records the reversal. That restored controller

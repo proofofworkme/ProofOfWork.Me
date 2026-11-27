@@ -31,6 +31,99 @@ PUBLICATION_UPGRADE = {
 }
 
 
+# One ordinary child of the independently accepted 343 controller. These are
+# immutable predecessor receipts, never an assertion that a new stage exists.
+RECOVERED_343 = {
+    'config': '56d4dbf221383824e6ffd24b5c896bb9e4da610206e0fc914bd94e9e05d45f38',
+    'state': '9b89ce25058822350eab59a06ae71674ce2e951457162f7c3a5b09c779a96d90',
+    'package': '704c15dbcaf4a4657ed34abf643f2b062ba9085b46c5ffc213604305ec2814e9',
+    'intent.json': '47b09f4d90840911c13238123d91e174b701c731f0faaecfec50cb4cbe13077f',
+    'completed.json': 'c2e8f79c65d42de88538f06c824b37e86df04fec3564e654e05772279877a5f3',
+    'verified.json': '11dc59ce06e13d70b49e12c38df036982bff57cc0efca0dc6aaa415776b81662',
+    'exchange/accepted.json': '0e2e3b3a91b6043c43496f99ead261923ec813fa34da7089365109869390efb2',
+    'grant': '37817b8806f97eee66342a9d67aa5cb404c8b63c563e7c2ae5ea13b6b1f0db04',
+    'grantIntent': 'b0b5baf00f9933db9e9fc74c70b564e821d344304b27eb18fc8122136193a8a0',
+}
+SOURCE_PARTIAL_STAGE = {
+    'releaseId': '5058d1b7f1be-20261124T130342Z',
+    'planSha256': '4788f5a9740d3f51f6775c26afcef983efae1a225757972248d54140c03f6e56',
+    'surfaceTerminalSha256': '33e17c19ca9025bb4cdca9e7807ed8d07635c40cea9bf5d52098d0b842abf059',
+    'managedArchiveSha256': '331b17d3c527fc5b3166a42d221aa5a2b8cafa3e67bf6789d5fd5f71fd7d9816',
+    'sourceAbsent': True, 'publicationAbsent': True,
+}
+SOURCE_SCRATCH_SCOPE = 'audits/2026-11-24-amo-source-ui-scratch-capacity-scope.json'
+SOURCE_SCRATCH_APPROVAL = 'c0c4ed4f3a00187260d5577d7257b67091566f89e0d5fa83ba10b1d6e1fd2d23'
+
+
+def verify_343_child(plan, config, prior_config, prior_state, reader):
+    """Authorize the sole ordinary 345 edge over an accepted 343 and closed 5058 grant."""
+    pin = RECOVERED_343
+    require(plan['request'] == {'mode': 'completed-cycle', 'configSha256': pin['config'],
+            'stateSha256': pin['state'], 'priorStageApprovalSha256': pin['grant']}
+            and digest(encoded(prior_config)) == pin['config'] and digest(encoded(prior_state)) == pin['state']
+            and prior_state['revision'] == 343 and prior_state['configSha256'] == pin['config']
+            and prior_config['package']['sha256'] == pin['package'],
+            'Expected the direct package successor of the exact recovered 343')
+    evidence = Path(BASE) / 'cleanup-evidence'
+    parent_journal = evidence / ('ui-lifecycle-upgrade-' + pin['package'])
+    for name in ('intent.json', 'completed.json', 'verified.json', 'exchange/accepted.json'):
+        reader(parent_journal / name, pin[name])
+    grant_dir = Path('/var/lib/proofofwork-ui-amo-stage') / pin['grant']
+    prefix = {'approvalSha256': pin['grant'], 'intentSha256': pin['grantIntent']}
+    reader(grant_dir / 'approval.json', pin['grant'])
+    reader(grant_dir / 'intent.json', pin['grantIntent'])
+    qualified = digest(encoded(dict(schema='pow-ui-amo-stage-qualified-v1', **prefix)))
+    reader(grant_dir / 'qualified.json', qualified)
+    pins = {}
+    for phase in ('installed', 'reversing', 'rolled-back'):
+        terminal = dict(schema='pow-ui-amo-stage-' + phase + '-v1', qualificationSha256=qualified, **prefix)
+        pins[phase] = digest(encoded(terminal))
+        reader(grant_dir / (phase + '.json'), pins[phase])
+    require(plan['before'].get('priorStageReversal') == dict(prefix, phase='status', active=False,
+            rollbackComplete=True, positions={'stager': 'before', 'publisher': 'before'},
+            installedSha256=pins['installed'], rolledBackSha256=pins['rolled-back']),
+            'Recovered 343 child lacks exact 5058 stage reversal')
+    require(encoded(plan['before'].get('sourcePartialStage')) == encoded(SOURCE_PARTIAL_STAGE),
+            'Recovered 343 child lacks the reviewed 5058 partial-stage disposition')
+    manifest = plan['payload']['manifest']
+    package = digest(encoded(manifest))
+    directory = evidence / ('ui-lifecycle-tools-' + package)
+    mutable = {'sourceCommit', 'sourceTree', 'package', 'approval', 'controller'}
+    require(set(config) == set(prior_config) and all(config[k] == prior_config[k] for k in config.keys()-mutable)
+            and set(manifest) == {'schema', 'sourceCommit', 'sourceTree', 'files'}
+            and manifest['schema'] == 'pow-ui-retention-package-v1'
+            and all(manifest[k] == config[k] != prior_config[k] and re.fullmatch(r'[0-9a-f]{40}', config[k])
+                    for k in ('sourceCommit', 'sourceTree'))
+            and config['package'] == {'path': str(directory), 'sha256': package}
+            and reader(directory / 'package.json', package) == encoded(manifest),
+            'Recovered 343 child package or policy differs')
+    old = Path(prior_config['package']['path'])
+    old_files = _json(reader(old / 'package.json', pin['package']))['files']
+    files = manifest['files']
+    allowed = {'deploy/ui-retention/' + name for name in
+               ('install_lifecycle.py', 'lifecycle_remote.py', 'retirement_receipt.py', 'amo_scratch_successor.py')}
+    allowed.add('deploy/ui-scratch-capacity/successor_installer.py')
+    capacity = 'deploy/proofofwork-ui-capacity.py'
+    scope = _json(reader(directory / SOURCE_SCRATCH_SCOPE, SOURCE_SCRATCH_APPROVAL))
+    require(scope['target']['source'] == capacity
+            and old_files[capacity]['sha256'] == scope['target']['beforeSha256']
+            and files[capacity]['sha256'] == scope['target']['afterSha256'],
+            'Recovered 343 child native scratch guard differs')
+    allowed.add(capacity)
+    require(SOURCE_SCRATCH_SCOPE not in old_files and set(files) == set(old_files) | {SOURCE_SCRATCH_SCOPE}
+            and files[SOURCE_SCRATCH_SCOPE]['sha256'] == SOURCE_SCRATCH_APPROVAL
+            and all(files[name] == descriptor for name, descriptor in old_files.items() if name not in allowed),
+            'Recovered 343 child package file scope differs')
+    for key in ('approval', 'controller'):
+        relative = Path(prior_config[key]['path']).relative_to(old)
+        require(config[key] == {'path': str(directory / relative), 'sha256': files[str(relative)]['sha256']},
+                'Recovered 343 child controller or approval differs')
+    for name, descriptor in files.items():
+        require(set(descriptor) == {'sha256', 'bytes'} and type(descriptor['bytes']) is int
+                and len(reader(directory / name, descriptor['sha256'])) == descriptor['bytes'],
+                'Recovered 343 child package bytes differ')
+
+
 def publication_upgrade_proof(proof, prior_state, prior_config):
     """Authenticate actual pinned publication evidence, never a completion."""
     pin = PUBLICATION_UPGRADE
@@ -621,6 +714,13 @@ class VerifiedRetirement:
         """Qualify the projected 343 chain before inode allocation, without live authority."""
         return self._recovery_candidate_state(state, config, False, 'prospective')
 
+    def verify_prospective_343_child(self, state, config):
+        """Pre-switch verification defers only the new 345 native status seal."""
+        require(state['revision'] == 345 and state['lastUpgrade']['priorConfigSha256'] == RECOVERED_343['config']
+                and state['lastUpgrade']['priorStateSha256'] == RECOVERED_343['state']
+                and state['configSha256'] == digest(encoded(config)), 'Expected exact completed 343 successor')
+        return self.verify_lifecycle_state(state, state['configSha256'], config=config, verify_current_seal=False)
+
     def _recovery_candidate_state(self, state, config, require_current_seal, mode):
         recovery = amo_341_recovery_module()
         require(mode in ('prospective', 'checking', 'provisional') and type(require_current_seal) is bool
@@ -642,6 +742,7 @@ class VerifiedRetirement:
                 'Retirement package upgrade lacks original config anchor')
         seen = set()
         historical_rows = []
+        authorized_child = False
         limit = 16 if historical is None else historical.AUTHORITY['historicalStates']
         while len(seen) < limit:
             depth = len(seen)
@@ -754,18 +855,23 @@ class VerifiedRetirement:
             is_recovery = 'amo341Recovery' in intent['plan']['request']
             if mode is not None and depth == 0:
                 require(is_recovery, 'Recovery candidate lacks the exact repair request')
+            if depth == 0 and not is_recovery and prior_config_binding['sha256'] == RECOVERED_343['config']:
+                verify_343_child(intent['plan'], config, prior_config, prior_state, read_bound)
+                require(not os.path.lexists(directory / 'verification-failed.json'),
+                        'Recovered 343 child has a failed native status')
+                authorized_child = True
             if is_recovery:
-                require(depth == 0 and historical is None, 'AMO recovery must be the direct package successor')
+                require(historical is None and (depth == 0 or depth == 1 and authorized_child),
+                        'AMO recovery must be the direct package successor or its exact reviewed ancestor')
                 historical = amo_341_recovery_module()
                 historical.verify_edge(intent['plan'], config, prior_config, prior_state, read_bound, os.path.lexists)
-                if mode != 'prospective':
+                if depth or mode != 'prospective':
                     def read_evidence(path, pin=None):
                         return read_bound(path, pin) if pin is not None else read_raw_bound(path)
-                    historical.verify_exchange(config, done, read_evidence, checking=mode == 'checking',
-                                               provisional=mode == 'provisional', require_current_seal=verify_current_seal,
-                                               lexists=os.path.lexists)
-                # One direct successor followed by the exact 17 historical states.
-                limit = 1 + historical.AUTHORITY['historicalStates']
+                    historical.verify_exchange(config, done, read_evidence, checking=not depth and mode == 'checking',
+                                               provisional=not depth and mode == 'provisional',
+                                               require_current_seal=bool(depth) or verify_current_seal, lexists=os.path.lexists)
+                limit = depth + 1 + historical.AUTHORITY['historicalStates']
             config, config_sha, state = prior_config, prior_config_binding['sha256'], prior_state
         raise ValueError('Retirement package upgrade chain exceeds bound')
 

@@ -42,7 +42,7 @@ class CompleteSequence(unittest.TestCase):
         self.assertEqual(M.LIMITS, {
             'backupBudgetBytes': 18 * 1024**3,
             'transportBudgetBytes': 9 * 1024**3 + 64 * 1024**2,
-            'scratchBudgetBytes': 15 * 1024**3 // 2,
+            'scratchBudgetBytes': 8 * 1024**3,
             'rootReserveBytes': 8 * 1024**3,
             'growthReserveBytes': 64 * 1024**2, 'inodeReserve': 128})
         census = self.exact_fit()
@@ -69,7 +69,7 @@ class CompleteSequence(unittest.TestCase):
         required.update(additionalBytes={'root': 1388491817, 'backup': 1175499817, 'transport': 67108864,
                                           'scratch': 960884736}, additionalInodes=34366)
         result = M.admit(required, census)
-        self.assertEqual(result['headroom'], {'backup': 6034955223, 'transport': 6708326400, 'scratch': 204898304,
+        self.assertEqual(result['headroom'], {'backup': 6034955223, 'transport': 6708326400, 'scratch': 741769216,
                                              'root': 4006902743, 'inodes': 2134671})
         self.assertEqual(result['cleanupCreditBytes'], 0)
         with patch.dict(M.LIMITS, scratchBudgetBytes=7 * 1024**3):
@@ -80,6 +80,20 @@ class CompleteSequence(unittest.TestCase):
                                   ('availableInodes', 128 + required['additionalInodes'])]:
             with self.subTest(metric=metric), self.assertRaisesRegex(ValueError, 'before upload'):
                 M.admit(required, {**census, metric: threshold - 1})
+
+    def test_fresh_stage_keeps_all_measured_roots_and_physical_floor(self):
+        # Observed aggregate use with two complete old stages and the 5058 surface stage.
+        # The modeled addition includes controller custody and the full fresh stage.
+        census = {**self.census, 'usage': {'backup': 12462993408, 'transport': 2955370496,
+                                           'scratch': 7228813312},
+                  'availableBytes': 13393760256, 'availableInodes': 2166061}
+        required = {**self.required, 'additionalBytes': {'root': 1550586921, 'backup': 1246802985,
+                    'transport': 67108864, 'scratch': 1032802304}, 'additionalInodes': 38014}
+        self.assertEqual(M.admit(required, census)['headroom'], {'backup': 5617556439,
+            'transport': 6708305920, 'scratch': 328318976, 'root': 3186129879, 'inodes': 2127919})
+        with patch.dict(M.LIMITS, scratchBudgetBytes=15 * 1024**3 // 2):
+            with self.assertRaisesRegex(ValueError, '"scratch": 208551936'):
+                M.admit({**required, 'limits': dict(M.LIMITS)}, {**census, 'limits': dict(M.LIMITS)})
 
     def test_only_new_release_plans_use_the_eight_gib_floor(self):
         original = json.loads((PATH.parents[2] / 'audits/2026-10-16-ui-retention-repair-approval.json').read_bytes())
@@ -228,7 +242,7 @@ class CompleteSequence(unittest.TestCase):
         census['usage']['scratch'] = 2874064896
         required = M.requirements(plan, census)
         self.assertEqual(required['additionalBytes']['scratch'], 2130059264)
-        self.assertEqual(M.admit(required, census)['headroom']['scratch'], 3048939520)
+        self.assertEqual(M.admit(required, census)['headroom']['scratch'], 3585810432)
         self.assertEqual(7 * 1024**3 - census['usage']['scratch']
                          - required['additionalBytes']['scratch'], 2512068608)
         self.assertEqual(6 * 1024**3 - census['usage']['scratch']
@@ -236,7 +250,7 @@ class CompleteSequence(unittest.TestCase):
         # The same allocations left exactly this much room under the sealed Boost predecessor.
         self.assertEqual(11 * 1024**3 // 2 - census['usage']['scratch']
                          - required['additionalBytes']['scratch'], 901455872)
-        for different_limit in (11 * 1024**3 // 2, 6 * 1024**3, 13 * 1024**3 // 2, 7 * 1024**3, 15 * 1024**3 // 2 + 1, 8 * 1024**3):
+        for different_limit in (11 * 1024**3 // 2, 6 * 1024**3, 13 * 1024**3 // 2, 7 * 1024**3, 15 * 1024**3 // 2, 8 * 1024**3 + 1):
             with self.subTest(scratch_limit=different_limit):
                 mismatched = copy.deepcopy(census)
                 mismatched['limits']['scratchBudgetBytes'] = different_limit

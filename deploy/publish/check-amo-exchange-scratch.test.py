@@ -146,6 +146,7 @@ class ExchangeScratch(unittest.TestCase):
         cases = [
             (6_161_629_184, 960_528_384, 6 * 1024**3, 7 * 1024**3, 394_035_200, 679_706_624),
             (6_887_280_640, 960_884_736, 7 * 1024**3, 7_680 * MIB, 204_898_304, 331_972_608),
+            (7_228_813_312, 1_032_802_304, 7_680 * MIB, 8 * 1024**3, 328_318_976, 208_551_936),
         ]
         self.assertEqual(sequence.LIMITS["scratchBudgetBytes"], cases[-1][3])
         for used, charge, previous, ceiling, margin, shortfall in cases:

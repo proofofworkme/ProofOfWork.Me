@@ -271,6 +271,42 @@ earlier private stages throughout this procedure.
    then immediately run the rollback-only rehearsal. Record both receipts
    before considering a production switch.
 
+### Fresh AMO stage after the partial 5058 attempt
+
+The original 5058 source receiver lost the deployment-lock race before it
+consumed the archive. Keep its failed invocation, verified surfaces, source
+archive and original grant evidence. The exact artifact-reuse verifier does
+not admit the separate recovery commit. Do not mix that commit or a different
+source receipt with the 5058 sealed plan.
+
+1. Before an isolated build or irreversible grant reversal, verify the
+   source-acceptance attestation and actual host inventory; old receipts do
+   not establish fresh runtime identity. Forecast both stages with all
+   current evidence retained. The successor's finite ceilings are 36 GiB
+   Node and 8 GiB UI; the 4 GiB run reservation and physical, inode, backup
+   and transport reserves are unchanged. An unproven floor or restoration
+   path stops the operation.
+2. Keep the 5058 grant active until the prospective revision-345 bridge has
+   been verified against the actual retained revision-343 state and all its
+   predecessors. The completed-cycle bridge binds that exact recovery seal,
+   the terminal reversal of the original 5058 grant, the verified partial
+   stage, and the absence of source/publication outputs for that attempt.
+   Reversal does not remove stage files but permanently closes that grant.
+   Require native completed status and the sealed 7.5-to-8 GiB scratch
+   migration before a new grant. Do not infer either from a local rehearsal.
+3. Use the ordinary locked stage and publisher with the new exact build and
+   the same sealed plan for both archives. Do not open the Node source
+   archive before the source receiver owns the existing lock and validates
+   the already verified surfaces receipt. Keep both native terminal receipts.
+4. Full Marketplace qualification against a candidate requires a separately
+   reviewed, private, read-only supervisor lease with independently bound
+   candidate source, dependency and checkpoint receipts. The probe in
+   `deploy/amo-expanded-liquidity-replay/marketplace-shadow.py` only consumes
+   that authority; it cannot create a lease or substitute local fixtures or a
+   compact request for the unchanged full check. Continue with fresh
+   dual-engine mainnet qualification and rollback-only rehearsal before
+   publication or expanded listing admission.
+
 The combined standby watchdog binds WAL, free space and inode observations
 to an exact run, boot and service invocation. Missing telemetry, exhausted
 reserves or lease expiry journal a stop request for the bound invocation.
