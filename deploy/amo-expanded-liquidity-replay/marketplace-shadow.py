@@ -256,16 +256,21 @@ def physical_standby_route(plan, boundary):
     # The candidate is never allowed to select this socket or supply these pins.
     require(plan['model']=='amo-physical-standby-route-v1' and
             re.fullmatch(r'[a-f0-9]{12}-[0-9]{8}T[0-9]{6}Z',plan['release']) and
-            re.fullmatch(r'[a-z_][a-z_0-9]{0,62}',plan['probeRole']) and
-            type(plan['port']) is int and 1024<=plan['port']<=65535,
+            re.fullmatch(r'[a-f0-9]{12}_[a-f0-9]{16}',plan['run']) and
+            plan['run'][:12]==plan['release'][:12] and boundary['run']==plan['run'] and
+            re.fullmatch(r'[a-z_][a-z_0-9]{0,62}',plan['probeRole']) and plan['probeRole']!='postgres' and
+            type(plan['port']) is int and 1024<=plan['port']<=65535 and plan['port']!=5432,
             'Invalid standby route plan')
-    directory=Path('/run/proofofwork-amo-standby-'+plan['release'])
-    require(directory.resolve(strict=True)==directory and
-            all(not x.lstat().st_uid and not x.lstat().st_mode & 0o022 for x in [directory,*directory.parents]),
+    directory=Path('/run/proofofwork-amo-standby-'+plan['run'].replace('_','-'))
+    postgres_uid=pwd.getpwnam('postgres').pw_uid
+    owner=directory.lstat()
+    require(directory.resolve(strict=True)==directory and stat.S_ISDIR(owner.st_mode) and
+            owner.st_uid==postgres_uid and stat.S_IMODE(owner.st_mode)==0o750 and
+            all(not x.lstat().st_uid and not x.lstat().st_mode & 0o022 for x in directory.parents),
             'Unprotected standby socket directory')
     endpoint=directory/('.s.PGSQL.'+str(plan['port']))
     before=endpoint.lstat()
-    require(stat.S_ISSOCK(before.st_mode) and before.st_uid==pwd.getpwnam('postgres').pw_uid
+    require(stat.S_ISSOCK(before.st_mode) and before.st_uid==postgres_uid
             and before.st_ino==boundary['standbySocketInode'], 'Standby socket differs')
     sql="""SELECT pg_catalog.json_build_object(
         'database',pg_catalog.current_database(),'sessionRole',session_user,'effectiveRole',current_user,
@@ -337,7 +342,7 @@ def verify_physical_standby_close(opened, observation, closed, plan_pin, open_pi
             and observation['planSha256']==opened['planSha256']==closed['planSha256']==plan_pin
             and observation['openingSha256']==closed['openingSha256']==open_pin
             and closed['observationSha256']==observation_pin
-            and all(closed[k]==opened[k] for k in ('release','commit','tree','unit','pid','invocation','socketInode','standbySocketInode'))
+            and all(closed[k]==opened[k] for k in ('release','commit','tree','run','unit','pid','invocation','socketInode','standbySocketInode'))
             and all(closed[k] is True for k in ('primaryQueryRouteAbsent','primaryCredentialAbsent',
                'promotionUnavailable','candidatePrivilegesConfined','recoveryContinuityVerified'))
             and observation['opening']==opened['checkpoint'] and observation['closing']==closed['checkpoint']

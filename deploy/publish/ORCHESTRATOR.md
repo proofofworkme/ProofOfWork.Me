@@ -316,3 +316,12 @@ before waiting for the separate post-stop hook. The hook requires a protected
 creation receipt and independent sender/worker exit evidence before removing
 the exact inactive run slot. Lost acknowledgements require reconciliation,
 not automatic retry. Local tests are not a production adapter or launch.
+
+The private Core gateway uses the same exact standby run ID. The compiled
+socket/service pair gives the upstream credential only to the gateway; a
+different credential authorizes the candidate's read-only requests. The
+relay requires a network namespace separate from the host and a root-owned
+socket for that run. This does not create a namespace or a qualification
+lease. The protected host supervisor must prove that the candidate can see
+neither the primary database socket nor the original Core endpoint or
+credentials, then bind the effective service and policy into its evidence.
