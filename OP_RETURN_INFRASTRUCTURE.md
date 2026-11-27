@@ -3835,6 +3835,12 @@ and 977262/1719 each contained three carrier outputs forming two records,
 a Boost post and a file. All six were valid in the index. The empty-suffix
 tool stopped before switching production. Use a fresh matching tip for each
 qualification. These historical observations do not authorize skipping blocks.
+The confirmed mixed Mail/WORK transaction at 977416 stores 128 bytes for its
+direct `send3` event, not 253 bytes across its Mail and WORK carriers. At
+977570, all 40 derived plain WORK batch recipients repeat the 4,452-byte
+parent carrier's reporting size. Those child rows charge no independent
+payment. The replay binds these sizes to authenticated carrier bytes and exact
+derived parent/version evidence, rather than to the stored size alone.
 
 The operator tools live in `deploy/amo-expanded-liquidity-replay/`.
 Use the existing approved source-staging path to expose the clean committed

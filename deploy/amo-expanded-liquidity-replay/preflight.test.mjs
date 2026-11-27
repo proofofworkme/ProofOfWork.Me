@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Block, Transaction, opcodes, script } from "bitcoinjs-lib";
 import { DECLARATION_PINS as anchor, verifyReplayDeclaration } from "./qualify.mjs";
+import { MAX_AMO_REPLAY_BLOCKS } from "./limits.mjs";
 import { checkComposition, coreRpc, databaseClient, installedDependencies, openSources, plannedTip, readDatabaseIdentity, replayEvidence, sourceClosure, verifyOriginalRange } from "./preflight.mjs";
 
 const hash = byte => byte.repeat(64);
@@ -43,7 +44,9 @@ test("loaded replay first-party imports and external modules have explicit ident
 test("foreign source manifests, missing plans and nonlocal endpoints fail before use", async () => {
   await assert.rejects(openSources(fixture, candidate), /source manifest digest differs/);
   assert.deepEqual(plannedTip(String(tip.height),tip.hash),tip);
-  for (const [height,blockHash] of [[anchor.blockHeight,base],[anchor.blockHeight+513,base],[String(tip.height)+" ",base],[tip.height,null]])
+  assert.deepEqual(plannedTip(String(anchor.blockHeight+MAX_AMO_REPLAY_BLOCKS),base),
+    {height:anchor.blockHeight+MAX_AMO_REPLAY_BLOCKS,hash:base});
+  for (const [height,blockHash] of [[anchor.blockHeight,base],[anchor.blockHeight+MAX_AMO_REPLAY_BLOCKS+1,base],[String(tip.height)+" ",base],[tip.height,null]])
     assert.throws(() => plannedTip(height,blockHash), /reviewed/);
   assert.throws(() => coreRpc({BITCOIN_RPC_URL:"https://example.invalid/",BITCOIN_RPC_USER:"fixture",BITCOIN_RPC_PASSWORD:"fixture"}), /local Core/);
   assert.throws(() => databaseClient({POW_INDEX_DATABASE_URL:"postgresql://remote.invalid/fixture"}), /local index/);
@@ -269,4 +272,82 @@ test("governed accounting uses the DNS carrier payment and preserves rejected re
   assert.throws(() => verifyRelationalEvidence(rejected.evidence,rejected.canonical),/relational rows differ/);
   rejected.canonical.replayRecords[0].output.projection.kind = "token-transfer";
   assert.throws(() => verifyRelationalEvidence(rejected.evidence,rejected.canonical),/kind lacks its replay projection/);
+});
+
+function historicalAccountingFixture(carriers, children = 0) {
+  const height = anchor.blockHeight + 1, blockHash = candidate, txid = active;
+  const position = (vout, ordinal = 0) => ({
+    blockHeight:height,blockHash,blockTransactionIndex:1,protocolVout:vout,recordOrdinal:ordinal,
+  });
+  const tx = {vout:Array.from({length:7}, () => ({value:0,scriptpubkey:"6a"}))};
+  const records = carriers.map(({prefix,action,vout,bytes}) => {
+    const text = (prefix + ":" + action + ":").padEnd(bytes,"x");
+    const payloadHex = Buffer.from(text,"utf8").toString("hex");
+    const rawRecordParts = [{protocolVout:vout,prefix:prefix+":",decodeValid:true,text,payloadHex}];
+    return {txid,tx,protocol:prefix,message:text,position:position(vout),transactionMinerFeeSats:"81",
+      rawRecordParts,payload:{rawRecordParts}};
+  });
+  const replayRecords = records.map((raw,i) => {
+    const kind = carriers[i].kind;
+    return {txid,position:raw.position,protocol:raw.protocol,rawCandidate:true,rawWitness:raw.payload,
+      transactionMinerFeeSats:"81",outcome:{semanticKind:kind,kind:raw.protocol+"-valid",reasonCode:"",valid:true},
+      stateDelta:{baseContributions:[{field:"tokenTransferFlowSats",value:"546"}]},output:{projection:{kind}}};
+  });
+  if (children > 0) {
+    const [parent] = replayRecords;
+    for (let ordinal=1; ordinal<=children; ordinal++) {
+      const p = position(parent.position.protocolVout,ordinal);
+      const desc = {projectionPosition:p,chargesTransactionFee:false,
+        amountVersion:"batch1",transferVersion:"batch1",derivedId:[txid,height,1,p.protocolVout,ordinal].join(":")};
+      replayRecords.push({txid,position:p,protocol:"pwt1",rawCandidate:false,derived:true,
+        chargesTransactionFee:false,transactionMinerFeeSats:"81",
+        rawWitness:{descriptor:desc,parentPosition:parent.position,model:"canonical-work-amo-v5-derived-child-v1"},
+        outcome:{semanticKind:"token-transfer",kind:"pwt1-valid",reasonCode:"",valid:true},
+        output:{projection:{kind:"token-transfer"}}});
+    }
+  }
+  return {height,hash:blockHash,records,replayRecords};
+}
+
+function relFixtureEvidence(canonical) {
+  const projection = expectedRelationalRows(canonical);
+  return { ...projection,bindings:{
+    recordCount:projection.records.length,recordRowsSha256:base,
+    eventCount:projection.events.length,eventRowsSha256:active,
+  }};
+}
+
+test("a direct send3 keeps its own physical bytes when its transaction also carries Mail", () => {
+  const canonical = historicalAccountingFixture([
+    {prefix:"pwm1",action:"m",vout:2,bytes:125,kind:"mail"},
+    {prefix:"pwt1",action:"send3",vout:4,bytes:128,kind:"token-transfer"},
+  ]);
+  const actual = relFixtureEvidence(canonical);
+  assert.deepEqual(actual.events.map(event=>event.dataBytes),[125,128]);
+  assert.deepEqual(actual.records.map(row=>row.dataBytes),[125,128]);
+  assert.equal(actual.events[1].amountSats,"546");
+  assert.deepEqual(verifyRelationalEvidence(actual,canonical),actual.bindings);
+  const contaminated = structuredClone(actual);
+  contaminated.events[1].dataBytes=253;
+  assert.throws(()=>verifyRelationalEvidence(contaminated,canonical),/rows differ in events/);
+});
+
+test("plain WORK batch recipient rows repeat the parent carrier bytes but do not charge fees", () => {
+  const canonical = historicalAccountingFixture([
+    {prefix:"pwt1",action:"batch1",vout:1,bytes:4452,kind:"token-transfer-batch"},
+  ],40);
+  const actual = relFixtureEvidence(canonical);
+  assert.equal(actual.records.length,1);
+  assert.equal(actual.events.length,41);
+  assert.deepEqual(actual.events.map(event=>event.dataBytes),Array(41).fill(4452));
+  assert.deepEqual(actual.events.slice(1).map(event=>event.amountSats),Array(40).fill("0"));
+  assert.deepEqual(verifyRelationalEvidence(actual,canonical),actual.bindings);
+  for (const mutate of [e => {e.dataBytes=0;},e => {e.dataBytes=4451;},e => {e.amountSats="546";}]) {
+    const changed = structuredClone(actual);
+    mutate(changed.events[1]);
+    assert.throws(()=>verifyRelationalEvidence(changed,canonical),/rows differ in events/);
+  }
+  const graft = structuredClone(canonical);
+  graft.replayRecords[1].rawWitness.descriptor.transferVersion="mailbatch1";
+  assert.throws(()=>expectedRelationalRows(graft),/plain WORK batch child version differs/);
 });

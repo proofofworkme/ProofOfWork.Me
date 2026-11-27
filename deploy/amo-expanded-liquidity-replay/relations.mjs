@@ -148,6 +148,17 @@ function accounting(record, raw, transactionBytes) {
   const kind = record.outcome.semanticKind;
   if (record.protocol === "pwc1") return {amountSats:"0",dataBytes:0};
   if (record.rawCandidate === false) {
+    const carrierAction = raw.message.split(":")[1]?.trim().toLowerCase();
+    const child = record.rawWitness?.descriptor;
+    if (kind === "token-transfer" && record.protocol === "pwt1" && raw.protocol === "pwt1" &&
+        carrierAction === "batch1") {
+      // The historic plain WORK batch indexer inherits the physical carrier
+      // byte count on each materialized recipient row. This is reporting only:
+      // the child's independently bound witness still carries no economic fee.
+      checked(child?.amountVersion === "batch1" && child?.transferVersion === "batch1",
+        "plain WORK batch child version differs from its carrier");
+      return {amountSats:"0",dataBytes:ownBytes};
+    }
     if (["token-mint","token-transfer"].includes(kind)) return {amountSats:"0",dataBytes:0};
     if (kind === "token-listing-closed") return {amountSats:"546",dataBytes:transactionBytes};
     if (kind === "id-listing-closed" && record.protocol === "pwid1") {
@@ -176,7 +187,12 @@ function accounting(record, raw, transactionBytes) {
   if (record.outcome.valid && raw.protocol === "pwt1" && Object.hasOwn(tokenFlow,kind)) {
     const flows = record.stateDelta.baseContributions.filter(item => item.field === tokenFlow[kind]);
     checked(flows.length && flows.every(item => decimal(item.value)), "unattributed token event " + kind);
-    return {amountSats:flows.reduce((sum,item) => sum + BigInt(item.value),0n).toString(),dataBytes:transactionBytes};
+    // The direct version-three transfer is indexed from its own raw protocol
+    // item. A Mail attachment in the same transaction is charged to its own
+    // event, not added to this transfer's stored byte count.
+    const directSend = kind === "token-transfer" && raw.message.split(":")[1]?.trim().toLowerCase() === "send3";
+    return {amountSats:flows.reduce((sum,item) => sum + BigInt(item.value),0n).toString(),
+      dataBytes:directSend ? ownBytes : transactionBytes};
   }
   if (raw.protocol === "pwt1" && !record.outcome.valid) {
     // A rejected token action has zero native economic delta. Its reporting amount
