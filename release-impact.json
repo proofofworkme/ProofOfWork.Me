@@ -5,6 +5,7 @@
   "ciTests": [
     "scripts/check-amo-expanded-liquidity-replay.test.mjs",
     "scripts/check-amo-private-staging.test.mjs",
+    "scripts/check-amo-standby-policy.test.mjs",
     "server/permission-verification-store.test.mjs",
     "server/db/permission-reader.test.mjs",
     "server/db/work-batch-reader.test.mjs",

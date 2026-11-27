@@ -270,3 +270,13 @@ earlier private stages throughout this procedure.
    fresh dual-engine mainnet qualification from block 977230, index 0,
    then immediately run the rollback-only rehearsal. Record both receipts
    before considering a production switch.
+
+The combined standby watchdog binds WAL, free space and inode observations
+to an exact run, boot and service invocation. Missing telemetry, exhausted
+reserves or lease expiry journal a stop request for the bound invocation.
+The watchdog cannot drop a slot. The host adapter must recheck invocation
+when queueing the stop under the deployment lock and release that lock
+before waiting for the separate post-stop hook. The hook requires a protected
+creation receipt and independent sender/worker exit evidence before removing
+the exact inactive run slot. Lost acknowledgements require reconciliation,
+not automatic retry. Local tests are not a production adapter or launch.
