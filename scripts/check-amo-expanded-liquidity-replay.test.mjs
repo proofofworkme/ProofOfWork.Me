@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 // Keep the detailed native preflight regressions in the release-impact CI entry.
 import "../deploy/amo-expanded-liquidity-replay/preflight.test.mjs";
+import "../deploy/amo-expanded-liquidity-replay/publish-cli.test.mjs";
 import test from "node:test";
 import { performance } from "node:perf_hooks";
 import { RESOURCE_LIMITS } from "../deploy/work-batch-replay/preflight.mjs";

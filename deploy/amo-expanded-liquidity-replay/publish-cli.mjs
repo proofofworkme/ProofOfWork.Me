@@ -10,7 +10,7 @@ import * as preflight from "./preflight.mjs";
 import { publishExpandedLiquidityReplay, RehearsalRolledBackError } from "./publish.mjs";
 import { verifyReplayDeclaration } from "./qualify.mjs";
 import { sha256 } from "./storage.mjs";
-import { validAmoReplaySpan } from "./limits.mjs";
+import { MAX_AMO_QUALIFICATION_BYTES, validAmoReplaySpan } from "./limits.mjs";
 
 const hash = value => typeof value === "string" && /^[0-9a-f]{64}$/u.test(value);
 const holdFile = "/run/proofofwork-search-release.hold";
@@ -131,7 +131,7 @@ export async function checkRawQualification(q, evidence, checkTime = () => {}) {
 
 export async function main(argv) {
   const a = parsePublicationArgs(argv);
-  const bytes = pinned(a.qualification,a.qualificationSha,32*1024**2);
+  const bytes = pinned(a.qualification,a.qualificationSha,MAX_AMO_QUALIFICATION_BYTES);
   const q = JSON.parse(bytes);
   requireInput(q.sourceBinding?.sourceManifestSha256 === a.sourceSha && Array.isArray(q.blocks) && validAmoReplaySpan(q.blocks.length),
     "Qualification source manifest or range differs");
@@ -160,7 +160,7 @@ export async function main(argv) {
     const e = preflight.replayEvidence({client:read,freshClient:read,rpc});
     const verifySource = async (expected, checkTime) => {
       if (peerError) throw peerError;
-      pinned(a.qualification,a.qualificationSha,32*1024**2);
+      pinned(a.qualification,a.qualificationSha,MAX_AMO_QUALIFICATION_BYTES);
       requireInput(equal(postgresSocketIdentity(port),socketIdentity) &&
         equal(await readIdentity(),q.databaseIdentity), "Live database backend or socket changed");
       if (a.mode === "publish") ensureDrained(a.holdSha,expected.sourceCommit);

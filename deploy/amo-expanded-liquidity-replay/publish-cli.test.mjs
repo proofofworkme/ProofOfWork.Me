@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { checkRawQualification, parsePublicationArgs } from "./publish-cli.mjs";
-import { rehearsalWindow } from "./publish.mjs";
+import { createHash } from "node:crypto";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { checkRawQualification, main as publicationMain, parsePublicationArgs } from "./publish-cli.mjs";
+import { publishExpandedLiquidityReplay, rehearsalWindow } from "./publish.mjs";
+import { encodeAmoQualification, MAX_AMO_QUALIFICATION_BYTES, validAmoQualificationSize } from "./limits.mjs";
+import { RESOURCE_LIMITS } from "../work-batch-replay/preflight.mjs";
 import { qualifyExpandedLiquidityReplay } from "./qualify.mjs";
 import { scenario } from "./fixtures/replay.mjs";
 
@@ -14,6 +20,37 @@ test("publication CLI requires an explicit mode, evidence digests, and the curre
     ["publish",...args,"bad"],["rehearse","relative",...args.slice(1)]]) {
     assert.throws(()=>parsePublicationArgs(invalid),/Use MODE/u);
   }
+});
+
+test("AMO qualification uses compact UTF-8 without changing the generic WORK cap", () => {
+  const sample = { blocks: [{ description: "proof ✨" }], databaseIdentity: { id: "local" } };
+  assert.deepEqual(encodeAmoQualification(sample), Buffer.from(JSON.stringify(sample) + "\n"));
+  assert.equal(RESOURCE_LIMITS.maxQualificationReceiptBytes, 32 * 1024 ** 2);
+  assert.equal(MAX_AMO_QUALIFICATION_BYTES, 128 * 1024 ** 2);
+  for (const size of [1, RESOURCE_LIMITS.maxQualificationReceiptBytes + 1, MAX_AMO_QUALIFICATION_BYTES])
+    assert.equal(validAmoQualificationSize(size), true);
+  for (const size of [0, MAX_AMO_QUALIFICATION_BYTES + 1, 1.5, NaN])
+    assert.equal(validAmoQualificationSize(size), false);
+});
+
+test("a >32 MiB AMO receipt reaches the existing byte-pinned schema gates without touching the database", async () => {
+  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "amo-qualification-size-")));
+  try {
+    // The large original report is not fabricated as valid evidence. A known
+    // invalid schema lets both readers prove ingress without a live session.
+    const raw = encodeAmoQualification({ replacementWitness: "a".repeat(33 * 1024 ** 2) });
+    const digest = createHash("sha256").update(raw).digest("hex");
+    const file = path.join(dir, "qualification.json");
+    const intent = path.join(dir, "intent.json");
+    const manifest = path.join(dir, "manifest.json");
+    writeFileSync(file,raw,{mode:0o600,flag:"wx"});
+    await assert.rejects(publicationMain(["rehearse",manifest,digest,file,digest,intent]),
+      /Qualification source manifest or range differs/u);
+    await assert.rejects(publishExpandedLiquidityReplay({mode:"verify",qualificationBytes:raw,qualificationSha256:digest}),
+      /governed v2 qualification required/u);
+    await assert.rejects(publicationMain(["verify",manifest,digest,file,"0".repeat(64),intent]),
+      /Pinned file changed/u);
+  } finally { rmSync(dir,{recursive:true,force:true}); }
 });
 
 test("publication fence checks declared transaction, prevout and exact serialized bytes of every qualified block", async () => {

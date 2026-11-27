@@ -12,7 +12,7 @@ import {
 } from "../../server/work-amo-v5.mjs";
 import { WORK_AMO_V8_BLOCK_SEQUENCER_MODEL, WORK_AMO_V8_TOKEN_STATE_PREIMAGE_MODEL } from "../../server/work-amo-v8.mjs";
 import { assertBaselineReplay, assertScalarSeal, RESOURCE_LIMITS } from "../work-batch-replay/preflight.mjs";
-import { MAX_AMO_NATIVE_BYTES, MAX_AMO_RAW_BYTES, validAmoReplaySpan } from "./limits.mjs";
+import { MAX_AMO_NATIVE_BYTES, MAX_AMO_RAW_BYTES, validAmoQualificationSize, validAmoReplaySpan } from "./limits.mjs";
 
 export const DECLARATION_PINS = Object.freeze({
   txid: "57eb549372f2318bfc3ade62c62e9e1092cd42702e9ffb5e2733659acc241f33",
@@ -363,7 +363,8 @@ export async function qualifyExpandedLiquidityReplay({
       oldPayloadCommitment: digest(old), newPayloadCommitment: digest(corrected), relationalBindings,
       rawBlockSha256: sha(core.bytes), rawBlockBytes: core.bytes.length, replacementFields });
     receiptBytes += Buffer.byteLength(JSON.stringify(blocks.at(-1))) + 1;
-    requireEvidence(receiptBytes <= RESOURCE_LIMITS.maxQualificationReceiptBytes, "qualification receipt budget exceeded");
+    requireEvidence(validAmoQualificationSize(receiptBytes),
+      `qualification receipt budget exceeded at height ${height}: ${receiptBytes} bytes`);
     priorOriginal = old;
     prior = corrected;
     if (height === target.height) {

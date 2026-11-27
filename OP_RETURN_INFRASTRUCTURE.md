@@ -3894,8 +3894,13 @@ with accepted node overlays preserved. From that checkout:
    51,050,535 bytes). Census the canonical frame count and size before the
    expensive scan. Use finite AMO-only cumulative limits of 48 GiB native
    against each generation and 4 GiB raw blocks (with a separate bounded
-   parent witness counter). The native per-frame cap, individual block cap,
-   receipt size and generic WORK limits do not change. Read and verify each
+   parent witness counter). Use one finite 128 MiB AMO-only qualification
+   receipt cap in the collector, compact UTF-8 writer, rehearsal, publication
+   and independent verification. This holds full replacement witnesses and
+   projections without changing their schema or omitting any field. Keep the
+   per-frame, per-block, record and generic WORK limits unchanged. Preserve
+   the candidate, original receipts, and all existing source and tip fences.
+   Read and verify each
    original block and native frame; never retain the whole suffix in memory.
    The supplied tip must match Core and the index at
    entry. When the scan reaches it, rotate the read-only database snapshot.

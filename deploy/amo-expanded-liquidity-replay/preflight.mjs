@@ -13,7 +13,7 @@ import { boundedJsonResponse, readDatabaseIdentity as bindPeerSession, RESOURCE_
 import { nativeTransitionStorageContractReady, nativeTransitionStorageContractSql } from "../../server/db/native-transition-storage.mjs";
 import { MAX_GOVERNED_ROWS_PER_BLOCK, GOVERNED_RELATIONAL_BINDINGS_SQL, readRelationalEvidence } from "./relations.mjs";
 import { DECLARATION_PINS, qualifyExpandedLiquidityReplay, verifyReplayDeclaration } from "./qualify.mjs";
-import { MAX_AMO_NATIVE_BYTES, validAmoReplaySpan } from "./limits.mjs";
+import { encodeAmoQualification, MAX_AMO_NATIVE_BYTES, validAmoReplaySpan } from "./limits.mjs";
 
 const repository = fileURLToPath(new URL("../../", import.meta.url)).replace(/\/$/, "");
 const baselineCommit = "2084747c3f8c2a9928b0698254641b312edf1d1d";
@@ -521,8 +521,7 @@ export async function main(args) {
   const sources = await openSources(args[1], args[2]);
   const result = await runReadOnlyQualification({ client: databaseClient(process.env), freshClient: databaseClient(process.env),
     rpc: coreRpc(process.env), sources, tip: plannedTip(args[3], args[4]) });
-  const bytes = Buffer.from(JSON.stringify(result, null, 2) + "\n");
-  check(bytes.length <= RESOURCE_LIMITS.maxQualificationReceiptBytes, "qualification receipt too large");
+  const bytes = encodeAmoQualification(result);
   const output = args[5];
   check(path.isAbsolute(output) && fs.realpathSync(path.dirname(output)) === path.dirname(output) &&
     !(fs.statSync(path.dirname(output)).mode & 0o022), "private on-host receipt directory required");

@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { MAX_AMO_NATIVE_BYTES, MAX_AMO_RAW_BYTES, validAmoReplaySpan } from "./limits.mjs";
+import { MAX_AMO_NATIVE_BYTES, MAX_AMO_RAW_BYTES, validAmoQualificationSize, validAmoReplaySpan } from "./limits.mjs";
 import { isDeepStrictEqual as equal } from "node:util";
 import {
   NATIVE_TRANSITION_STORAGE_BASELINE_SHA256, NATIVE_TRANSITION_STORAGE_EXPANDED_SHA256,
@@ -68,8 +68,10 @@ function checkOccupiedEvidence(b) {
 
 function readQualification(bytes, expected) {
   requireEvidence(Buffer.isBuffer(bytes) || typeof bytes === "string" || bytes instanceof Uint8Array, "qualification bytes required");
-  const raw = Buffer.from(bytes);
-  requireEvidence(raw.length > 0 && raw.length <= 32 * 1024 ** 2 && hash(expected) && sha256(raw) === expected, "qualification digest or size differs");
+  const size = typeof bytes === "string" ? Buffer.byteLength(bytes) : bytes.byteLength;
+  requireEvidence(validAmoQualificationSize(size) && hash(expected), "qualification digest or size differs");
+  const raw = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
+  requireEvidence(sha256(raw) === expected, "qualification digest or size differs");
   const q = JSON.parse(raw.toString("utf8"));
   requireEvidence(q.format === "work-amo-expanded-liquidity-replay-qualification-v2" && q.qualified === true,
     "governed v2 qualification required");

@@ -363,8 +363,8 @@ def migrated_controller(approval):
 def require_sealed_tooling_successor(approval):
     """Native full status has verified history; bind the current receipt to its exact capacity-bearing parent."""
     base = SEALED_CAPACITY_BASELINE
-    raw, cpin = readinfo(CONFIG); cfg = json.loads(raw)
-    raw, spin = readinfo(STATE, 64*MAX); state = json.loads(raw)
+    raw, cpin, _ = readinfo(CONFIG); cfg = json.loads(raw)
+    raw, spin, _ = readinfo(STATE, 64*MAX); state = json.loads(raw)
     need(cpin['sha256'] == approval['configSha256'] and spin['sha256'] == approval['stateSha256']
          and cfg['sourceCommit'] == approval['commit'] and cfg['sourceTree'] == approval['tree']
          and state['configSha256'] == approval['configSha256'] and state['status'] == 'complete'
@@ -379,8 +379,8 @@ def require_sealed_tooling_successor(approval):
          and edge['completionPath'] == str(journal/'completed.json')
          and edge['statusVerificationPath'] == str(journal/'verified.json')
          and not os.path.lexists(journal/'verification-failed.json'), 'Unsealed or unrelated tooling successor')
-    intent_raw, intent_pin = readinfo(journal/'intent.json', 4*MAX)
-    done_raw, done_pin = readinfo(journal/'completed.json', 4*MAX)
+    intent_raw, intent_pin, _ = readinfo(journal/'intent.json', 4*MAX)
+    done_raw, done_pin, _ = readinfo(journal/'completed.json', 4*MAX)
     intent = json.loads(intent_raw); done = json.loads(done_raw)
     need(intent_pin['sha256'] == edge['intentSha256']
          and intent['plan']['request'] == {'mode':'completed-cycle','configSha256':base['configSha256'],
@@ -393,7 +393,7 @@ def require_sealed_tooling_successor(approval):
          and done['state'] == {'path':str(STATE),'sha256':approval['stateSha256']}
          and done['intent'] == {'path':str(journal/'intent.json'),'sha256':intent_pin['sha256']},
          'Successor completion does not bind the preserved capacity parent')
-    raw, _ = readinfo(journal/'verified.json', 65536)
+    raw, _, _ = readinfo(journal/'verified.json', 65536)
     seal = {'schema':'pow-ui-retention-upgrade-status-verified-v1','ok':True,
             'config':done['config'],'state':done['state'],
             'upgradeReceipt':{'path':str(journal/'completed.json'),'sha256':done_pin['sha256']},

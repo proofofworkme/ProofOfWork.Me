@@ -389,7 +389,7 @@ class InstallFixture(unittest.TestCase):
         def review(path,*a,**kw):
             if path not in records:
                 raise FileNotFoundError(path)
-            raw=tool.encoded(records[path]); return raw,{'sha256':tool.sha(raw)}
+            raw=tool.encoded(records[path]); return raw,{'sha256':tool.sha(raw)},None
         with mock.patch.object(tool,'readinfo',side_effect=review), \
              mock.patch.object(tool.os.path,'lexists',side_effect=lambda p:p in records), \
              mock.patch.dict(base,{'intentSha256':cap['intentSha256']}):
