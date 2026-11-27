@@ -14,11 +14,17 @@ exact original capacity-bearing completion, with the existing 8 GiB allowance
 unchanged. Retain the failed
 tooling transition and the verified incumbent and rollback releases.
 
-The Node build-pool ceiling is 43 GiB for this successor. The measured
+The earlier Node build-pool ceiling was 43 GiB. Its earlier measured
 41,265,344,512 bytes plus the full, unchanged 4 GiB per-run reservation leave
 610,586,624 bytes of aggregate headroom. The physical 100 GiB data reserve
 remains unchanged. This authorizes no cleanup or change to production
 service, rollback, UI scratch, or protocol and fee behavior.
+The bounded-receipt successor remeasured 42,587,566,080 allocated bytes
+(using the builder's native allocated-block census, not apparent file size).
+The 43 GiB pool refused the full 4 GiB reservation. Increase only the
+Node retained-pool ceiling to 45 GiB, with 1,435,848,704 bytes of reviewed
+headroom at that census. Preserve all old assets and keep the 4 GiB per-run
+cap and 100 GiB physical reserve unchanged.
 
 ## Exact a4d2/R3 successor forecast preparation — 2026-11-17
 

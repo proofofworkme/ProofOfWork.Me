@@ -38,7 +38,7 @@ PAY_SURFACES = {**PERMISSION_SURFACES, 'pay': ('pay', 'VITE_PAY_ONLY')}
 BUILD_PARENT = Path('/data/proofofwork-ui-builds')
 DATA_RESERVE = 100 * 1024**3
 BUILD_BUDGET = 4 * 1024**3
-RETAINED_BUDGET = 43 * 1024**3
+RETAINED_BUDGET = 45 * 1024**3
 
 
 def validate_build_root(root):
@@ -66,7 +66,9 @@ def check_build_capacity(root):
         text=True).split()[0])
     remaining = max(0, BUILD_BUDGET - current)
     if free < DATA_RESERVE + remaining or used + remaining > RETAINED_BUDGET or current > BUILD_BUDGET:
-        raise ValueError('Build storage admission refused; preserve evidence and review retained runs')
+        raise ValueError('Build storage admission refused; preserve evidence and review retained runs: '
+                         f'allocated={used}, remainingReservation={remaining}, free={free}, '
+                         f'active={current}, retainedLimit={RETAINED_BUDGET}, dataReserve={DATA_RESERVE}')
 
 
 

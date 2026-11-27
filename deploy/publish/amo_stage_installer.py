@@ -53,6 +53,7 @@ REPLAY_ONLY_SUCCESSOR_PATHS = {
     'OP_RETURN_INFRASTRUCTURE.md', 'release-impact.json',
     'scripts/check-amo-expanded-liquidity-replay.test.mjs',
     'deploy/publish/amo_stage_installer.py', 'deploy/publish/check-amo-stage-installer.test.py',
+    'deploy/publish/build.py', 'deploy/publish/check-build-capacity.test.py',
     *('deploy/amo-expanded-liquidity-replay/' + name + '.mjs' for name in
       ('limits', 'preflight', 'publish-cli', 'publish-cli.test', 'publish', 'qualify')),
 }
