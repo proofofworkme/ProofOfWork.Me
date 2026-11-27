@@ -13,7 +13,7 @@ import { boundedJsonResponse, readDatabaseIdentity as bindPeerSession, RESOURCE_
 import { nativeTransitionStorageContractReady, nativeTransitionStorageContractSql } from "../../server/db/native-transition-storage.mjs";
 import { MAX_GOVERNED_ROWS_PER_BLOCK, GOVERNED_RELATIONAL_BINDINGS_SQL, readRelationalEvidence } from "./relations.mjs";
 import { DECLARATION_PINS, qualifyExpandedLiquidityReplay, verifyReplayDeclaration } from "./qualify.mjs";
-import { isAmoVerifierOnlySuccessor, validAmoReplaySpan } from "./limits.mjs";
+import { validAmoReplaySpan } from "./limits.mjs";
 
 const repository = fileURLToPath(new URL("../../", import.meta.url)).replace(/\/$/, "");
 const baselineCommit = "2084747c3f8c2a9928b0698254641b312edf1d1d";
@@ -167,19 +167,7 @@ export function inspectSources(baselineRoot, candidateRoot, sourceCommit, source
     !Object.keys(process.env).some(key => /^(?:GIT_(?:DIR|WORK_TREE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|REPLACE_REF_BASE|CONFIG.*)|LD_PRELOAD)$/u.test(key)),
     "source verification requires an unmodified Node and Git environment");
   check([sourceCommit, sourceTree].every(value => /^[0-9a-f]{40}$/u.test(value)), "committed source pins required");
-  const verifierCommit=revision("HEAD"),verifierTree=revision("HEAD^{tree}");
-  check(revision(sourceCommit+"^{tree}")===sourceTree, "candidate committed tree differs");
-  if(verifierCommit===sourceCommit) {
-    check(verifierTree===sourceTree, "qualifier checkout differs");
-  } else {
-    // The product stage and its native publish identity remain the original
-    // reviewed release. An independent, committed verifier successor may
-    // change only the fixed AMO operator paths, never runtime sources.
-    git("merge-base","--is-ancestor",sourceCommit,verifierCommit);
-    const delta=git("diff","--name-only","--no-renames","-z",sourceCommit,verifierCommit,"--")
-      .toString().split("\0").filter(Boolean);
-    check(isAmoVerifierOnlySuccessor(delta), "qualifier changes the approved candidate scope");
-  }
+  check(revision("HEAD") === sourceCommit && revision("HEAD^{tree}") === sourceTree, "qualifier checkout differs");
   git("merge-base", "--is-ancestor", firstCandidate, sourceCommit);
   check(!git("status", "--porcelain", "--untracked-files=no").length, "qualifier checkout has tracked changes");
   for (const root of [candidateRoot, baselineRoot]) {
@@ -223,7 +211,7 @@ export function inspectSources(baselineRoot, candidateRoot, sourceCommit, source
   const verifier = {};
   for (const name of new Set(verifierFiles)) {
     verifier[name] = sha(regularBytes(path.join(repository, name), 4 * 1024 * 1024));
-    check(verifier[name] === gitDigest(verifierCommit, name), "qualifier helper differs from committed source");
+    check(verifier[name] === gitDigest(sourceCommit, name), "qualifier helper differs from committed source");
   }
   const requests = [...active.imports.values(), ...composed.imports.values(),
     ...verifierClosure.imports.values(), [path.dirname(fileURLToPath(import.meta.url)), "pg"]];
@@ -231,7 +219,7 @@ export function inspectSources(baselineRoot, candidateRoot, sourceCommit, source
     lock: sha(regularBytes(path.join(root, "package-lock.json"), 8 * 1024 * 1024)),
     installed: sha(regularBytes(fs.realpathSync(path.join(root, "node_modules/.package-lock.json")), 8 * 1024 * 1024)),
   }));
-  return { format, activeRoot, baselineCommit, sourceCommit, sourceTree, verifierCommit, verifierTree, baselineRoot, candidateRoot, files, verifier,
+  return { format, activeRoot, baselineCommit, sourceCommit, sourceTree, baselineRoot, candidateRoot, files, verifier,
     dependencySha256: digest({ locks, node: sha(regularBytes(fs.realpathSync(process.execPath), 256 * 1024 * 1024)),
       versions: process.versions, installed: installedDependencies(requests) }) };
 }
@@ -265,8 +253,7 @@ function observedBinding(m, expectedSha, phase) {
   const observed = inspectSources(m.baselineRoot, m.candidateRoot, m.sourceCommit, m.sourceTree);
   check(equal(observed, m), "retained sources differ from reviewed composition");
   matchInstalledSource(m, phase);
-  return { sourceCommit: m.sourceCommit, sourceTree: m.sourceTree, verifierCommit: m.verifierCommit,
-    verifierTree: m.verifierTree, baselineCommit, sourceManifestSha256: expectedSha,
+  return { sourceCommit: m.sourceCommit, sourceTree: m.sourceTree, baselineCommit, sourceManifestSha256: expectedSha,
     baselineSourceSha256: digest(Object.entries(m.files).map(([name, e]) => [name, e.active])),
     candidateSourceSha256: digest(Object.entries(m.files).map(([name, e]) => [name, e.composed])),
     dependencySha256: m.dependencySha256 };
