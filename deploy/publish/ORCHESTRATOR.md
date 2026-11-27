@@ -341,3 +341,10 @@ paths, then checks exact systemd invocation and kernel cgroup membership.
 Its output grants no mutation or ownership authority. The Node user-manager
 rehearsal can verify that heartbeat loss stops a bound disposable service and
 runs its post-stop hook without touching production units.
+
+The watchdog's host step holds the reviewed file lock, rechecks the exact
+watchdog and backup invocation, and reads bounded SQL and filesystem
+telemetry. An unsafe sample queues a stop for that unit without waiting
+under the lock. The same lock must protect the one-use unit name in the
+launcher. This step does not install a launcher, run the copy, or attest
+boot reconciliation.
