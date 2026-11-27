@@ -21,7 +21,7 @@ class CapacityTests(unittest.TestCase):
             b.check_build_capacity(b.BUILD_PARENT / 'test')
 
     def test_finite_limits_and_exact_boundary(self):
-        self.assertEqual(b.RETAINED_BUDGET, 38_654_705_664)
+        self.assertEqual(b.RETAINED_BUDGET, 39_728_447_488)
         self.assertEqual(b.BUILD_BUDGET, 4 * 1024**3)
         self.assertEqual(b.DATA_RESERVE, 100 * 1024**3)
         self.capacity(b.DATA_RESERVE + b.BUILD_BUDGET,
@@ -41,6 +41,7 @@ class CapacityTests(unittest.TestCase):
             (30_686_101_504, 32, 33, 452_411_392),
             (32_009_109_504, 33, 34, 203_145_216),
             (33_332_424_704, 35, 36, 1_027_313_664),
+            (34_654_552_064, 36, 37, 778_928_128),
         ]:
             with self.subTest(used=used):
                 with patch.object(b, 'RETAINED_BUDGET', prior_gib * 1024**3), self.assertRaises(ValueError):

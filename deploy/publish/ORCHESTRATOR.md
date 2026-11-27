@@ -282,8 +282,10 @@ source receipt with the 5058 sealed plan.
 1. Before an isolated build or irreversible grant reversal, verify the
    source-acceptance attestation and actual host inventory; old receipts do
    not establish fresh runtime identity. Forecast both stages with all
-   current evidence retained. The successor's finite ceilings are 36 GiB
-   Node and 8 GiB UI; the 4 GiB run reservation and physical, inode, backup
+   current evidence retained. The corrected successor's finite ceilings are 37 GiB
+   Node and 8 GiB UI. The Node measured 34,654,552,064 bytes already retained;
+   the unchanged 4 GiB reservation fits by 778,928,128 bytes. No retained
+   attempt or evidence is removed; the 4 GiB run reservation and physical, inode, backup
    and transport reserves are unchanged. An unproven floor or restoration
    path stops the operation.
 2. Keep the 5058 grant active until the prospective revision-345 bridge has
