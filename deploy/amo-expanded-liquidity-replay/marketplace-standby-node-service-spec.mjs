@@ -79,3 +79,29 @@ export function compileNodeCombinedService(plan, lease, nowMs) {
     slotCreatedByManagedPrestart:true,sameSlotUntilManagedStop:true,
     authorityForMutation:false};
 }
+
+// The independent watchdog starts first. Type=notify prevents the dependent
+// worker from starting until the root runner has verified custody and armed
+// cleanup; systemd independently kills the worker if this lease disappears.
+export function compileNodeWatchdogService(plan) {
+  need(plan && /^[a-f0-9]{12}_[a-f0-9]{16}$/.test(plan.run) && plan.slot==='amo_'+plan.run &&
+    hex(plan.planSha256,64) && hex(plan.bootId,32) &&
+    n(plan.startSeconds,1,30) && n(plan.stopSeconds,1,30) &&
+    n(plan.runtimeSeconds,1,14400) && n(plan.reactionReserveSeconds,1,120) &&
+    n(plan.watchdogHeartbeatSeconds,1,5) && plan.watchdogHeartbeatSeconds<=plan.reactionReserveSeconds,
+  'Invalid independently managed watchdog plan');
+  const unit='proofofwork-amo-standby-'+plan.run.replace('_','-')+'-watchdog.service';
+  const planPath=PLAN_ROOT+'/'+plan.run+'.json';
+  const properties={
+    Type:'notify',NotifyAccess:'main',User:'root',Group:'root',Slice:'system.slice',
+    Restart:'no',KillMode:'control-group',NoNewPrivileges:'yes',UMask:'0077',
+    WatchdogSec:plan.watchdogHeartbeatSeconds+'s',TimeoutStartSec:plan.startSeconds+'s',
+    TimeoutStopSec:plan.stopSeconds+'s',
+    RuntimeMaxSec:(plan.startSeconds+plan.runtimeSeconds+plan.stopSeconds+plan.reactionReserveSeconds)+'s',
+    StandardInput:'null',
+  };
+  const command=[BIN+'/watchdog-run',planPath,plan.planSha256];
+  return {unit,properties,command,argv:['/usr/bin/systemd-run','--quiet','--unit='+unit,
+    ...Object.entries(properties).flatMap(([key,value])=>['--property',key+'='+value]),'--',...command],
+    authorityForMutation:false};
+}

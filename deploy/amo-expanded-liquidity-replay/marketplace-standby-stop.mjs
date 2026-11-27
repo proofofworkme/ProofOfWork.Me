@@ -26,7 +26,8 @@ export function createStandbyStopJournal(directory) {
   need(dir.uid === process.getuid() && (dir.mode & 0o777) === 0o700, 'Untrusted journal directory');
   const path = (run, event) => {
     need(/^[a-f0-9]{12}_[a-f0-9]{16}$/.test(run) &&
-      ['stop-intent', 'drop-intent', 'completed'].includes(event), 'Invalid journal name');
+      ['create-intent', 'slot-created', 'seed-intent', 'copy-verified',
+        'stop-intent', 'drop-intent', 'completed'].includes(event), 'Invalid journal name');
     return join(directory, run + '.' + event + '.json');
   };
   return {

@@ -59,3 +59,19 @@ test('exec alone cannot substitute for a readiness acknowledgement from this wat
     assert.throws(()=>combined(takeover,{...lease,readiness},now),/lease missing/);
   }
 });
+
+test('independent root watchdog requires readiness and automatic watchdog expiry',async()=>{
+  const {compileNodeWatchdogService}=await import('./marketplace-standby-node-service-spec.mjs');
+  const run='aaaaaaaaaaaa_0123456789abcdef';
+  const plan={run,slot:'amo_'+run,planSha256:'a'.repeat(64),bootId:'b'.repeat(32),
+    startSeconds:15,stopSeconds:10,runtimeSeconds:300,reactionReserveSeconds:10,watchdogHeartbeatSeconds:3};
+  const spec=compileNodeWatchdogService(plan);
+  assert.equal(spec.unit,'proofofwork-amo-standby-aaaaaaaaaaaa-0123456789abcdef-watchdog.service');
+  assert.equal(spec.properties.Type,'notify');
+  assert.equal(spec.properties.NotifyAccess,'main');
+  assert.equal(spec.properties.WatchdogSec,'3s');
+  assert.equal(spec.properties.RuntimeMaxSec,'335s');
+  assert.equal(spec.properties.Restart,'no');
+  assert.equal(spec.authorityForMutation,false);
+  assert.throws(()=>compileNodeWatchdogService({...plan,watchdogHeartbeatSeconds:10}),/Invalid/);
+});

@@ -325,3 +325,13 @@ socket for that run. This does not create a namespace or a qualification
 lease. The protected host supervisor must prove that the candidate can see
 neither the primary database socket nor the original Core endpoint or
 credentials, then bind the effective service and policy into its evidence.
+
+The managed hook lifecycle records durable creation intent, then the exact
+inactive slot receipt, then a single copy attempt. It verifies the copied
+cluster and WAL/tablespace destinations before handing off to recovery.
+The lock is released during streaming so the independent watchdog can take
+it and request a stop. The watchdog unit spec requires notification-based
+readiness and systemd heartbeat expiry; the seed unit binds to it. The
+disposable PostgreSQL fixture exercises copy, verification, read-only
+recovery and exact slot cleanup, but does not attest production systemd
+custody or boot reconciliation.
