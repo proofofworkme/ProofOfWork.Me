@@ -8,12 +8,15 @@ and its reviewed 343 parent in both the retirement package and completed-cycle
 walks. The bridge permits only the two scoped verifier changes within the
 controller package, and does not admit an unsealed, altered or unrelated
 predecessor. A source commit change requires the same-commit release build
-and real native qualification; no older receipt is re-labeled. Retain the failed
+and real native qualification; no older receipt is re-labeled. Native private
+staging also verifies the new package file map and the sealed successor of the
+exact original capacity-bearing completion, with the existing 8 GiB allowance
+unchanged. Retain the failed
 tooling transition and the verified incumbent and rollback releases.
 
-The Node build-pool ceiling is 42 GiB for this successor. The measured
-39,943,127,040 bytes plus the full, unchanged 4 GiB per-run reservation leave
-859,062,272 bytes of aggregate headroom. The physical 100 GiB data reserve
+The Node build-pool ceiling is 43 GiB for this successor. The measured
+41,265,344,512 bytes plus the full, unchanged 4 GiB per-run reservation leave
+610,586,624 bytes of aggregate headroom. The physical 100 GiB data reserve
 remains unchanged. This authorizes no cleanup or change to production
 service, rollback, UI scratch, or protocol and fee behavior.
 

@@ -348,6 +348,65 @@ class InstallFixture(unittest.TestCase):
             with self.subTest(key=key),mock.patch.dict(self.grant,{key:old}),self.assertRaisesRegex(ValueError,'baseline'):
                 tool.checked_approval(self.grant)
 
+    def test_capacity_is_inherited_only_by_exact_sealed_tooling_successor(self):
+        base=tool.SEALED_CAPACITY_BASELINE
+        pack='f'*64
+        approval=dict(self.grant)
+        cfg={'sourceCommit':approval['commit'],'sourceTree':approval['tree'],'package':{'sha256':pack}}
+        approval['configSha256']=tool.sha(tool.encoded(cfg))
+        j=tool.PACKAGE_DIRECTORY/('ui-lifecycle-upgrade-'+pack)
+        ctx={'pair':tool.PAIR}
+        ip={'plan':{'request':{'mode':'completed-cycle','configSha256':base['configSha256'],
+                              'stateSha256':base['stateSha256']},
+                    'payload':{'configSha256':approval['configSha256']}}}
+        ih=tool.sha(tool.encoded(ip))
+        edge={'priorConfigSha256':base['configSha256'],'priorStateSha256':base['stateSha256'],
+              'intentPath':str(j/'intent.json'),'completionPath':str(j/'completed.json'),
+              'statusVerificationPath':str(j/'verified.json'),'intentSha256':ih,'preservedCompletedCycleId':'fixture'}
+        st={'configSha256':approval['configSha256'],'status':'complete','activePhase':None,'pending':None,
+            'revision':347,'completedContext':ctx,'lastUpgrade':edge}
+        approval['stateSha256']=tool.sha(tool.encoded(st))
+        done={'schema':'pow-ui-retention-upgrade-completed-v1','ok':True,'retentionComplete':True,
+              'publicationHealthy':True,'stateRevision':347,'preservedCompletedCycleId':'fixture',
+              'config':{'path':str(tool.CONFIG),'sha256':approval['configSha256']},
+              'state':{'path':str(tool.STATE),'sha256':approval['stateSha256']},
+              'intent':{'path':str(j/'intent.json'),'sha256':ih}}
+        seal={'schema':'pow-ui-retention-upgrade-status-verified-v1','ok':True,'config':done['config'],
+              'state':done['state'],'preservedCompletedCycleId':'fixture',
+              'contextSha256':tool.sha(tool.encoded(ctx)),
+              'upgradeReceipt':{'path':str(j/'completed.json'),'sha256':tool.sha(tool.encoded(done))}}
+        migration={'commit':base['commit'],'tree':base['tree'],'approvalSha256':tool.SCRATCH_APPROVAL,
+                   'predecessorAuthority':tool.PRIOR_SCRATCH,
+                   'protected':{'configSha256':base['configSha256'],'stateSha256':base['stateSha256'],'pair':tool.PAIR}}
+        records={tool.CONFIG:cfg,tool.STATE:st,j/'intent.json':ip,j/'completed.json':done,
+                 j/'verified.json':seal,tool.SCRATCH_INTENT:migration}
+        cap={'model':'verified-ui-scratch-successor-v1','approvalSha256':tool.SCRATCH_APPROVAL,
+             'intentSha256':tool.sha(tool.encoded(migration)),'installedSha256':'6'*64,
+             'scratchBudgetBytes':8*1024**3}
+        status={'ok':True,'pair':tool.PAIR,'stateSha256':approval['stateSha256'],
+                'configSha256':approval['configSha256'],'publicationHealthy':True,'retentionComplete':True,
+                'unfinishedIntents':[],'verifiedScratchCapacity':cap,'binding':{'scratchCapacity':cap}}
+        def review(path,*a,**kw):
+            if path not in records:
+                raise FileNotFoundError(path)
+            raw=tool.encoded(records[path]); return raw,{'sha256':tool.sha(raw)}
+        with mock.patch.object(tool,'readinfo',side_effect=review), \
+             mock.patch.object(tool.os.path,'lexists',side_effect=lambda p:p in records), \
+             mock.patch.dict(base,{'intentSha256':cap['intentSha256']}):
+            tool.require_completed_migration(status,approval)
+            with mock.patch.dict(seal,{'contextSha256':'e'*64}):
+                with self.assertRaisesRegex(ValueError,'lacks native sealed status'):
+                    tool.require_completed_migration(status,approval)
+            with mock.patch.dict(records,{j/'verification-failed.json':{'error':'native test'}}):
+                with self.assertRaisesRegex(ValueError,'Unsealed or unrelated'):
+                    tool.require_completed_migration(status,approval)
+            with mock.patch.dict(ip['plan']['request'],{'stateSha256':'e'*64}):
+                with self.assertRaisesRegex(ValueError,'completion does not bind'):
+                    tool.require_completed_migration(status,approval)
+            with mock.patch.dict(base,{'intentSha256':'e'*64}):
+                with self.assertRaisesRegex(ValueError,'exact migrated completion'):
+                    tool.require_completed_migration(status,approval)
+
     def test_reviewed_package_matches_sources_and_native_helper(self):
         installer = ROOT/'deploy/ui-retention/install_lifecycle.py'
         spec = importlib.util.spec_from_file_location('fixture_lifecycle_package',installer)

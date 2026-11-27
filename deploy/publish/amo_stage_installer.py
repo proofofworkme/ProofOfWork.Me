@@ -28,12 +28,19 @@ PRIOR_SCRATCH = {
     'intentSha256': '1ee39537543a8ac0c3c6d5e7c04bbdd8c0ee6e4d9c500bbb7a0e7acb2aff7690',
     'installedSha256': 'cf787a00ee75f99328c7b514082a88ed7a59bebf71c9db41e48da5b4c69b2a63',
 }
-PACKAGE_FILES_SHA = '9c7b6426f19bd4f7faead0b58d9655ff93b19b3edb920a41c9973c4a4367079c'
+PACKAGE_FILES_SHA = 'fea2a4278497c924492f8cdbccb4bd91636713f80a3b3047c579f99cad520df5'
 PACKAGE_DIRECTORY = Path('/var/backups/proofofwork-ui/cleanup-evidence')
 CONTROLLER = 'deploy/ui-retention/lifecycle_remote.py'
 CAPACITY_SHA = 'e378195999f95e5d0c91e02047a0b86a1c8d16390386d23074cd142a59ff90fa'
 SCRATCH_APPROVAL = 'c0c4ed4f3a00187260d5577d7257b67091566f89e0d5fa83ba10b1d6e1fd2d23'
 SCRATCH_INTENT = Path('/var/lib/proofofwork-ui-scratch-capacity') / SCRATCH_APPROVAL / 'intent.json'
+SEALED_CAPACITY_BASELINE = {
+    'commit': '6f419f85356d49c678defc7ddee3ae8180e5ffa3',
+    'tree': '122d8f8b23cc2b2f2943d868c141c0ac4ea34cb6',
+    'configSha256': 'f74573764ef86a7f45af7c5c612ae931db9ac3b27ed70b3701fae0c4154ec28b',
+    'stateSha256': '7780af3fabeaff30bac8f46c05e70597fa8f018cdc0dca204eda0fa9f373d8ed',
+    'intentSha256': 'c13baf8c39261bec163220cb1c0631d4d13bfa1f2129de06591f41a3088cef91',
+}
 PREVIOUS = {'stager': '87ab4269461a91cf89ed50d6ddb81d116a35eb78f7cbcb6b4536946b5bbeb314',
             'publisher': '9aaba2b7378c1ddd38ad88a0d20322dd467d5dbd2393737ad1308349b350e22a'}
 SOURCE = {'stager': 'deploy/proofofwork-ui-release-stage.py', 'publisher': 'deploy/proofofwork-ui-release-publish.sh'}
@@ -353,6 +360,48 @@ def migrated_controller(approval):
     return controller, code
 
 
+def require_sealed_tooling_successor(approval):
+    """Native full status has verified history; bind the current receipt to its exact capacity-bearing parent."""
+    base = SEALED_CAPACITY_BASELINE
+    raw, cpin = readinfo(CONFIG); cfg = json.loads(raw)
+    raw, spin = readinfo(STATE, 64*MAX); state = json.loads(raw)
+    need(cpin['sha256'] == approval['configSha256'] and spin['sha256'] == approval['stateSha256']
+         and cfg['sourceCommit'] == approval['commit'] and cfg['sourceTree'] == approval['tree']
+         and state['configSha256'] == approval['configSha256'] and state['status'] == 'complete'
+         and state['activePhase'] is None and state['pending'] is None and state['revision'] == 347
+         and state['completedContext']['pair'] == PAIR, 'Successor state or release pair differs')
+    path = cfg['package']['sha256']
+    need(isinstance(path,str) and HASH.fullmatch(path), 'Wrong successor package namespace')
+    journal = PACKAGE_DIRECTORY / ('ui-lifecycle-upgrade-' + path)
+    edge = state['lastUpgrade']
+    need(edge['priorConfigSha256'] == base['configSha256'] and edge['priorStateSha256'] == base['stateSha256']
+         and edge['intentPath'] == str(journal/'intent.json')
+         and edge['completionPath'] == str(journal/'completed.json')
+         and edge['statusVerificationPath'] == str(journal/'verified.json')
+         and not os.path.lexists(journal/'verification-failed.json'), 'Unsealed or unrelated tooling successor')
+    intent_raw, intent_pin = readinfo(journal/'intent.json', 4*MAX)
+    done_raw, done_pin = readinfo(journal/'completed.json', 4*MAX)
+    intent = json.loads(intent_raw); done = json.loads(done_raw)
+    need(intent_pin['sha256'] == edge['intentSha256']
+         and intent['plan']['request'] == {'mode':'completed-cycle','configSha256':base['configSha256'],
+                                            'stateSha256':base['stateSha256']}
+         and intent['plan']['payload']['configSha256'] == approval['configSha256']
+         and done['schema'] == 'pow-ui-retention-upgrade-completed-v1' and done['ok'] is True
+         and done['retentionComplete'] is True and done['publicationHealthy'] is True
+         and done['stateRevision'] == 347 and done['preservedCompletedCycleId'] == edge['preservedCompletedCycleId']
+         and done['config'] == {'path':str(CONFIG),'sha256':approval['configSha256']}
+         and done['state'] == {'path':str(STATE),'sha256':approval['stateSha256']}
+         and done['intent'] == {'path':str(journal/'intent.json'),'sha256':intent_pin['sha256']},
+         'Successor completion does not bind the preserved capacity parent')
+    raw, _ = readinfo(journal/'verified.json', 65536)
+    seal = {'schema':'pow-ui-retention-upgrade-status-verified-v1','ok':True,
+            'config':done['config'],'state':done['state'],
+            'upgradeReceipt':{'path':str(journal/'completed.json'),'sha256':done_pin['sha256']},
+            'preservedCompletedCycleId':edge['preservedCompletedCycleId'],
+            'contextSha256':sha(encoded(state['completedContext']))}
+    need(raw == encoded(seal), 'Successor capacity lineage lacks native sealed status')
+
+
 def require_completed_migration(status, approval):
     scratch = status.get('verifiedScratchCapacity')
     need(status['ok'] is True and status['pair'] == PAIR and status['stateSha256'] == approval['stateSha256']
@@ -369,10 +418,15 @@ def require_completed_migration(status, approval):
     need(sha(raw) == scratch['intentSha256'], 'Capacity migration intent differs')
     intent = json.loads(raw)
     protected = intent['protected']
+    keys = ('commit','tree','configSha256','stateSha256')
+    migration = {key:(intent if key in ('commit','tree') else protected)[key] for key in keys}
+    exact = migration == {key:approval[key] for key in keys}
+    inherited = dict(migration,intentSha256=scratch['intentSha256']) == SEALED_CAPACITY_BASELINE
     need(intent.get('approvalSha256') == SCRATCH_APPROVAL and intent.get('predecessorAuthority') == PRIOR_SCRATCH
-         and intent['commit'] == approval['commit'] and intent['tree'] == approval['tree']
-         and protected['configSha256'] == approval['configSha256'] and protected['stateSha256'] == approval['stateSha256']
-         and protected['pair'] == PAIR, 'Grant does not bind the exact migrated completion')
+         and protected['pair'] == PAIR and (exact or inherited),
+         'Grant does not bind the exact migrated completion')
+    if not exact:
+        require_sealed_tooling_successor(approval)
 
 
 def reversed_grant_predecessors(store):
