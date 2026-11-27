@@ -987,7 +987,9 @@ class Runtime:
         """Only sealed upgrades preserving this exact completed cycle qualify."""
         chain = []; checkpoint = state
         recovery = None
-        head_plan = None
+        child_plan = None
+        authorized_successor = False
+        retirement = self.P.retirement_module() if self.retirement is not None else None
         completed_cycle = state.get('lastCompleted', {}).get('cycleId')
         for _ in range(16):
             upgrade = checkpoint.get('lastUpgrade', {})
@@ -1008,14 +1010,20 @@ class Runtime:
                 self.verify_status_seal(upgrade, completed, intent['stateTemplate'],
                                         skip=self.verify_upgrade and checkpoint is state)
             prior, _ = read_json(completed['priorState']['path'], upgrade['priorStateSha256'])
+            if retirement is not None and not chain and upgrade['priorConfigSha256'] == retirement.SEALED_345['config']:
+                old_cfg, _ = read_json(completed['priorConfig']['path'], upgrade['priorConfigSha256'])
+                retirement.verify_345_child(intent['plan'], self.config, old_cfg, prior,
+                                            lambda path, pin: read(path, pin)[0], os.path.lexists)
+                authorized_successor = True
             if 'amo341Recovery' in intent.get('plan', {}).get('request', {}):
                 ancestor = checkpoint is not state
                 if ancestor:
-                    require(len(chain) == 1 and head_plan is not None,
+                    require(child_plan is not None and (len(chain) == 1 or len(chain) == 2 and authorized_successor),
                             'AMO recovery must be the direct completed-cycle successor or its exact reviewed ancestor')
-                    require(not os.path.lexists(Path(chain[0]['intent']['path']).with_name('verification-failed.json')),
+                    require(not os.path.lexists(Path(chain[-1]['intent']['path']).with_name('verification-failed.json')),
                             'Recovered 343 child has a failed native status')
-                    self.P.retirement_module().verify_343_child(head_plan, self.config, intent['plan']['payload']['config'],
+                    require(retirement is not None, 'AMO recovery requires retirement authority')
+                    retirement.verify_343_child(child_plan, child_plan['payload']['config'], intent['plan']['payload']['config'],
                                                                 checkpoint, lambda path, pin: read(path, pin)[0])
                 recovery = amo_341_recovery_module()
                 prior_config, _ = read_json(completed['priorConfig']['path'], upgrade['priorConfigSha256'])
@@ -1027,8 +1035,7 @@ class Runtime:
                                          checking=not ancestor and getattr(self, '_amo_341_checking', False) == 'checking',
                                          provisional=not ancestor and getattr(self, '_amo_341_checking', False) == 'provisional',
                                          require_current_seal=ancestor or not self.verify_upgrade, lexists=os.path.lexists)
-            elif checkpoint is state:
-                head_plan = intent['plan']
+            child_plan = intent['plan']
             require(all(prior[k] == state[k] for k in ('index', 'completedContext', 'lastCompleted', 'lastIntent'))
                     and prior['status'] == 'complete' and not prior.get('pending') and not prior.get('activePhase'),
                     'Config transition changed completed proof')

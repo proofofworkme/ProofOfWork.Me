@@ -1,5 +1,22 @@
 # ProofOfWork OP_RETURN Infrastructure
 
+
+## 250,000-proof AMO UI tooling successor — 2026-11-27
+
+Completed-cycle tooling verification authenticates the exact sealed revision 345
+and its reviewed 343 parent in both the retirement package and completed-cycle
+walks. The bridge permits only the two scoped verifier changes within the
+controller package, and does not admit an unsealed, altered or unrelated
+predecessor. A source commit change requires the same-commit release build
+and real native qualification; no older receipt is re-labeled. Retain the failed
+tooling transition and the verified incumbent and rollback releases.
+
+The Node build-pool ceiling is 42 GiB for this successor. The measured
+39,943,127,040 bytes plus the full, unchanged 4 GiB per-run reservation leave
+859,062,272 bytes of aggregate headroom. The physical 100 GiB data reserve
+remains unchanged. This authorizes no cleanup or change to production
+service, rollback, UI scratch, or protocol and fee behavior.
+
 ## Exact a4d2/R3 successor forecast preparation — 2026-11-17
 
 The isolated Log successor adds only the exact current a4d2/prior R3 pair to

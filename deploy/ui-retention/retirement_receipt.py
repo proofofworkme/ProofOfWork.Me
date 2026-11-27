@@ -44,6 +44,20 @@ RECOVERED_343 = {
     'grant': '37817b8806f97eee66342a9d67aa5cb404c8b63c563e7c2ae5ea13b6b1f0db04',
     'grantIntent': 'b0b5baf00f9933db9e9fc74c70b564e821d344304b27eb18fc8122136193a8a0',
 }
+# Only a narrowly scoped tooling successor of the native sealed 345 may
+# retain the same recovery lineage. Older or unrelated prefixes stay closed.
+SEALED_345 = {
+    'config': 'f74573764ef86a7f45af7c5c612ae931db9ac3b27ed70b3701fae0c4154ec28b',
+    'state': '7780af3fabeaff30bac8f46c05e70597fa8f018cdc0dca204eda0fa9f373d8ed',
+    'package': 'a30852669da16355361873497951d7dda400bca3bd3c9def8a5d4f721721e69a',
+    'intent.json': '84099db01adae4522565bdd9fe9fc0958878387906b71a65871715ae9705454c',
+    'completed.json': '1e9fa8b3e5ad4a878e0f212472dc3520238926cbc1cc0d3d7dcd38dae65eae3e',
+    'verified.json': '3ceedaec916aff81f9a397d528470e3700cce92021f236d529b9b3cfbed896a2',
+}
+SEALED_345_SUCCESSOR_FILES = {
+    'deploy/ui-retention/retirement_receipt.py', 'deploy/ui-retention/lifecycle_remote.py',
+}
+
 SOURCE_PARTIAL_STAGE = {
     'releaseId': '5058d1b7f1be-20261124T130342Z',
     'planSha256': '4788f5a9740d3f51f6775c26afcef983efae1a225757972248d54140c03f6e56',
@@ -122,6 +136,54 @@ def verify_343_child(plan, config, prior_config, prior_state, reader):
         require(set(descriptor) == {'sha256', 'bytes'} and type(descriptor['bytes']) is int
                 and len(reader(directory / name, descriptor['sha256'])) == descriptor['bytes'],
                 'Recovered 343 child package bytes differ')
+
+def verify_345_child(plan, config, prior_config, prior_state, reader, lexists):
+    pin = SEALED_345
+    require(plan['request'] == {'mode':'completed-cycle','configSha256':pin['config'],
+                                'stateSha256':pin['state']}
+            and digest(encoded(prior_config)) == pin['config']
+            and digest(encoded(prior_state)) == pin['state']
+            and prior_state['revision'] == 345 and prior_state['configSha256'] == pin['config']
+            and prior_config['package']['sha256'] == pin['package'],
+            'Expected a tooling successor of the exact sealed 345')
+    evidence = Path(BASE) / 'cleanup-evidence'
+    parent_journal = evidence / ('ui-lifecycle-upgrade-' + pin['package'])
+    require(not lexists(parent_journal / 'verification-failed.json'),
+            'Sealed 345 parent has a failed native status')
+    for name in ('intent.json','completed.json','verified.json'):
+        reader(parent_journal / name, pin[name])
+    payload = plan['payload']
+    manifest = payload['manifest']
+    package_sha = digest(encoded(manifest))
+    directory = evidence / ('ui-lifecycle-tools-' + package_sha)
+    mutable = {'sourceCommit','sourceTree','package','approval','controller'}
+    require(set(config) == set(prior_config)
+            and all(config[k] == prior_config[k] for k in config.keys() - mutable)
+            and set(manifest) == {'schema','sourceCommit','sourceTree','files'}
+            and manifest['schema'] == 'pow-ui-retention-package-v1'
+            and all(manifest[k] == config[k] != prior_config[k] and re.fullmatch(r'[0-9a-f]{40}', config[k])
+                    for k in ('sourceCommit','sourceTree'))
+            and payload['config'] == config and payload['configSha256'] == digest(encoded(config))
+            and config['package'] == {'path':str(directory),'sha256':package_sha}
+            and reader(directory / 'package.json', package_sha) == encoded(manifest),
+            'Sealed 345 successor package or policy differs')
+    require(not lexists(evidence / ('ui-lifecycle-upgrade-' + package_sha) / 'verification-failed.json'),
+            'Sealed 345 successor has a failed native status')
+    old = Path(prior_config['package']['path'])
+    old_files = _json(reader(old / 'package.json', pin['package']))['files']
+    files = manifest['files']
+    require(set(files) == set(old_files)
+            and {name for name in files if files[name] != old_files[name]} == SEALED_345_SUCCESSOR_FILES,
+            'Sealed 345 successor package file scope differs')
+    for key in ('approval','controller'):
+        relative = str(Path(prior_config[key]['path']).relative_to(old))
+        require(config[key] == {'path':str(directory/relative),'sha256':files[relative]['sha256']},
+                'Sealed 345 successor controller or approval differs')
+    for name, descriptor in files.items():
+        require(set(descriptor) == {'sha256','bytes'} and type(descriptor['bytes']) is int
+                and len(reader(directory/name, descriptor['sha256'])) == descriptor['bytes'],
+                'Sealed 345 successor package bytes differ')
+
 
 
 def publication_upgrade_proof(proof, prior_state, prior_config):
@@ -743,6 +805,7 @@ class VerifiedRetirement:
         seen = set()
         historical_rows = []
         authorized_child = False
+        authorized_successor = False
         limit = 16 if historical is None else historical.AUTHORITY['historicalStates']
         while len(seen) < limit:
             depth = len(seen)
@@ -855,13 +918,17 @@ class VerifiedRetirement:
             is_recovery = 'amo341Recovery' in intent['plan']['request']
             if mode is not None and depth == 0:
                 require(is_recovery, 'Recovery candidate lacks the exact repair request')
-            if depth == 0 and not is_recovery and prior_config_binding['sha256'] == RECOVERED_343['config']:
+            if depth == 0 and not is_recovery and prior_config_binding['sha256'] == SEALED_345['config']:
+                verify_345_child(intent['plan'], config, prior_config, prior_state, read_bound, os.path.lexists)
+                authorized_successor = True
+            if (depth == 0 or depth == 1 and authorized_successor) and not is_recovery and prior_config_binding['sha256'] == RECOVERED_343['config']:
                 verify_343_child(intent['plan'], config, prior_config, prior_state, read_bound)
                 require(not os.path.lexists(directory / 'verification-failed.json'),
                         'Recovered 343 child has a failed native status')
                 authorized_child = True
             if is_recovery:
-                require(historical is None and (depth == 0 or depth == 1 and authorized_child),
+                require(historical is None and (depth == 0 or authorized_child and
+                        (depth == 1 or depth == 2 and authorized_successor)),
                         'AMO recovery must be the direct package successor or its exact reviewed ancestor')
                 historical = amo_341_recovery_module()
                 historical.verify_edge(intent['plan'], config, prior_config, prior_state, read_bound, os.path.lexists)

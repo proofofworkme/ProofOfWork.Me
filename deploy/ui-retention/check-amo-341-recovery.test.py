@@ -59,6 +59,7 @@ class Rehearsal(unittest.TestCase):
             self.remember()
         self.old_state=copy.deepcopy(f.state)
         self.old_files={APPROVAL:b'retained authority',CONTROLLER:b'old controller',POLICY:b'unchanged policy'}
+        self.old_files['deploy/ui-retention/retirement_receipt.py'] = b'fixture predecessor receipt verifier'
         capacity = 'deploy/proofofwork-ui-capacity.py'
         self.new_capacity = (HERE.parents[1]/capacity).read_bytes()
         self.old_files[capacity] = self.new_capacity.replace(b'MAX_DEPLOY_SCRATCH_BYTES = 8 * 1024**3\n',
@@ -342,6 +343,45 @@ class Rehearsal(unittest.TestCase):
             f.verify()
         with self.assertRaisesRegex(ValueError,'direct completed-cycle successor'):
             self.completion()
+
+    def add_reviewed_successor(self, *, outside_scope=False, seal=True):
+        parent = self.add_ordinary_child()
+        pins = {'config':H(parent['config']), 'state':H(parent['state']),
+                'package':parent['config']['package']['sha256']}
+        for name in ('intent.json','completed.json','verified.json'):
+            pins[name] = sha(self.files[str(parent['journal']/name)])
+        self.stack.enter_context(patch.dict(R.SEALED_345,pins))
+        files = {name:self.files[str(Path(parent['config']['package']['path'])/name)]
+                 for name in parent['intent']['plan']['payload']['manifest']['files']}
+        for name in R.SEALED_345_SUCCESSOR_FILES:
+            files[name]=b'bounded successor reader: '+name.encode()
+        if outside_scope:
+            files[POLICY]=b'changed retention policy bytes'
+        return self.append(347,files,{},None,seal)
+
+    def test_exact_sealed_345_successor_is_recognized_by_both_proof_walks(self):
+        f=self.f; p=self.add_reviewed_successor(seal=False)
+        self.assertEqual(f.context.verify_lifecycle_state(f.state,f.config_sha,
+                            config=f.config,verify_current_seal=False)['configSha256'],f.origin_sha)
+        self.assertEqual(len(self.completion(pending_seal=True)),6)
+        with self.assertRaises(FileNotFoundError): f.runtime_state()
+        self.put(p['journal']/'verified.json',p['verified'])
+        self.assertEqual(f.runtime_state()[0],p['state'])
+        self.assertEqual(len(self.completion()),6)
+        self.put(p['journal']/'verification-failed.json',{'error':'fixture status failure'})
+        for inspect in (f.verify,self.completion):
+            with self.assertRaisesRegex(ValueError,'successor has a failed native status'): inspect()
+
+    def test_exact_sealed_345_successor_refuses_policy_change(self):
+        f=self.f; self.add_reviewed_successor(outside_scope=True)
+        for inspect in (f.verify,self.completion):
+            with self.assertRaisesRegex(ValueError,'successor package file scope differs'): inspect()
+
+    def test_exact_sealed_345_successor_refuses_prior_seal_change(self):
+        f=self.f; self.add_reviewed_successor()
+        self.put(self.child['journal']/'verified.json',{'ok':False})
+        for inspect in (f.verify,self.completion):
+            with self.assertRaises(ValueError): inspect()
 
     def test_native_child_seal_failure_and_original_pair_restoration(self):
         f=self.f; p=self.add_ordinary_child()
