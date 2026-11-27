@@ -28,7 +28,7 @@ PRIOR_SCRATCH = {
     'intentSha256': '1ee39537543a8ac0c3c6d5e7c04bbdd8c0ee6e4d9c500bbb7a0e7acb2aff7690',
     'installedSha256': 'cf787a00ee75f99328c7b514082a88ed7a59bebf71c9db41e48da5b4c69b2a63',
 }
-PACKAGE_FILES_SHA = '93287065c9849b840e4cf5f7f14e71b8d012ea963cc7e91eaf76accaafb61cbe'
+PACKAGE_FILES_SHA = '9c7b6426f19bd4f7faead0b58d9655ff93b19b3edb920a41c9973c4a4367079c'
 PACKAGE_DIRECTORY = Path('/var/backups/proofofwork-ui/cleanup-evidence')
 CONTROLLER = 'deploy/ui-retention/lifecycle_remote.py'
 CAPACITY_SHA = 'e378195999f95e5d0c91e02047a0b86a1c8d16390386d23074cd142a59ff90fa'

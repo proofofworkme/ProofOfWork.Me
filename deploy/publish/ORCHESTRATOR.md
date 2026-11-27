@@ -369,3 +369,8 @@ does not enable reconciliation, provision users or start services. The lock
 must survive a reboot. In the verified boot reconciling unit only, repin the
 current primary Unix socket and re-prove the original PostgreSQL system ID,
 data directory and timeline before any owned-slot cleanup.
+
+Verify the exact committed controller file-map hash again after modifying its
+installer or recovery providers. The confirmed-copy check hashes the bounded
+PostgreSQL backup manifest before and after verification, so an equal-size
+rewrite within one filesystem clock tick is never accepted on timestamps alone.

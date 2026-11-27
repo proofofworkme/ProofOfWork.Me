@@ -1,6 +1,7 @@
 // Shared copy/verification phase. The caller owns the service, lease, exact
 // slot, and destination. This module grants no authority to create or drop slots.
-import { lstatSync, readdirSync, realpathSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, readdirSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, normalize } from 'node:path';
 
 const require=(value, message)=>{ if(!value) throw new Error(message); };
@@ -16,6 +17,30 @@ function ownedDir(path,ownerUid) {
 function mapped(path,target,ownerUid) {
   const link=lstatSync(path);
   return link.isSymbolicLink() && link.uid===ownerUid && realpathSync(path)===target;
+}
+
+const identityKeys=['dev','ino','size','mode','uid','nlink','mtimeNs','ctimeNs'];
+const unchanged=(a,b)=>identityKeys.every(k=>a[k]===b[k]);
+function manifestIdentity(path,ownerUid) {
+  const fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+  try {
+    const before=fstatSync(fd,{bigint:true});
+    require(before.isFile() && before.uid===BigInt(ownerUid) && before.nlink===1n &&
+      (before.mode&0o022n)===0n && before.size>0n && before.size<=256n*1024n**2n,
+      'Copy manifest is missing or untrusted');
+    const digest=createHash('sha256');
+    const buf=Buffer.alloc(1024*1024);
+    let at=0;
+    while(at<Number(before.size)) {
+      const read=readSync(fd,buf,0,Math.min(buf.length,Number(before.size)-at),at);
+      require(read>0,'Copy manifest changed while reading');
+      digest.update(buf.subarray(0,read));
+      at+=read;
+    }
+    require(unchanged(before,fstatSync(fd,{bigint:true})) &&
+      unchanged(before,lstatSync(path,{bigint:true})),'Copy manifest changed while reading');
+    return {stat:before,sha256:digest.digest('hex')};
+  } finally {closeSync(fd);}
 }
 
 export async function verifyStandbyCopy(plan, io) {
@@ -38,17 +63,14 @@ export async function verifyStandbyCopy(plan, io) {
     mapped(join(data,'pg_wal'),wal,ownerUid), 'Copy directory ownership or exact mapping differs');
   controls();
   const manifest=join(data,'backup_manifest');
-  const pre=lstatSync(manifest,{bigint:true});
-  require(pre.isFile() && pre.uid===BigInt(ownerUid) && (pre.mode&0o022n)===0n,
-    'Copy manifest is missing or untrusted');
+  const pre=manifestIdentity(manifest,ownerUid);
   require(await io.verify({data,wal})===true, 'Backup verification did not report success');
   const identity=await io.identifyCopy({data});
   controls();
-  const post=lstatSync(manifest,{bigint:true});
-  require(['dev','ino','size','mtimeNs','ctimeNs'].every(k=>pre[k]===post[k]),
-    'Copy manifest changed during verification');
+  const post=manifestIdentity(manifest,ownerUid);
+  require(unchanged(pre.stat,post.stat) && pre.sha256===post.sha256,'Copy manifest changed during verification');
   require(identity===systemId,'Copied PostgreSQL system identifier differs');
   await io.assertLease();
   return {model:'amo-standby-verified-copy-v1',data,wal,tablespace,tablespaceOid,systemId,
-    backupVerified:true,recoveryStarted:false,publicationEligible:false};
+    manifestSha256:pre.sha256,backupVerified:true,recoveryStarted:false,publicationEligible:false};
 }
