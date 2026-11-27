@@ -11,7 +11,8 @@ import {
   workAmoV5EventSetCommitment,
 } from "../../server/work-amo-v5.mjs";
 import { WORK_AMO_V8_BLOCK_SEQUENCER_MODEL, WORK_AMO_V8_TOKEN_STATE_PREIMAGE_MODEL } from "../../server/work-amo-v8.mjs";
-import { assertBaselineReplay, assertScalarSeal, RESOURCE_LIMITS, MAX_SUFFIX_BLOCKS } from "../work-batch-replay/preflight.mjs";
+import { assertBaselineReplay, assertScalarSeal, RESOURCE_LIMITS } from "../work-batch-replay/preflight.mjs";
+import { validAmoReplaySpan } from "./limits.mjs";
 
 export const DECLARATION_PINS = Object.freeze({
   txid: "57eb549372f2318bfc3ade62c62e9e1092cd42702e9ffb5e2733659acc241f33",
@@ -201,7 +202,7 @@ export async function qualifyExpandedLiquidityReplay({
   const from = DECLARATION_PINS.blockHeight + 1;
   function checkedTip(value) {
     requireEvidence(value && Number.isSafeInteger(value.height) && value.height >= from &&
-      value.height - from < MAX_SUFFIX_BLOCKS && hash(value.hash), "explicit canonical suffix required");
+      validAmoReplaySpan(value.height - from + 1) && hash(value.hash), "explicit canonical suffix required");
     return { height: value.height, hash: value.hash };
   }
   let target = checkedTip(tip);

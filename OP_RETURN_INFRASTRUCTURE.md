@@ -3844,13 +3844,20 @@ with accepted node overlays preserved. From that checkout:
 1. Run `node deploy/amo-expanded-liquidity-replay/preflight.mjs inspect-sources RETAINED_BASELINE_ROOT CANDIDATE_ROOT COMMIT TREE`
    and independently review the proposed source and installed dependency
    inventory. Pin the SHA-256 of the exact reviewed manifest bytes.
+   A separately committed AMO operator-only verifier successor may supply a
+   larger bounded span when today's chain exceeds the old 512-block window.
+   The inspected manifest carries separate candidate and verifier commit/tree
+   pins. Only the fixed AMO operator files may differ; any difference in the
+   candidate application or its committed dependency lock refuses this mode.
+   The same genesis boundary, byte and record ceilings, authenticated closure,
+   rehearsal, and native publication checks apply.
 2. Run `node deploy/amo-expanded-liquidity-replay/preflight.mjs qualify MANIFEST MANIFEST_SHA256 TIP_HEIGHT TIP_HASH NEW_QUALIFICATION`.
    Use canonical absolute paths for on-host evidence. The read-only
    qualifier checks Core block bodies, the indexed declaration position,
    the original PostgreSQL native frames and both replay engines. It
    reproduces the incumbent economic state and projection, then binds both
    versions of each transition and frame from 977230 through the final agreed tip.
-   The v2 qualifier reads every transaction in up to 512 contiguous blocks,
+   The AMO qualifier reads every transaction in up to 768 contiguous blocks,
    including every carrier of multipart records. It authenticates governed
    inputs against their serialized parents, recomputes exact fees, and executes
    both canonical sequencers. The incumbent must reproduce the original native

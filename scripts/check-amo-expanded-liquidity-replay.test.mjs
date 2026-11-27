@@ -492,3 +492,20 @@ test("the terminal fence, total time and native byte budget all remain bounded a
     assert.deepEqual(prefixes, [D.blockHeight + frames]);
   });
 });
+
+test("AMO-only replay bounds cover the longer suffix without accepting operator source drift", async () => {
+  const { MAX_AMO_REPLAY_BLOCKS, validAmoReplaySpan, isAmoVerifierOnlySuccessor } =
+    await import("../deploy/amo-expanded-liquidity-replay/limits.mjs");
+  const { MAX_SUFFIX_BLOCKS, RESOURCE_LIMITS } = await import("../deploy/work-batch-replay/preflight.mjs");
+  assert.equal(MAX_SUFFIX_BLOCKS, 512);
+  assert.equal(MAX_AMO_REPLAY_BLOCKS, 768);
+  assert.equal(RESOURCE_LIMITS.maxRawBlockBytes, 2 * 1024 ** 3);
+  for (const count of [1, 512, 588, 768]) assert.equal(validAmoReplaySpan(count), true);
+  for (const count of [0, 1.5, 769, -1, "588"]) assert.equal(validAmoReplaySpan(count), false);
+  const only = ["deploy/amo-expanded-liquidity-replay/limits.mjs",
+    "deploy/amo-expanded-liquidity-replay/preflight.mjs"];
+  assert.equal(isAmoVerifierOnlySuccessor(only), true);
+  for (const path of ["server/proof-api.mjs", "src/App.tsx", "package-lock.json", "../limits.mjs", only[0]]) {
+    assert.equal(isAmoVerifierOnlySuccessor([...only, path]), false);
+  }
+});

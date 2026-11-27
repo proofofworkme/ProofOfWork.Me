@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { validAmoReplaySpan } from "./limits.mjs";
 import { isDeepStrictEqual as equal } from "node:util";
 import {
   NATIVE_TRANSITION_STORAGE_BASELINE_SHA256, NATIVE_TRANSITION_STORAGE_EXPANDED_SHA256,
@@ -74,7 +75,7 @@ function readQualification(bytes, expected) {
     "governed v2 qualification required");
   requireEvidence(equal(q.declaration, declaration) && q.anchor?.height === first - 1 && q.anchor.hash === declaration.blockHash &&
     hash(q.anchor.oldNativeSha256) && hash(q.anchor.currentMainRowSha256), "declaration or anchor differs");
-  requireEvidence(Array.isArray(q.blocks) && bounded(q.blocks.length, 512) && q.tip?.height === first + q.blocks.length - 1 &&
+  requireEvidence(Array.isArray(q.blocks) && validAmoReplaySpan(q.blocks.length) && q.tip?.height === first + q.blocks.length - 1 &&
     q.blocks.at(-1).hash === q.tip.hash, "incomplete suffix");
   requireEvidence(typeof q.databaseIdentity?.databaseName === "string" && q.databaseIdentity.databaseName.length > 0 &&
     typeof q.databaseIdentity.systemIdentifier === "string" && /^[1-9][0-9]{0,19}$/u.test(q.databaseIdentity.systemIdentifier) &&

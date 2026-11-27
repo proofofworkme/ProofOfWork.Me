@@ -10,6 +10,7 @@ import * as preflight from "./preflight.mjs";
 import { publishExpandedLiquidityReplay, RehearsalRolledBackError } from "./publish.mjs";
 import { verifyReplayDeclaration } from "./qualify.mjs";
 import { sha256 } from "./storage.mjs";
+import { validAmoReplaySpan } from "./limits.mjs";
 
 const hash = value => typeof value === "string" && /^[0-9a-f]{64}$/u.test(value);
 const holdFile = "/run/proofofwork-search-release.hold";
@@ -132,7 +133,7 @@ export async function main(argv) {
   const a = parsePublicationArgs(argv);
   const bytes = pinned(a.qualification,a.qualificationSha,32*1024**2);
   const q = JSON.parse(bytes);
-  requireInput(q.sourceBinding?.sourceManifestSha256 === a.sourceSha && Array.isArray(q.blocks) && q.blocks.length>0 && q.blocks.length<=512,
+  requireInput(q.sourceBinding?.sourceManifestSha256 === a.sourceSha && Array.isArray(q.blocks) && validAmoReplaySpan(q.blocks.length),
     "Qualification source manifest or range differs");
   const read = preflight.databaseClient(process.env);
   const rpc = preflight.coreRpc(process.env);
