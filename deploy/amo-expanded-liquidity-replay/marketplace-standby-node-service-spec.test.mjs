@@ -39,9 +39,12 @@ test('binds pre-start, seed and recovery, and cleanup to one service and plan',(
   assert.equal(s.slotCreatedByManagedPrestart,true);
   assert.equal(s.sameSlotUntilManagedStop,true);
   assert.equal(s.properties.RemainAfterExit,'no');
-  assert.equal(s.properties.ExecStartPre,'+/usr/local/libexec/proofofwork-amo-standby/prepare-prestart '+s.planFile+' '+plan.planSha256);
-  assert.equal(s.properties.ExecStopPost,'+/usr/local/libexec/proofofwork-amo-standby/cleanup-poststop '+s.planFile+' '+plan.planSha256);
-  assert.deepEqual(s.command,['/usr/local/libexec/proofofwork-amo-standby/seed-and-recover',s.planFile,plan.planSha256]);
+  const runner=['/opt/node-v24.18.0-linux-x64/bin/node',
+    '/usr/local/libexec/proofofwork-amo-standby/marketplace-standby-runtime.mjs'];
+  assert.equal(s.properties.User,'root');
+  assert.equal(s.properties.ExecStartPre,[...runner,'prepare-prestart',s.planFile,plan.planSha256].join(' '));
+  assert.equal(s.properties.ExecStopPost,[...runner,'cleanup-poststop',s.planFile,plan.planSha256].join(' '));
+  assert.deepEqual(s.command,[...runner,'seed-and-recover',s.planFile,plan.planSha256]);
   assert.equal(s.paths.tablespace,s.root+'/tablespaces/486390');
   assert.equal(s.persistentJournal,'/var/lib/proofofwork/amo-standby/runs/'+plan.run);
   assert(!s.persistentJournal.startsWith(s.socketDirectory+'/'));
@@ -70,7 +73,7 @@ test('independent root watchdog requires readiness and automatic watchdog expiry
   assert.equal(spec.properties.Type,'notify');
   assert.equal(spec.properties.NotifyAccess,'main');
   assert.equal(spec.properties.WatchdogSec,'3s');
-  assert.equal(spec.properties.RuntimeMaxSec,'335s');
+  assert.equal(spec.properties.RuntimeMaxSec,'340s');
   assert.equal(spec.properties.Restart,'no');
   assert.equal(spec.authorityForMutation,false);
   assert.throws(()=>compileNodeWatchdogService({...plan,watchdogHeartbeatSeconds:10}),/Invalid/);

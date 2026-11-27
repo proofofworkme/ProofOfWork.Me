@@ -258,7 +258,9 @@ def physical_standby_route(plan, boundary):
             re.fullmatch(r'[a-f0-9]{12}-[0-9]{8}T[0-9]{6}Z',plan['release']) and
             re.fullmatch(r'[a-f0-9]{12}_[a-f0-9]{16}',plan['run']) and
             plan['run'][:12]==plan['release'][:12] and boundary['run']==plan['run'] and
-            re.fullmatch(r'[a-z_][a-z_0-9]{0,62}',plan['probeRole']) and plan['probeRole']!='postgres' and
+            re.fullmatch(r'[a-z_][a-z_0-9]{0,62}',plan['probeRole']) and
+            (plan['probeRole']!='postgres' or (plan.get('probeOsUser')=='powadmin' and
+                os.geteuid()==pwd.getpwnam('powadmin').pw_uid)) and
             type(plan['port']) is int and 1024<=plan['port']<=65535 and plan['port']!=5432,
             'Invalid standby route plan')
     directory=Path('/run/proofofwork-amo-standby-'+plan['run'].replace('_','-'))

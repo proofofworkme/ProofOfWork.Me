@@ -20,6 +20,10 @@ const SQL=`SELECT json_build_object(
  'unix',inet_server_addr() IS NULL,'role',current_user,'sessionRole',session_user,
  'postgres16',current_setting('server_version_num')::int BETWEEN 160000 AND 169999,
  'walCapBytes',pg_size_bytes(current_setting('max_slot_wal_keep_size')),
+ 'recoverySettings',json_build_array(current_setting('max_connections'),
+   current_setting('max_locks_per_transaction'),current_setting('max_prepared_transactions'),
+   current_setting('max_wal_senders'),current_setting('max_worker_processes'),
+   current_setting('track_commit_timestamp')),
  'slots',(SELECT COALESCE(json_agg(json_build_object(
    'name',slot_name,'type',slot_type,'temporary',temporary,'active',active,'senderPid',active_pid,
    'walStatus',wal_status,'safeWalBytes',safe_wal_size,
@@ -33,7 +37,8 @@ export function bindPrimarySnapshot(plan,row) {
     /^[a-f0-9]{12}_[a-f0-9]{16}$/.test(plan.run) && plan.slot==='amo_'+plan.run &&
     row.systemId===plan.systemId && row.timeline===plan.timeline && row.dataDirectory===pgdata &&
     row.isPrimary===true && row.readOnly===true && row.unix===true && row.postgres16===true &&
-    row.role==='postgres' && row.sessionRole==='postgres' && row.walCapBytes===16*1024**3,
+    row.role==='postgres' && row.sessionRole==='postgres' && row.walCapBytes===16*1024**3 &&
+    JSON.stringify(row.recoverySettings)===JSON.stringify(['100','64','0','10','8','off']),
   'Primary SQL identity or WAL policy differs');
   need(Array.isArray(row.slots) && Array.isArray(row.senders) && row.slots.length>=1 && row.slots.length<=2 &&
     new Set(row.slots.map(s=>s.name)).size===row.slots.length &&

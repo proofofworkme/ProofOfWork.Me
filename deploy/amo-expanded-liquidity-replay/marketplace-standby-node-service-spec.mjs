@@ -5,6 +5,9 @@ const n=(v,a,b)=>Number.isSafeInteger(v)&&v>=a&&v<=b;
 const SOURCE='/data/proofofwork-postgres-tablespaces/proof_indexer_large_state_v1';
 const PLAN_ROOT='/etc/proofofwork/amo-standby';
 const BIN='/usr/local/libexec/proofofwork-amo-standby';
+const RUNNER_NODE='/opt/node-v24.18.0-linux-x64/bin/node';
+const RUNNER=BIN+'/marketplace-standby-runtime.mjs';
+const native=(mode,...args)=>[RUNNER_NODE,RUNNER,mode,...args];
 const PRIMARY='/var/run/postgresql';
 const CONNECTION='host='+PRIMARY+' port=5432 user=postgres dbname=postgres connect_timeout=5 passfile=/.proofofwork-amo-standby-no-passfile';
 
@@ -66,12 +69,13 @@ export function compileNodeCombinedService(plan, lease, nowMs) {
   const persistentJournal='/var/lib/proofofwork/amo-standby/runs/'+plan.run;
   const properties={...seed.properties,
     BindsTo:seed.watchdogUnit,After:seed.watchdogUnit,
-    RemainAfterExit:'no',RuntimeDirectory:socketDirectory.slice('/run/'.length),
+    User:'root',Group:'root',RemainAfterExit:'no',RuntimeDirectory:socketDirectory.slice('/run/'.length),
     RuntimeDirectoryMode:'0750',
-    ExecStartPre:'+'+[BIN+'/prepare-prestart',...bind].join(' '),
-    ExecStopPost:'+'+[BIN+'/cleanup-poststop',...bind].join(' '),
+    ExecStartPre:native('prepare-prestart',...bind).join(' '),
+    ExecStopPost:native('cleanup-poststop',...bind).join(' '),
+    UnsetEnvironment:'NODE_OPTIONS NODE_PATH PGHOST PGPORT PGSERVICE PGPASSWORD',
   };
-  const command=[BIN+'/seed-and-recover',...bind];
+  const command=native('seed-and-recover',...bind);
   const argv=['/usr/bin/systemd-run','--quiet','--unit='+unit,
     ...Object.entries(properties).flatMap(([k,v])=>['--property',k+'='+v]),'--',...command];
   return {...seed,properties,command,argv,socketDirectory,persistentJournal,privatePort:plan.privatePort,
@@ -97,10 +101,10 @@ export function compileNodeWatchdogService(plan) {
     Restart:'no',KillMode:'control-group',NoNewPrivileges:'yes',UMask:'0077',
     WatchdogSec:plan.watchdogHeartbeatSeconds+'s',TimeoutStartSec:plan.startSeconds+'s',
     TimeoutStopSec:plan.stopSeconds+'s',
-    RuntimeMaxSec:(plan.startSeconds+plan.runtimeSeconds+plan.stopSeconds+plan.reactionReserveSeconds)+'s',
+    RuntimeMaxSec:(plan.startSeconds+plan.runtimeSeconds+plan.stopSeconds+plan.reactionReserveSeconds+5)+'s',
     StandardInput:'null',
   };
-  const command=[BIN+'/watchdog-run',planPath,plan.planSha256];
+  const command=native('watchdog-run',planPath,plan.planSha256);
   return {unit,properties,command,argv:['/usr/bin/systemd-run','--quiet','--unit='+unit,
     ...Object.entries(properties).flatMap(([key,value])=>['--property',key+'='+value]),'--',...command],
     authorityForMutation:false};

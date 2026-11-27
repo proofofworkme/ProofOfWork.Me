@@ -27,7 +27,7 @@ function identity(plan, context) {
   return binding;
 }
 
-function creationOf(binding, journal) {
+export function verifyManagedCreation(binding, journal) {
   const recorded=journal.read(binding.run,'slot-created');
   const intent=journal.read(binding.run,'create-intent');
   const expected={...binding,priorAbsent:true,watchdogInvocation:intent?.watchdogInvocation};
@@ -75,7 +75,7 @@ export async function seedManagedStandby(plan, copy, io, journal) {
   // must be able to take it while the managed worker is streaming WAL.
   await io.withLock(async () => {
     bound=identity(plan,await io.inspect('seed'));
-    creation=creationOf(bound,journal);
+    creation=verifyManagedCreation(bound,journal);
     const state=await guard(io,plan,bound,'seed');
     watchdogInvocation=state.watchdogInvocation;
     need(watchdogInvocation===creation.watchdogInvocation && copy.systemId===bound.systemId &&
@@ -117,7 +117,7 @@ export async function cleanupManagedStandby(plan, io, journal) {
         state.unknownSenders===false,'Unjournaled run cannot authorize cleanup');
       return {status:'never-created',usedDrop:false};
     }
-    const creation=creationOf(bound,journal);
+    const creation=verifyManagedCreation(bound,journal);
     return cleanupCombinedStandby(plan,creation,{
       inspect:()=>io.inspectCleanup(bound,creation),
       dropExactInactive:binding=>io.dropExactInactive(binding),

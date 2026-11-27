@@ -348,3 +348,16 @@ telemetry. An unsafe sample queues a stop for that unit without waiting
 under the lock. The same lock must protect the one-use unit name in the
 launcher. This step does not install a launcher, run the copy, or attest
 boot reconciliation.
+
+The production candidate standby runtime uses one protected, hash-pinned plan.
+It records one-use launch intent, requires the enabled boot reconciling
+service and starts the watchdog before queueing the copy unit. The root
+runner drops privileges for PostgreSQL programs and uses a separate private
+peer-authenticated recovery configuration, never the source configuration.
+The full checker and its trusted operator probe remain separate from the
+candidate operating-system identity. On reboot, only a durable, exact slot
+creation receipt plus independently empty sender and service state permits
+cleanup. Never replay a lost slot mutation acknowledgment. This source does
+not install any unit, provision accounts, arm a real run or prove production
+readiness. Test the exact installed package in a disposable end-to-end run
+before using it on the live primary.

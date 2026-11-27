@@ -39,7 +39,11 @@ export function bindCombinedPlan(raw,path,expectedHash,liveBoot) {
   return {...plan,...fixed,planSha256:expectedHash,authorityForMutation:false};
 }
 
-export function readProtectedCombinedPlan(path,expectedHash) {
+export function currentBootId() {
+  return readFileSync('/proc/sys/kernel/random/boot_id','utf8').trim().replaceAll('-','');
+}
+
+export function readProtectedCombinedPlan(path,expectedHash,{reconcileAcrossBoot=false}={}) {
   need(/^\/etc\/proofofwork\/amo-standby\/[a-f0-9]{12}_[a-f0-9]{16}\.json$/.test(path) &&
     realpathSync(path)===path,'Invalid protected standby plan path');
   for (let p=dirname(path); ;p=dirname(p)) {
@@ -63,7 +67,10 @@ export function readProtectedCombinedPlan(path,expectedHash) {
     const b=fstatSync(fd,{bigint:true}), c=lstatSync(path,{bigint:true});
     need(['dev','ino','size','mode','uid','nlink','mtimeNs','ctimeNs']
       .every(k=>a[k]===b[k]&&a[k]===c[k]),'Standby plan changed during read');
-    return bindCombinedPlan(raw,path,expectedHash,
-      readFileSync('/proc/sys/kernel/random/boot_id','utf8').trim().replaceAll('-',''));
+    const current=currentBootId();
+    if(!reconcileAcrossBoot) return bindCombinedPlan(raw,path,expectedHash,current);
+    const original=JSON.parse(raw).bootId;
+    need(hex(original,32) && original!==current,'Reconciliation needs a different live boot');
+    return bindCombinedPlan(raw,path,expectedHash,original);
   } finally {closeSync(fd);}
 }

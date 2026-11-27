@@ -9,7 +9,7 @@ const plan={run,slot:'amo_'+run,systemId:'7652445986754609384',timeline:1,
   incumbentInventorySha256:createHash('sha256').update(JSON.stringify([old.name,old.type,false,false])).digest('hex')};
 const row={systemId:plan.systemId,timeline:1,dataDirectory:'/var/lib/postgresql/16/main',
   isPrimary:true,unix:true,readOnly:true,postgres16:true,role:'postgres',sessionRole:'postgres',
-  walCapBytes:16*1024**3,slots:[old],senders:[]};
+  walCapBytes:16*1024**3,recoverySettings:['100','64','0','10','8','off'],slots:[old],senders:[]};
 test('binds exactly one known incumbent and returns no mutation authority',()=>{
   const result=bindPrimarySnapshot(plan,row);
   assert.deepEqual(result,{slotState:null,senders:[],primaryVerified:true,authorityForMutation:false});
