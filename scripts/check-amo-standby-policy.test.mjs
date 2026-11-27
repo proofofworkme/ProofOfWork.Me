@@ -11,3 +11,14 @@ import '../deploy/amo-expanded-liquidity-replay/marketplace-standby-primary-obse
 import '../deploy/amo-expanded-liquidity-replay/marketplace-standby-managed-lock.test.mjs';
 import '../deploy/amo-expanded-liquidity-replay/marketplace-standby-manager-launch.test.mjs';
 import '../deploy/amo-expanded-liquidity-replay/marketplace-standby-managed-reboot.test.mjs';
+import '../deploy/amo-expanded-liquidity-replay/marketplace-standby-budget.test.mjs';
+import '../deploy/amo-expanded-liquidity-replay/marketplace-standby-package.test.mjs';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { test } from 'node:test';
+
+test('inert standby package install refuses tampering and does not start services',()=>{
+  execFileSync('/usr/bin/python3',['-B',fileURLToPath(new URL(
+    '../deploy/amo-expanded-liquidity-replay/marketplace-standby-install.test.py',import.meta.url))],
+  {timeout:15000});
+});

@@ -10,6 +10,7 @@ import { currentBootId, readProtectedCombinedPlan } from './marketplace-standby-
 import { observeCombinedUnit } from './marketplace-standby-managed-host.mjs';
 import { withCombinedNodeLock } from './marketplace-standby-managed-lock.mjs';
 import { observeReviewedPrimary } from './marketplace-standby-primary-observation.mjs';
+import { reviewStandbyBudget } from './marketplace-standby-budget.mjs';
 import { createStandbyStopJournal } from './marketplace-standby-stop.mjs';
 import { dispatchManagedStandby, recordManagedWatchdogReadiness } from './marketplace-standby-manager-launch.mjs';
 import { runProtectedWatchdogStep } from './marketplace-standby-watchdog-host-step.mjs';
@@ -64,6 +65,16 @@ function assertNativePlan(plan) {
     plan.maxSampleAgeMs<=5000 &&
     BigInt(plan.minSafeWalBytes)+BigInt(plan.maxRetainedWalBytes)<16n*1024n**3n,
   'Invalid protected reserve, identity, or boot settings');
+  need(plan.budget &&
+    Number.isSafeInteger(plan.budget.watchdogReactionSeconds) &&
+    plan.budget.watchdogReactionSeconds>=plan.watchdogHeartbeatSeconds+plan.stopSeconds &&
+    plan.budget.walMinFreeBytes===plan.minWalFreeBytes &&
+    plan.budget.stageMinFreeBytes===plan.minStageFreeBytes &&
+    plan.budget.walMinFreeInodes===plan.minWalFreeInodes &&
+    plan.budget.stageMinFreeInodes===plan.minStageFreeInodes &&
+    plan.budget.minSafeWalBytes===plan.minSafeWalBytes &&
+    plan.budget.maxRetainedWalBytes===plan.maxRetainedWalBytes,
+  'Reviewed storage and WAL budgets cannot be substituted');
   const id=(args)=>exec('/usr/bin/id',args).split(/\s+/).map(Number);
   const group=exec('/usr/bin/getent',['group',plan.qualificationGroup]).split(':');
   const candidate=id(['-u',plan.candidateOsUser]),candidateGroups=id(['-G',plan.candidateOsUser]);
@@ -103,13 +114,15 @@ function queue(spec) {
 function evidence(plan){
   const primary=observeReviewedPrimary(plan);
   const watchdog=service(plan.watchdogUnit), backup=service(plan.unit);
+  const budget=reviewStandbyBudget({...primary,walDevice:plan.walDevice,
+    stageDevice:plan.stageDevice,slotWalCapBytes:16*1024**3},plan.budget);
   return {run:plan.run,slot:plan.slot,planSha256:plan.planSha256,bootId:plan.bootId,lockHeld:true,
     watchdogUnit:plan.watchdogUnit,watchdogAbsent:watchdog.LoadState==='not-found',
     watchdogActive:watchdog.ActiveState==='active',watchdogInvocation:watchdog.InvocationID,
     backupAbsent:backup.LoadState==='not-found',primaryVerified:true,
     slotAbsent:primary.slotState===null && primary.senders.length===0,
     destinationsAbsent:!has(plan.runRoot),
-    resourceBoundsPass:primary.walFreeBytes>plan.minWalFreeBytes &&
+    resourceBoundsPass:budget.readyForPlanReview===true && primary.walFreeBytes>plan.minWalFreeBytes &&
       primary.stageFreeBytes>plan.minAdmissionStageFreeBytes &&
       primary.walFreeInodes>plan.minWalFreeInodes && primary.stageFreeInodes>plan.minStageFreeInodes,
     bootReconcilerSha256:verifyBootUnit(plan),reconcileOnBootArmed:true};
@@ -180,6 +193,20 @@ async function watch(plan,journal) {
   throw new Error('Watchdog deadline reached');
 }
 
+function newBootPrimaryRoute(plan){
+  const directory='/run/postgresql';
+  const st=lstatSync(directory);
+  need(realpathSync(directory)===directory && st.isDirectory() && st.uid===plan.postgresUid &&
+    !(st.mode&0o002) && st.gid===plan.postgresGid,'Unprotected new-boot PostgreSQL socket directory');
+  const endpoint=directory+'/.s.PGSQL.5432', socket=lstatSync(endpoint);
+  need(realpathSync(endpoint)===endpoint && socket.isSocket() && socket.uid===plan.postgresUid,
+    'New-boot PostgreSQL socket is not native');
+  // A Unix socket cannot retain its inode through reboot. In the verified
+  // boot unit only, repin the current path; SQL must still match the original
+  // cluster, data directory and timeline before either observation or drop.
+  return {...plan,primarySocketInode:socket.ino,primarySocketDevice:socket.dev};
+}
+
 async function bootReconcile() {
   const st=lstatSync(runRoot);
   need(st.isDirectory() && st.uid===0 && !(st.mode&0o022) && realpathSync(runRoot)===runRoot,
@@ -194,11 +221,13 @@ async function bootReconcile() {
     if(intent===null || intent.bootId===currentBootId()) continue;
     const plan=readProtectedCombinedPlan('/etc/proofofwork/amo-standby/'+run+'.json',intent.planSha256,{reconcileAcrossBoot:true});
     assertNativePlan(plan);
+    let route;
     const result=await reconcileManagedStandbyBoot(plan,{
       withLock:fn=>withCombinedNodeLock(plan,fn),
       inspectNewBoot(){
         const bootHash=verifyBootUnit(plan,{running:true});
-        const primary=observeReviewedPrimary(plan);
+        route??=newBootPrimaryRoute(plan);
+        const primary=observeReviewedPrimary(route);
         return {run,oldBootId:plan.bootId,currentBootId:currentBootId(),planSha256:plan.planSha256,
           systemId:plan.systemId,timeline:plan.timeline,incumbentInventorySha256:plan.incumbentInventorySha256,
           lockHeld:true,exclusiveSlotLifecycle:true,reconcilerCustodyVerified:bootHash===intent.bootReconcilerSha256,
@@ -208,9 +237,10 @@ async function bootReconcile() {
       },
       dropExactInactiveAfterBoot(_,boot){
         need(currentBootId()===boot,'Unexpected boot change at exact slot cleanup');
-        return runExactSlotSql(plan,'drop');
+        return runExactSlotSql(route,'drop');
       },
     },journal);
+    need(result.slotAbsent!==false,'An uncertain old-boot slot requires reconciliation; do not retry SQL');
     results.push({run,...result});
   }
   return {status:'boot-reconciled',results,publicationEligible:false};

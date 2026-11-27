@@ -6,7 +6,8 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, realpathSync } fr
 import { dirname } from 'node:path';
 
 const need=(v,m)=>{if(!v)throw new Error(m);};
-const lockPath='/run/proofofwork-amo-standby-plan.lock';
+// It must survive reboot with the same inode to reconcile a previous run.
+const lockPath='/var/lib/proofofwork/amo-standby/plan.lock';
 
 export async function withVerifiedFlock({path,device,inode,ownerUid},invoke) {
   need(typeof path==='string' && path.startsWith('/') && realpathSync(path)===path &&

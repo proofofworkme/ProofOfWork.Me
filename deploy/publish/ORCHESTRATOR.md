@@ -361,3 +361,11 @@ cleanup. Never replay a lost slot mutation acknowledgment. This source does
 not install any unit, provision accounts, arm a real run or prove production
 readiness. Test the exact installed package in a disposable end-to-end run
 before using it on the live primary.
+
+The standby package receipt enumerates the exact committed runtime and Core
+gateway source closure with hashes. The inert installer accepts only that
+scope on the Node, creates fresh protected paths and a persistent lock, and
+does not enable reconciliation, provision users or start services. The lock
+must survive a reboot. In the verified boot reconciling unit only, repin the
+current primary Unix socket and re-prove the original PostgreSQL system ID,
+data directory and timeline before any owned-slot cleanup.
