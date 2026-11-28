@@ -22,6 +22,7 @@ test("real declaration and funding bytes reconstruct the approved carrier and au
 test("baseline and repeated candidate replay bind the complete suffix and preserve existing economic state",async()=>{
   const {rows,options}=scenario();
   const r=await qualifyExpandedLiquidityReplay(options);
+  assert.equal(r.format,"work-amo-expanded-liquidity-replay-qualification-v3");
   assert.equal(r.qualified,true);assert.equal(r.anchor.hash,D.blockHash);assert.equal(r.blocks.length,2);
   for(const b of r.blocks) {
     assert.deepEqual(Object.keys(b.replacementFields).sort(),["expandedLiquidity","transitionChainCommitment"]);
@@ -256,12 +257,22 @@ test("WORK batch projections retain their verified parent and child origins thro
   const before = projectWorkAmoV5RawEvents({},oldEvents.events,work);
   const after = projectWorkAmoV5RawEvents({},newEvents.events,work);
   const bindings = new Map();
-  verifyWorkProjection(before,after,oldEvents,newEvents,bindings);
+  const patch=verifyWorkProjection(before,after,oldEvents,newEvents,bindings);
   assert.equal(bindings.size, 3);
   const carriedBefore = projectWorkAmoV5RawEvents(before,[],work);
   const carriedAfter = projectWorkAmoV5RawEvents(after,[],work);
   const empty = {events:[]};
-  verifyWorkProjection(carriedBefore,carriedAfter,empty,empty,bindings);
+  assert.deepEqual(verifyWorkProjection(carriedBefore,carriedAfter,empty,empty,bindings),patch);
+  assert.deepEqual(patch.transferBatches,[[0,before.transferBatches[0].transitionChainCommitmentAfter,
+    after.transferBatches[0].transitionChainCommitmentAfter]]);
+  assert.deepEqual(patch.transfers,after.transfers.map((row,index)=>[index,
+    before.transfers[index].parentTransitionChainCommitmentAfter,row.parentTransitionChainCommitmentAfter]));
+  const unchanged = "x".repeat(300*1024);
+  const largeBefore = {...carriedBefore,unchanged};
+  const largeAfter = {...carriedAfter,unchanged};
+  assert.ok(Buffer.byteLength(JSON.stringify(largeAfter))*768 > 128*1024**2);
+  assert.deepEqual(verifyWorkProjection(largeBefore,largeAfter,empty,empty,bindings),patch);
+  assert.ok(Buffer.byteLength(JSON.stringify(patch))*768 < 1024**2);
   assert.deepEqual(carriedAfter.transferBatches.map(row => row.totalAmountSubatoms), ["5"]);
   assert.deepEqual(carriedAfter.transfers.map(row => [row.recordOrdinal,row.amountSubatoms]), [[1,"2"],[2,"3"]]);
   assert.throws(() => verifyWorkProjection(carriedBefore,carriedAfter,empty,empty,new Map()), /provenance differs/);

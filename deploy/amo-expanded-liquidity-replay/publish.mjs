@@ -29,7 +29,26 @@ function requireEvidence(valid, message) {
   if (!valid) throw new Error("AMO replay publication: " + message);
 }
 
-function checkOccupiedEvidence(b) {
+function checkProjectionPatch(patch) {
+  const allowed = ["transferBatches", "transfers"];
+  const witness = v => v?.model === "canonical-work-amo-raw-transition-chain-sha256-v1" &&
+    hash(v.sha256) && bounded(v.payloadBytes, 999_999_999) &&
+    equal(Object.keys(v).sort(), ["model", "payloadBytes", "sha256"]);
+  requireEvidence(patch && typeof patch === "object" && !Array.isArray(patch) &&
+    Object.keys(patch).length > 0 && Object.keys(patch).every(k => allowed.includes(k)), "invalid projection patch collections");
+  for (const edits of Object.values(patch)) {
+    requireEvidence(Array.isArray(edits) && bounded(edits.length,MAX_GOVERNED_ROWS_PER_BLOCK), "invalid projection patch count");
+    let prior = -1;
+    for (const edit of edits) {
+      requireEvidence(Array.isArray(edit) && edit.length === 3 && nonnegative(edit[0]) && edit[0] > prior &&
+        edit[0] < 2147483647 && witness(edit[1]) && witness(edit[2]) && edit[1].sha256 !== edit[2].sha256,
+        "invalid projection patch witness or offset");
+      prior = edit[0];
+    }
+  }
+}
+
+function checkOccupiedEvidence(b, sparse) {
   const counts = b.protocolCounts;
   requireEvidence(counts && equal(Object.keys(counts).sort(),
     ["eventCount","protocolRecordCount","rawProtocolCandidateCount","transactionCount"]) &&
@@ -47,7 +66,12 @@ function checkOccupiedEvidence(b) {
     equal({...old,sha256:next.sha256},next), "event-set seal changed outside its digest");
   const replacement = b.replacementFields;
   const expected = {expandedLiquidity:declaration, transitionChainCommitment:b.newTransitionChainCommitment};
+  if (Object.hasOwn(b,"projectionPatch")) {
+    requireEvidence(sparse, "projection patch needs governed v3");
+    checkProjectionPatch(b.projectionPatch);
+  }
   if (replacement && Object.hasOwn(replacement,"closingWorkProjection")) {
+    requireEvidence(!sparse, "full closing projection is not allowed in governed v3");
     requireEvidence(replacement.closingWorkProjection && typeof replacement.closingWorkProjection === "object" &&
       !Array.isArray(replacement.closingWorkProjection), "invalid closing projection");
     expected.closingWorkProjection = replacement.closingWorkProjection;
@@ -73,8 +97,9 @@ function readQualification(bytes, expected) {
   const raw = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
   requireEvidence(sha256(raw) === expected, "qualification digest or size differs");
   const q = JSON.parse(raw.toString("utf8"));
-  requireEvidence(q.format === "work-amo-expanded-liquidity-replay-qualification-v2" && q.qualified === true,
-    "governed v2 qualification required");
+  const sparse = q.format === "work-amo-expanded-liquidity-replay-qualification-v3";
+  requireEvidence((sparse || q.format === "work-amo-expanded-liquidity-replay-qualification-v2") && q.qualified === true,
+    "governed v2 qualification required (or compact v3)");
   requireEvidence(equal(q.declaration, declaration) && q.anchor?.height === first - 1 && q.anchor.hash === declaration.blockHash &&
     hash(q.anchor.oldNativeSha256) && hash(q.anchor.currentMainRowSha256), "declaration or anchor differs");
   requireEvidence(Array.isArray(q.blocks) && validAmoReplaySpan(q.blocks.length) && q.tip?.height === first + q.blocks.length - 1 &&
@@ -93,7 +118,7 @@ function readQualification(bytes, expected) {
       hash(b.oldNativeSha256) && hash(b.newNativeSha256) && b.oldNativeSha256 !== b.newNativeSha256 &&
       bounded(b.oldNativeBytes, 128 * 1024 ** 2) && bounded(b.newNativeBytes, 128 * 1024 ** 2) &&
       bounded(b.rawBlockBytes, 4_000_000), "invalid qualified block");
-    checkOccupiedEvidence(b);
+    checkOccupiedEvidence(b,sparse);
     recordTotal += b.protocolCounts.protocolRecordCount;
     for (const chain of [b.oldTransitionChainCommitment,b.newTransitionChainCommitment]) {
       requireEvidence(chain?.model === "canonical-work-amo-raw-transition-chain-sha256-v1" && hash(chain.sha256) &&
@@ -225,12 +250,15 @@ async function checkRelationalRows(client,b) {
   requireEvidence(equal(verifyGovernedRelationalBindings(actual),b.relationalBindings), "qualified relational rows differ at " + b.height);
 }
 
-async function verifyPublication(client, q, qualificationSha, manifestSha) {
+export async function verifyPublication(client, q, qualificationSha, manifestSha) {
   const high = (await one(client, "SELECT max(block_height) AS h FROM proof_indexer.work_transition_archive_v1 WHERE network='livenet'")).h;
   for (const b of q.blocks) {
     const r = await one(client, `SELECT d.qualification_sha256=$3 AND d.manifest_sha256=$4
         AND d.source_commit=$5 AND d.source_tree=$6 AND d.through_height=$7 AND d.through_hash=$8
-        AND d.replacement_fields=$9::jsonb AND d.relational_bindings=$10::jsonb
+        AND CASE WHEN $21::boolean THEN
+              d.replacement_fields-'closingWorkProjection'=$9::jsonb AND d.replacement_fields ? 'closingWorkProjection'
+            ELSE d.replacement_fields=$9::jsonb END
+        AND d.relational_bindings=$10::jsonb
         AND encode(sha256(jsonb_send(d.old_main)),'hex')=$11 AS provenance,
       to_jsonb(t)-ARRAY['payload','event_set_sha256']=d.old_main-ARRAY['payload','event_set_sha256']
         AND d.old_main->>'event_set_sha256'=$17 AND t.event_set_sha256=$18
@@ -257,7 +285,7 @@ async function verifyPublication(client, q, qualificationSha, manifestSha) {
         q.tip.height,q.tip.hash,JSON.stringify(b.replacementFields),JSON.stringify(b.relationalBindings),b.currentMainRowSha256,
         b.newNativeSha256,b.oldNativeSha256,b.oldNativeBytes,b.newNativeBytes,high-127,
         b.oldEventSetCommitment.sha256,b.newEventSetCommitment.sha256,JSON.stringify(b.oldEventSetCommitment),
-        JSON.stringify(b.newEventSetCommitment)]);
+        JSON.stringify(b.newEventSetCommitment),Object.hasOwn(b,"projectionPatch")]);
     requireEvidence(r.provenance && r.pointers && r.frames && r.hot, "persistent publication evidence differs at " + b.height);
     await checkRelationalRows(client,b);
   }

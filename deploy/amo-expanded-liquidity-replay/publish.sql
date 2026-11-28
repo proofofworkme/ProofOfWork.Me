@@ -11,6 +11,14 @@ DECLARE
   archived jsonb;
   original jsonb;
   corrected jsonb;
+  replacement jsonb;
+  patch jsonb;
+  projection jsonb;
+  field text;
+  witness_key text;
+  patched_items jsonb;
+  matched bigint;
+  correct_before boolean;
   raw bytea;
   chunk bytea;
   digest bytea;
@@ -42,7 +50,38 @@ BEGIN
       OR octet_length(jsonb_send(original)) IS DISTINCT FROM (b->>'oldNativeBytes')::integer
       OR proof_indexer.read_work_transition_payload_v1('livenet',old_row.block_height,old_row.block_hash,old_row.payload) IS DISTINCT FROM original
     THEN RAISE EXCEPTION 'Qualified original native transition differs at %',old_row.block_height; END IF;
-    corrected:=original||(b->'replacementFields');
+    replacement:=b->'replacementFields';
+    IF b ? 'projectionPatch' THEN
+      patch:=b->'projectionPatch';
+      projection:=original->'closingWorkProjection';
+      IF (q->>'format'='work-amo-expanded-liquidity-replay-qualification-v3'
+          AND jsonb_typeof(patch)='object' AND patch <> '{}'::jsonb
+          AND patch-ARRAY['transferBatches','transfers']='{}'::jsonb
+          AND jsonb_typeof(projection)='object' AND NOT (replacement ? 'closingWorkProjection')) IS NOT TRUE
+      THEN RAISE EXCEPTION 'Invalid compact projection witness'; END IF;
+      FOREACH field IN ARRAY ARRAY['transferBatches','transfers'] LOOP
+        IF NOT patch ? field THEN CONTINUE; END IF;
+        IF jsonb_typeof(projection->field) IS DISTINCT FROM 'array'
+           OR jsonb_typeof(patch->field) IS DISTINCT FROM 'array'
+        THEN RAISE EXCEPTION 'Invalid compact projection collection'; END IF;
+        witness_key:=CASE field WHEN 'transferBatches' THEN 'transitionChainCommitmentAfter' ELSE 'parentTransitionChainCommitmentAfter' END;
+        SELECT jsonb_agg(CASE WHEN edits.edit IS NULL THEN original_items.item ELSE
+            jsonb_set(original_items.item,ARRAY[witness_key],edits.edit->2,false) END ORDER BY original_items.slot),
+          count(edits.edit), bool_and(CASE WHEN edits.edit IS NULL THEN true ELSE
+            (jsonb_typeof(edits.edit)='array' AND jsonb_array_length(edits.edit)=3
+             AND original_items.item->witness_key=edits.edit->1 AND edits.edit->1<>edits.edit->2) IS TRUE END)
+          INTO patched_items,matched,correct_before
+        FROM jsonb_array_elements(projection->field) WITH ORDINALITY AS original_items(item,slot)
+        LEFT JOIN jsonb_array_elements(patch->field) AS edits(edit)
+          ON (edits.edit->>0)::integer=original_items.slot-1;
+        IF (matched>0 AND matched=jsonb_array_length(patch->field) AND correct_before AND
+            jsonb_array_length(patched_items)=jsonb_array_length(projection->field)) IS NOT TRUE
+        THEN RAISE EXCEPTION 'Compact projection offset or prior witness differs at %',old_row.block_height; END IF;
+        projection:=jsonb_set(projection,ARRAY[field],patched_items,false);
+      END LOOP;
+      replacement:=replacement||jsonb_build_object('closingWorkProjection',projection);
+    END IF;
+    corrected:=original||replacement;
     raw:=jsonb_send(corrected);
     IF corrected->'eventSetCommitment' IS DISTINCT FROM b->'newEventSetCommitment'
       OR encode(sha256(raw),'hex') IS DISTINCT FROM b->>'newNativeSha256'
@@ -63,7 +102,7 @@ BEGIN
        through_height,through_hash,old_main,old_archive_sha256,new_manifest,replacement_fields,relational_bindings)
     VALUES('livenet',old_row.block_height,old_row.block_hash,q#>>'{declaration,txid}',request.qualification_sha,request.manifest_sha,
       q#>>'{sourceBinding,sourceCommit}',q#>>'{sourceBinding,sourceTree}',(q#>>'{tip,height}')::integer,q#>>'{tip,hash}',
-      to_jsonb(old_row),b->>'oldNativeSha256',frame,b->'replacementFields',b->'relationalBindings');
+      to_jsonb(old_row),b->>'oldNativeSha256',frame,replacement,b->'relationalBindings');
     DELETE FROM proof_indexer.work_amo_block_transitions AS t WHERE network=old_row.network AND block_height=old_row.block_height
       AND block_hash=old_row.block_hash AND to_jsonb(t)=to_jsonb(old_row);
     GET DIAGNOSTICS changed=ROW_COUNT;

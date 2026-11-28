@@ -3,6 +3,7 @@ import { expandedBatchFamilies, expandedBatchFamiliesSql } from "../../../server
 import { GOVERNED_RELATIONAL_BINDINGS_SQL } from "../relations.mjs";
 import { workAmoV5CanonicalPayloadCommitment } from "../../../server/work-amo-v5.mjs";
 import { replayEventSetCommitment } from "../records.mjs";
+import { verifyPublication } from "../publish.mjs";
 import { sha256 } from "../storage.mjs";
 import { verifyReplayDeclaration } from "../qualify.mjs";
 import { declarationEvidence, nativeRow, scenario } from "./replay.mjs";
@@ -87,9 +88,10 @@ export async function nativeProjectionCarry(client, {readRow, publication}) {
     originals.set(height,frame);
   }
   await client.query("CREATE TEMP TABLE expanded_replay_input(qualification jsonb,qualification_sha text,manifest_sha text) ON COMMIT DROP");
-  const submit = async input => {
+  const submit = async (input, compact = false) => {
     for (const b of input.blocks) {
-      const corrected = {...originals.get(b.height),...b.replacementFields};
+      const corrected = {...originals.get(b.height),...b.replacementFields,
+        ...(compact ? {closingWorkProjection:next.closingWorkProjection} : {})};
       const {rows:[d]} = await client.query("SELECT encode(sha256(jsonb_send($1::jsonb)),'hex') AS sha,octet_length(jsonb_send($1::jsonb)) AS bytes",
         [JSON.stringify(corrected)]);
       Object.assign(b,{newNativeSha256:d.sha,newNativeBytes:d.bytes});
@@ -97,6 +99,7 @@ export async function nativeProjectionCarry(client, {readRow, publication}) {
     const text = JSON.stringify(input);
     await client.query("INSERT INTO pg_temp.expanded_replay_input VALUES ($1::jsonb,$2,$3)",[text,sha256(text),sha256("native fixture")]);
     await client.query(publication);
+    return sha256(text);
   };
   for (const [height,mutate,reason] of [
     [h,p=>{p.transfers[0].derivedId="detached";},/projection economics or position/],
@@ -109,7 +112,32 @@ export async function nativeProjectionCarry(client, {readRow, publication}) {
     await assert.rejects(submit(altered),reason,String(reason));
     await client.query("ROLLBACK TO disputed_projection");
   }
-  await submit(q);
+  const compact = structuredClone(q);
+  compact.format = "work-amo-expanded-liquidity-replay-qualification-v3";
+  for (const b of compact.blocks) {
+    delete b.replacementFields.closingWorkProjection;
+    b.projectionPatch = {
+      transferBatches:[[0,old.closingWorkProjection.transferBatches[0].transitionChainCommitmentAfter,
+        next.closingWorkProjection.transferBatches[0].transitionChainCommitmentAfter]],
+      transfers:[[0,old.closingWorkProjection.transfers[0].parentTransitionChainCommitmentAfter,
+        next.closingWorkProjection.transfers[0].parentTransitionChainCommitmentAfter]],
+    };
+  }
+  for (const tweak of [
+    input => { input.blocks[1].projectionPatch.transfers[0][0] = 1; },
+    input => { input.blocks[1].projectionPatch.transfers.push(input.blocks[1].projectionPatch.transfers[0]); },
+    input => { input.blocks[1].projectionPatch.transfers[0][1] = next.closingWorkProjection.transfers[0].parentTransitionChainCommitmentAfter; },
+  ]) {
+    await client.query("SAVEPOINT compact_projection");
+    const altered = structuredClone(compact);
+    tweak(altered);
+    await assert.rejects(submit(altered,true), /compact projection offset or prior witness/i);
+    await client.query("ROLLBACK TO compact_projection");
+  }
+  const qualificationSha = await submit(compact,true);
+  await verifyPublication(client,compact,qualificationSha,sha256("native fixture"));
+  await assert.rejects(verifyPublication(client,compact,sha256("wrong compact receipt"),sha256("native fixture")),
+    /persistent publication evidence differs/);
   for (const height of [h,h+1]) assert.deepEqual((await readRow(client,height)).decoded.closingWorkProjection,next.closingWorkProjection);
   const selected=await readRow(client,h), family={id:parentId,txid,index:1,vout:0};
   const args=["livenet",h,position.blockHash,selected.native_sha256,JSON.stringify(declaration),JSON.stringify([family])];

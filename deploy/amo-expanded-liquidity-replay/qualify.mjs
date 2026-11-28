@@ -178,18 +178,24 @@ export function verifyWorkProjection(before, after, baseline, candidate, binding
     }
   }
   const expected = { ...before };
+  const patch = {};
   for (const [collection, key] of [["transfers", "parentTransitionChainCommitmentAfter"], ["transferBatches", "transitionChainCommitmentAfter"]]) {
     if (!bindings.size || !Array.isArray(before[collection])) continue;
-    expected[collection] = before[collection].map(row => {
+    const edits = [];
+    expected[collection] = before[collection].map((row, index) => {
       const pos = { ...row, blockTransactionIndex: row.blockIndex };
       const bound = bindings.get(projectionPosition(row.txid, pos));
       if (!bound) return row;
       requireEvidence(bound.key === key && equal(row[key], bound.old),
         "incumbent WORK projection provenance differs from its replayed event");
+      if (!equal(bound.old, bound.next)) edits.push([index, bound.old, bound.next]);
       return { ...row, [key]: bound.next };
     });
+    requireEvidence(edits.length <= MAX_GOVERNED_ROWS_PER_BLOCK, "projection witness count exceeds its budget");
+    if (edits.length) patch[collection] = edits;
   }
   requireEvidence(equal(expected, after), "WORK projection or its replay provenance differs");
+  return patch;
 }
 
 // readTransition returns an incumbent native preflight row with its actual
@@ -345,10 +351,11 @@ export async function qualifyExpandedLiquidityReplay({
     const before = sources.baselineRaw.projectWorkAmoV5RawEvents(priorOriginal.closingWorkProjection, baseline.events, baseline.workState);
     requireEvidence(equal(before, old.closingWorkProjection), "incumbent WORK projection differs");
     const after = sources.candidateRaw.projectWorkAmoV5RawEvents(prior.closingWorkProjection, next.events, next.workState);
-    verifyWorkProjection(before, after, baseline, next, projectionBindings);
+    const projectionPatch = verifyWorkProjection(before, after, baseline, next, projectionBindings);
+    const projectionChanged = Object.keys(projectionPatch).length > 0;
     const replacementFields = { expandedLiquidity: next.expandedLiquidity, transitionChainCommitment: next.transitionChainCommitment,
-      ...(core.records.length ? materialized : {}), ...(!equal(before, after) ? { closingWorkProjection: after } : {}) };
-    const corrected = { ...old, ...replacementFields };
+      ...(core.records.length ? materialized : {}) };
+    const corrected = { ...old, ...replacementFields, ...(projectionChanged ? { closingWorkProjection: after } : {}) };
     const proposed = await nativeDigest(corrected);
     totalNew += proposed.bytes;
     requireEvidence(hash(proposed.sha256) && proposed.sha256 !== oldNative.sha256 && Number.isSafeInteger(proposed.bytes) &&
@@ -361,7 +368,7 @@ export async function qualifyExpandedLiquidityReplay({
       oldEventSetCommitment: old.eventSetCommitment, newEventSetCommitment: materialized.eventSetCommitment,
       oldTransitionChainCommitment: baseline.transitionChainCommitment, newTransitionChainCommitment: next.transitionChainCommitment,
       oldPayloadCommitment: digest(old), newPayloadCommitment: digest(corrected), relationalBindings,
-      rawBlockSha256: sha(core.bytes), rawBlockBytes: core.bytes.length, replacementFields });
+      rawBlockSha256: sha(core.bytes), rawBlockBytes: core.bytes.length, replacementFields, ...(projectionChanged ? { projectionPatch } : {}) });
     receiptBytes += Buffer.byteLength(JSON.stringify(blocks.at(-1))) + 1;
     requireEvidence(validAmoQualificationSize(receiptBytes),
       `qualification receipt budget exceeded at height ${height}: ${receiptBytes} bytes`);
@@ -372,6 +379,6 @@ export async function qualifyExpandedLiquidityReplay({
       target = await nextTarget();
     }
   }
-  return { format: "work-amo-expanded-liquidity-replay-qualification-v2", qualified: true, declaration, anchor, tip: target,
+  return { format: "work-amo-expanded-liquidity-replay-qualification-v3", qualified: true, declaration, anchor, tip: target,
     sourceBinding, blocks };
 }

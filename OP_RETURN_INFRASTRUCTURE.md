@@ -3902,8 +3902,13 @@ with accepted node overlays preserved. From that checkout:
    against each generation and 4 GiB raw blocks (with a separate bounded
    parent witness counter). Use one finite 128 MiB AMO-only qualification
    receipt cap in the collector, compact UTF-8 writer, rehearsal, publication
-   and independent verification. This holds full replacement witnesses and
-   projections without changing their schema or omitting any field. Keep the
+   and independent verification. The governed v3 receipt keeps exact full
+   frame digests and includes only the changed WORK projection witness slots,
+   with both old and new commitment objects. It does not repeat the unchanged
+   projection rows carried through later frames. The publisher materializes
+   the full projection from the immutable archived frame under the existing
+   transaction, confirms exact full digest and size, and retains the existing
+   durable supersession schema and projection provenance checks. Keep the
    per-frame, per-block, record and generic WORK limits unchanged. Preserve
    the candidate, original receipts, and all existing source and tip fences.
    The exact sealed UI tooling and retained release pair may stay in place
