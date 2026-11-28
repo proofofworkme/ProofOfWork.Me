@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import "../deploy/amo-expanded-liquidity-replay/preflight.test.mjs";
 import "../deploy/amo-expanded-liquidity-replay/publish-cli.test.mjs";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 import { performance } from "node:perf_hooks";
 import { RESOURCE_LIMITS } from "../deploy/work-batch-replay/preflight.mjs";
 import { Block, payments } from "bitcoinjs-lib";
@@ -540,4 +541,12 @@ test("AMO-only cumulative bounds cover the measured multisnapshot suffix without
   assert.equal(nativeSuffixCensusReady({...measured, native_bytes:"not bytes"}, 590), false);
   for (const count of [1, 512, 588, 768]) assert.equal(validAmoReplaySpan(count), true);
   for (const count of [0, 1.5, 769, -1, "588"]) assert.equal(validAmoReplaySpan(count), false);
+});
+
+test("native publication computes the typed replacement row once without skipping stock checks",()=>{
+  const sql=readFileSync(new URL("../deploy/amo-expanded-liquidity-replay/publish.sql",import.meta.url),"utf8");
+  assert.match(sql,/revised_row:=old_row;\s*revised_row\.payload:=corrected;\s*revised_row\.event_set_sha256:=b#>>'\{newEventSetCommitment,sha256\}';\s*INSERT INTO proof_indexer\.work_amo_block_transitions SELECT \(revised_row\)\.\*;/u);
+  assert.doesNotMatch(sql,/jsonb_populate_record\(old_row/u);
+  assert.match(sql,/Qualified original native transition differs/u);
+  assert.match(sql,/Qualified corrected native transition differs/u);
 });

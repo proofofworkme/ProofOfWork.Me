@@ -8,6 +8,7 @@ DECLARE
   q jsonb;
   b jsonb;
   old_row proof_indexer.work_amo_block_transitions%ROWTYPE;
+  revised_row proof_indexer.work_amo_block_transitions%ROWTYPE;
   archived jsonb;
   original jsonb;
   original_wire bytea;
@@ -133,9 +134,12 @@ BEGIN
       AND block_hash=old_row.block_hash AND to_jsonb(t)=to_jsonb(old_row);
     GET DIAGNOSTICS changed=ROW_COUNT;
     IF changed<>1 THEN RAISE EXCEPTION 'Canonical pointer changed during publication'; END IF;
-    INSERT INTO proof_indexer.work_amo_block_transitions
-      SELECT (jsonb_populate_record(old_row,jsonb_build_object('payload',corrected,
-        'event_set_sha256',b#>>'{newEventSetCommitment,sha256}'))).*;
+    -- Form the typed row once. Expanding an expression with .* can
+    -- evaluate the full JSONB row expression separately for each column.
+    revised_row:=old_row;
+    revised_row.payload:=corrected;
+    revised_row.event_set_sha256:=b#>>'{newEventSetCommitment,sha256}';
+    INSERT INTO proof_indexer.work_amo_block_transitions SELECT (revised_row).*;
     IF old_row.block_height >= (SELECT max(block_height)-127 FROM proof_indexer.work_transition_archive_v1 WHERE network=old_row.network) THEN
       INSERT INTO proof_indexer.work_transition_hot_slots_v1(network,slot,block_height,block_hash,payload_sha256,payload)
       VALUES(old_row.network,mod(old_row.block_height,128),old_row.block_height,old_row.block_hash,b->>'newNativeSha256',corrected)
