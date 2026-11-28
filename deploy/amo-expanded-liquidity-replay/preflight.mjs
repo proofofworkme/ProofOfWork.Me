@@ -102,7 +102,7 @@ function packageRoot(directory, name) {
     if (current === path.dirname(current)) return null;
   }
 }
-export function installedDependencies(requests) {
+function installedDependencyInventory(requests) {
   const packages = new Map(), resolved = new Map();
   let count = 0, bytes = 0;
   function visit(dir) {
@@ -139,7 +139,51 @@ export function installedDependencies(requests) {
     visit(dir);
     resolved.set(path.join(source, "node_modules", name), dir);
   }
-  return digest({ packages: sorted(packages), resolutions: sorted(resolved) });
+  return { packages: sorted(packages), resolutions: sorted(resolved) };
+}
+
+export function installedDependencies(requests) {
+  return digest(installedDependencyInventory(requests));
+}
+
+function replayDependencyEvidence(repo,baselineRoot,candidateRoot,closures) {
+  const roots=[repo,baselineRoot,candidateRoot];
+  const requests=[...closures.flatMap(closure=>[...closure.imports.values()]),
+    [path.join(repo,"deploy/amo-expanded-liquidity-replay"),"pg"]];
+  const locks=roots.map(root=>({
+    lock:sha(regularBytes(path.join(root,"package-lock.json"),8*1024*1024)),
+    installed:sha(regularBytes(fs.realpathSync(path.join(root,"node_modules/.package-lock.json")),8*1024*1024)),
+  }));
+  const runtime={locks,node:sha(regularBytes(fs.realpathSync(process.execPath),256*1024*1024)),versions:process.versions};
+  const inventory=installedDependencyInventory(requests);
+  const normalized=normalizeDependencyInventory(inventory,roots);
+  return { pathSha256:digest({...runtime,installed:digest(inventory)}),
+    contentSha256:digest({...runtime,installed:digest(normalized)}) };
+}
+
+// Names outside the three authenticated checkout roots retain their full
+// identities. Do not normalize package/file paths from a different active tree.
+export function normalizeDependencyInventory(inventory,roots) {
+  check(Array.isArray(roots) && roots.length===3 && new Set(roots).size===3 &&
+    roots.every(root=>typeof root==="string" && root!=="/" && path.isAbsolute(root) && path.normalize(root)===root),
+    "explicit distinct absolute dependency roots required");
+  const canon=v=>{
+    if(v===null) return null;
+    check(typeof v==="string" && path.isAbsolute(v),"non-absolute installed dependency identity");
+    const matches=roots.map((root,i)=>({root,i})).filter(({root})=>v===root||v.startsWith(root+"/"));
+    check(matches.length<=1,"ambiguous dependency mount identity");
+    const r=matches[0];
+    return r ? "checked-root-"+r.i+v.slice(r.root.length) : v;
+  };
+  const rename=(rows,value)=>{
+    const out=new Map();
+    for(const [k,v] of Object.entries(rows)){
+      const key=canon(k);check(!out.has(key),"normalized dependency resolution alias");
+      out.set(key,value(v));
+    }
+    return sorted(out);
+  };
+  return {packages:rename(inventory.packages,v=>v),resolutions:rename(inventory.resolutions,canon)};
 }
 
 export function checkComposition(entry) {
@@ -217,15 +261,9 @@ export function inspectSources(baselineRoot, candidateRoot, sourceCommit, source
     verifier[name] = sha(regularBytes(path.join(repository, name), 4 * 1024 * 1024));
     check(verifier[name] === gitDigest(sourceCommit, name), "qualifier helper differs from committed source");
   }
-  const requests = [...active.imports.values(), ...composed.imports.values(),
-    ...verifierClosure.imports.values(), [path.dirname(fileURLToPath(import.meta.url)), "pg"]];
-  const locks = [repository, baselineRoot, candidateRoot].map(root => ({
-    lock: sha(regularBytes(path.join(root, "package-lock.json"), 8 * 1024 * 1024)),
-    installed: sha(regularBytes(fs.realpathSync(path.join(root, "node_modules/.package-lock.json")), 8 * 1024 * 1024)),
-  }));
+  const dependencies=replayDependencyEvidence(repository,baselineRoot,candidateRoot,[active,composed,verifierClosure]);
   return { format, activeRoot, baselineCommit, sourceCommit, sourceTree, baselineRoot, candidateRoot, files, verifier,
-    dependencySha256: digest({ locks, node: sha(regularBytes(fs.realpathSync(process.execPath), 256 * 1024 * 1024)),
-      versions: process.versions, installed: installedDependencies(requests) }) };
+    dependencySha256: dependencies.pathSha256 };
 }
 
 function matchInstalledSource(m, phase) {
@@ -540,6 +578,29 @@ function rootPinned(file,size,sha256) {
   check(sha(bytes)===sha256 && fs.lstatSync(file).ino===st.ino, "historical receipt or manifest bytes changed");
   return bytes;
 }
+function readPinnedPastDependencies(m,repo) {
+  const info=fs.lstatSync(repo);
+  check(path.isAbsolute(repo) && fs.realpathSync(repo)===repo && info.isDirectory() && info.uid===0 &&
+    !(info.mode&0o022), "historical verifier root is not protected");
+  const observed=execFileSync("/usr/bin/git",["--no-optional-locks","--no-replace-objects",
+    "-C",repo,"rev-parse","HEAD","HEAD^{tree}"],{encoding:"utf8",timeout:20000,maxBuffer:4096}).trim().split("\n");
+  check(equal(observed,[m.sourceCommit,m.sourceTree]),"historical verifier checkout identity differs");
+  for(const [name,pin] of Object.entries(m.verifier)){
+    check(path.normalize(name)===name && !path.isAbsolute(name) && !name.split("/").includes("..") &&
+      sha(regularBytes(path.join(repo,name),4*1024*1024))===pin, "historical verifier closure changed");
+  }
+  const roots=[m.baselineRoot,m.candidateRoot,repo];
+  const closures=roots.map(root=>sourceClosure(root,runtimeEntries));
+  for(const [i,kind] of ["active","composed"].entries()){
+    check(equal([...closures[i].files.entries()].sort(),Object.entries(m.files)
+      .filter(([name,file])=>name!=="package.json" && file[kind+"Loaded"])
+      .map(([name,file])=>[name,file[kind]]).sort()),"historical runtime closure changed");
+  }
+  const evidence=replayDependencyEvidence(repo,m.baselineRoot,m.candidateRoot,closures);
+  check(evidence.pathSha256===m.dependencySha256,"independent absolute dependency digest differs");
+  return evidence.contentSha256;
+}
+
 function readMatchedReplayJournal(unit,invocation,expected) {
   check(unit === "proofofwork-amo-native-replay-"+expected.sourceBinding.sourceCommit.slice(0,8)+".service" &&
     /^[a-f0-9]{32}$/u.test(invocation), "exact historical replay invocation required");
@@ -562,12 +623,12 @@ export async function main(args) {
     return;
   }
   const continued = args[0] === "qualify-from-reviewed-prefix";
-  check((args[0] === "qualify" && args.length === 6) || (continued && args.length === 12),
-    "use qualify SOURCE_MANIFEST SOURCE_SHA256 TIP_HEIGHT TIP_HASH NEW_RECEIPT or qualify-from-reviewed-prefix with OLD_Q OLD_Q_SHA OLD_MANIFEST OLD_MANIFEST_SHA OLD_UNIT OLD_INVOCATION");
+  check((args[0] === "qualify" && args.length === 6) || (continued && args.length === 13),
+    "use qualify SOURCE_MANIFEST SOURCE_SHA256 TIP_HEIGHT TIP_HASH NEW_RECEIPT or qualify-from-reviewed-prefix with OLD_Q OLD_Q_SHA OLD_MANIFEST OLD_MANIFEST_SHA OLD_UNIT OLD_INVOCATION OLD_VERIFIER_ROOT");
   const sources = await openSources(args[1], args[2]);
   let prior={}, proof;
   if(continued) {
-    const [oldQ,oldSha,oldManifest,oldManifestSha,oldUnit,oldInvocation]=args.slice(6);
+    const [oldQ,oldSha,oldManifest,oldManifestSha,oldUnit,oldInvocation,oldVerifierRoot]=args.slice(6);
     const prefixBytes=rootPinned(oldQ,MAX_AMO_QUALIFICATION_BYTES,oldSha);
     const historical=readQualification(prefixBytes,oldSha);
     const priorManifestBytes=rootPinned(oldManifest,2*1024**2,oldManifestSha);
@@ -579,6 +640,7 @@ export async function main(args) {
       verifyPrefixSource:(prefix,currentBinding)=>verifyPrefixSourceBridge({priorBinding:prefix.sourceBinding,currentBinding,
         priorManifestBytes,currentManifestBytes,qualificationSha256:oldSha,historicalSuccess,observedInvocation:oldInvocation,
         expectedInvocation:oldInvocation,reviewedVerifierChanges:admittedContinuationChanges,
+        verifyDependencyEquivalence:(previous,next)=>readPinnedPastDependencies(previous,oldVerifierRoot)===readPinnedPastDependencies(next,repository),
         checkDescendant:(oldCommit,newCommit)=>{git("merge-base","--is-ancestor",oldCommit,newCommit);return oldCommit!==newCommit;}})};
     proof={qualificationSha256:oldSha,sourceManifestSha256:oldManifestSha,
       sourceCommit:historical.sourceBinding.sourceCommit,tip:historical.tip,invocationId:oldInvocation};

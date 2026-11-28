@@ -34,3 +34,14 @@ for (const [name,options,error] of [
   ['no success journal',{...fixture(),historicalSuccess:{qualified:false,receiptSha256:h('7')}},/does not attest/],
   ['unbound historical manifest',{...fixture(),priorManifestBytes:Buffer.from('{}')},/manifest digest/],
 ]) test('refuses '+name,async()=>assert.rejects(verifyPrefixSourceBridge(options),error));
+
+test("different absolute digests require separately verified runtime dependency equivalence",async()=>{
+  const changed=fixture({dependencySha256:h('0')});
+  await assert.rejects(verifyPrefixSourceBridge({...changed,verifyDependencyEquivalence:async()=>false}),/dependency closure changed/);
+  let called=0;
+  assert.equal(await verifyPrefixSourceBridge({...changed,verifyDependencyEquivalence:async (a,b)=>{
+    called++;
+    return a.dependencySha256===h('9') && b.dependencySha256===h('0');
+  }}),true);
+  assert.equal(called,1);
+});

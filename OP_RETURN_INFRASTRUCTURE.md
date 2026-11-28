@@ -3944,12 +3944,18 @@ with accepted node overlays preserved. From that checkout:
    For a completed read-only run only, use `qualify-from-reviewed-prefix`
    with the normal manifest, tip and new receipt arguments, followed by the
    original receipt path and SHA-256, its original source manifest path and
-   SHA-256, service name and invocation ID. The prior receipt and both
+   SHA-256, service name, invocation ID and the original verifier checkout.
+   The prior receipt and both
    manifests must be canonical root-owned files with protected parent paths.
    The exact systemd invocation must have emitted one matching successful
    checkpoint journal record. A new verifier commit must descend from the
    previous source, use byte-identical incumbent and candidate engine and
    dependency inventories, and change only the explicitly admitted helpers.
+   The verifier independently reconstructs both absolute-path inventories
+   and requires their exact manifest digests. It then compares full package
+   bytes, runtime version and digest, lockfiles, and resolution maps after
+   normalizing only the three authenticated checkout roots; external paths,
+   missing dependencies and altered package bytes must still compare exactly.
    No older qualification is relabeled. The new proof records the retained
    receipt's identity separately.
 

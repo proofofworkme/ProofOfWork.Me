@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { Block, Transaction, opcodes, script } from "bitcoinjs-lib";
 import { DECLARATION_PINS as anchor, verifyReplayDeclaration } from "./qualify.mjs";
 import { MAX_AMO_REPLAY_BLOCKS } from "./limits.mjs";
-import { checkComposition, coreRpc, databaseClient, installedDependencies, openSources, plannedTip, readDatabaseIdentity, replayEvidence, sourceClosure, verifyOriginalRange } from "./preflight.mjs";
+import { checkComposition, coreRpc, databaseClient, installedDependencies, normalizeDependencyInventory, openSources, plannedTip, readDatabaseIdentity, replayEvidence, sourceClosure, verifyOriginalRange } from "./preflight.mjs";
 
 const hash = byte => byte.repeat(64);
 const [base, candidate, active, composed] = ["a","b","c","d"].map(hash);
@@ -350,4 +350,22 @@ test("plain WORK batch recipient rows repeat the parent carrier bytes but do not
   const graft = structuredClone(canonical);
   graft.replayRecords[1].rawWitness.descriptor.transferVersion="mailbatch1";
   assert.throws(()=>expectedRelationalRows(graft),/plain WORK batch child version differs/);
+});
+
+test("dependency inventory ignores only the proven relocation of three exact roots",()=>{
+  const evidence=(root,baseDir,candidateDir,external="/opt/proofofwork-api/node_modules/pg",bytes=active)=>({
+    packages:{[root+"/node_modules/pg"]:bytes,[external]:base},
+    resolutions:{[root+"/deploy/node_modules/pg"]:root+"/node_modules/pg",
+      [baseDir+"/server/node_modules/pg"]:external,[candidateDir+"/server/node_modules/pg"]:external,
+      [external+"/node_modules/optional"]:null},
+  });
+  const a=["/opt/stage-prior","/srv/a/baseline","/srv/a/candidate"],
+        b=["/opt/stage-next","/srv/b/baseline","/srv/b/candidate"];
+  assert.notDeepEqual(evidence(...a),evidence(...b));
+  const original=normalizeDependencyInventory(evidence(...a),a);
+  assert.deepEqual(original,normalizeDependencyInventory(evidence(...b),b));
+  assert.notDeepEqual(original,normalizeDependencyInventory(evidence(...b,"/opt/other/node_modules/pg"),b));
+  assert.notDeepEqual(original,normalizeDependencyInventory(evidence(...b,"/opt/proofofwork-api/node_modules/pg",composed),b));
+  assert.throws(()=>normalizeDependencyInventory(evidence(...a),[a[0],a[0]+"/node_modules",a[2]]),/ambiguous/);
+  assert.throws(()=>normalizeDependencyInventory({packages:{"relative":base},resolutions:{}},b),/non-absolute/);
 });

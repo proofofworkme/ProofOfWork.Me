@@ -27,13 +27,14 @@ function checkBinding(bytes,binding) {
 // pinned by a reviewed on-host custody wrapper. Treat this as structural proof,
 // not privilege to accept a different engine or to change the historical q.
 export async function verifyPrefixSourceBridge({priorBinding,currentBinding,priorManifestBytes,currentManifestBytes,
-  qualificationSha256,historicalSuccess,observedInvocation,expectedInvocation,reviewedVerifierChanges,checkDescendant}) {
+  qualificationSha256,historicalSuccess,observedInvocation,expectedInvocation,reviewedVerifierChanges,checkDescendant,verifyDependencyEquivalence}) {
   const old=checkBinding(priorManifestBytes,priorBinding), next=checkBinding(currentManifestBytes,currentBinding);
   check(/^[a-f0-9]{32}$/u.test(expectedInvocation) && observedInvocation===expectedInvocation &&
     sha(qualificationSha256) && historicalSuccess?.qualified===true && historicalSuccess.receiptSha256===qualificationSha256,
     "completed prior invocation does not attest this receipt");
   check(old.baselineCommit===next.baselineCommit && old.activeRoot===next.activeRoot &&
-    old.dependencySha256===next.dependencySha256 && equal(old.files,next.files) &&
+    equal(old.files,next.files) && (old.dependencySha256===next.dependencySha256 ||
+      typeof verifyDependencyEquivalence==="function" && await verifyDependencyEquivalence(old,next)===true) &&
     priorBinding.baselineSourceSha256===currentBinding.baselineSourceSha256 &&
     priorBinding.candidateSourceSha256===currentBinding.candidateSourceSha256,"engine or dependency closure changed");
   check(Array.isArray(reviewedVerifierChanges) && reviewedVerifierChanges.every(x=>typeof x==="string" && x.length>0) &&
