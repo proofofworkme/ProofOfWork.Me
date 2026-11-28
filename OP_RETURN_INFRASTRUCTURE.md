@@ -3926,8 +3926,10 @@ with accepted node overlays preserved. From that checkout:
    database identity. Authenticate the canonical prefix and all observed heads.
    Only then extend the two engine states through any newly visible descendants
    in canonical order. Every round shares the original block, byte and record
-   budgets. The run allows nine snapshot refreshes in total and up to four
-   hours of elapsed work. A fork, missing evidence, changed source, mismatched
+   budgets. The run allows nine snapshot refreshes in total and up to six
+   hours of elapsed work, including full physical prefix validation. The
+   private launcher uses a matching finite six-hour budget plus five minutes
+   for startup and cleanup. A fork, missing evidence, changed source, mismatched
    Core/index tips, economic divergence or exhausted budget fails closed.
    The receipt requires the verified snapshot and final live checkpoint to
    match exactly. Read its actual terminal height and hash and independently

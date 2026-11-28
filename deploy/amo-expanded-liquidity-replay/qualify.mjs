@@ -23,7 +23,7 @@ export const DECLARATION_PINS = Object.freeze({
 });
 
 export const MAX_TIP_REFRESHES = 9;
-export const MAX_CATCH_UP_MILLISECONDS = 4 * 60 * 60 * 1000;
+export const MAX_CATCH_UP_MILLISECONDS = 6 * 60 * 60 * 1000;
 
 function requireEvidence(valid, reason) {
   if (!valid) throw new Error(`AMO expanded replay: ${reason}`);

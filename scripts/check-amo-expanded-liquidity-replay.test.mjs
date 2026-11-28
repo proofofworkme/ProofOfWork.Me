@@ -482,6 +482,18 @@ test("the terminal fence, total time and native byte budget all remain bounded a
     else await assert.rejects(qualifyExpandedLiquidityReplay(options), /snapshot refresh budget exceeded/);
     assert.equal(prefixes.length, MAX_TIP_REFRESHES);
   });
+  await t.test("the longer finite AMO window admits a verified rotated snapshot shortly after four hours", async t => {
+    assert.equal(MAX_CATCH_UP_MILLISECONDS, 6 * 60 * 60 * 1000);
+    const fixture = scenario();
+    let now = 0, reads = 0;
+    t.mock.method(performance, "now", () => now);
+    const { options } = catchingUp(fixture, 2, prefix => prefix.tip);
+    options.readTip = async () => {
+      if (++reads === 2) now = 4 * 60 * 60 * 1000 + 1;
+      return fixture.options.tip;
+    };
+    assert.deepEqual((await qualifyExpandedLiquidityReplay(options)).tip, fixture.options.tip);
+  });
   await t.test("elapsed time includes final tip read", async t => {
     const fixture = scenario();
     let now = 0, reads = 0;
