@@ -26,6 +26,17 @@ Node retained-pool ceiling to 45 GiB, with 1,435,848,704 bytes of reviewed
 headroom at that census. Preserve all old assets and keep the 4 GiB per-run
 cap and 100 GiB physical reserve unchanged.
 
+## 250,000-proof AMO optimized replay build admission — 2026-11-28
+
+The 45 GiB retained-pool limit refused the optimized replay successor before
+creating a workspace: 45,255,286,784 allocated bytes plus the unchanged
+4,294,967,296-byte run reservation. The Node data volume had 234,024,538,112
+free bytes. A finite 47 GiB retained admission limit leaves 915,611,648 bytes
+of aggregate headroom at that census. Keep the 4 GiB per-run admission and
+100 GiB physical data reserve unchanged. Preserve failed-unit evidence, all
+earlier assets and production rollback; no movement, deletion, filesystem
+quota, live runtime or deployment gate changes are authorized by this adjustment.
+
 ## Exact a4d2/R3 successor forecast preparation — 2026-11-17
 
 The isolated Log successor adds only the exact current a4d2/prior R3 pair to
