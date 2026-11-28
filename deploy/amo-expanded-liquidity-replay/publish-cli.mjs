@@ -7,7 +7,7 @@ import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual as equal } from "node:util";
 import pg from "pg";
 import * as preflight from "./preflight.mjs";
-import { publishExpandedLiquidityReplay, RehearsalRolledBackError } from "./publish.mjs";
+import { APPROVED_MAINTENANCE_PUBLICATION_BUDGET_MS, publishExpandedLiquidityReplay, RehearsalRolledBackError } from "./publish.mjs";
 import { verifyReplayDeclaration } from "./qualify.mjs";
 import { sha256 } from "./storage.mjs";
 import { MAX_AMO_QUALIFICATION_BYTES, validAmoReplaySpan } from "./limits.mjs";
@@ -22,17 +22,21 @@ function requireInput(ok, reason) {
 }
 
 export function parsePublicationArgs(args) {
-  const [entry,sourceManifest,sourceSha,qualification,qualificationSha,receipt,holdSha] = args;
-  const locked = entry === "rehearse-locked" || entry === "publish-locked";
+  const [entry,sourceManifest,sourceSha,qualification,qualificationSha,receipt,holdSha,maintenancePlan,maintenanceSha] = args;
+  const maintenance = entry === "rehearse-maintenance-locked" || entry === "publish-maintenance-locked";
+  const locked = maintenance || entry === "rehearse-locked" || entry === "publish-locked";
   const drainedVerify = entry === "verify-drained";
-  const mode = locked ? entry.slice(0,-7) : drainedVerify ? "verify" : entry;
-  const needsHold = mode === "publish" || drainedVerify;
-  requireInput(["rehearse","publish","verify"].includes(mode) && args.length === (needsHold ? 7 : 6) &&
+  const mode = maintenance ? entry.split("-")[0] : locked ? entry.slice(0,-7) : drainedVerify ? "verify" : entry;
+  const needsHold = maintenance || mode === "publish" || drainedVerify;
+  requireInput(["rehearse","publish","verify"].includes(mode) && args.length === (maintenance ? 9 : needsHold ? 7 : 6) &&
     [sourceSha,qualificationSha].every(hash) && (!needsHold || hash(holdSha)) &&
-    [sourceManifest,qualification,receipt].every(p => typeof p === "string" && path.isAbsolute(p) && path.normalize(p) === p),
-    "Use MODE SOURCE_MANIFEST SOURCE_SHA256 QUALIFICATION QUAL_SHA256 NEW_RECEIPT [SEARCH_HOLD_SHA256 for publish or verify-drained]");
+    (!maintenance || hash(maintenanceSha)) &&
+    [sourceManifest,qualification,receipt,...(maintenance ? [maintenancePlan] : [])].every(
+      p => typeof p === "string" && path.isAbsolute(p) && path.normalize(p) === p),
+    "Use MODE SOURCE_MANIFEST SOURCE_SHA256 QUALIFICATION QUAL_SHA256 NEW_RECEIPT [SEARCH_HOLD_SHA256 for publish, verify-drained or maintenance] [ROOT_PLAN ROOT_PLAN_SHA256 for maintenance]");
   return {mode,sourceManifest,sourceSha,qualification,qualificationSha,receipt,holdSha,
-    ...(locked ? {locked:true} : {}), ...(drainedVerify ? {drainedVerify:true} : {})};
+    ...(locked ? {locked:true} : {}), ...(drainedVerify ? {drainedVerify:true} : {}),
+    ...(maintenance ? {maintenancePlan,maintenanceSha} : {})};
 }
 
 function pinned(file, digest, max) {
@@ -47,6 +51,39 @@ function pinned(file, digest, max) {
     requireInput(s.ctimeNs === now.ctimeNs && s.mtimeNs === now.mtimeNs && sha256(bytes) === digest, "Pinned file changed");
     return bytes;
   } finally { fs.closeSync(fd); }
+}
+
+export function maintenanceAuthorization(value, {mode,sourceSha,qualificationSha,holdSha}, q, now=Date.now()) {
+  const expectedKeys = ["format","mode","sourceCommit","sourceTree","sourceManifestSha256","qualificationSha256",
+    "searchHoldSha256","databaseSystemIdentifier","budgetMs","notBeforeMs","notAfterMs","ownerApprovalMessageId"].sort();
+  requireInput(value && equal(Object.keys(value).sort(),expectedKeys) &&
+    value.format === "pow-amo-bounded-maintenance-v1" && value.mode === mode && ["rehearse","publish"].includes(mode) &&
+    value.sourceCommit === q.sourceBinding.sourceCommit && value.sourceTree === q.sourceBinding.sourceTree &&
+    value.sourceManifestSha256 === sourceSha && value.qualificationSha256 === qualificationSha &&
+    value.searchHoldSha256 === holdSha && value.databaseSystemIdentifier === q.databaseIdentity.systemIdentifier &&
+    value.budgetMs === APPROVED_MAINTENANCE_PUBLICATION_BUDGET_MS &&
+    Number.isSafeInteger(value.notBeforeMs) && Number.isSafeInteger(value.notAfterMs) &&
+    value.notBeforeMs <= now && value.notAfterMs >= now+value.budgetMs &&
+    value.notAfterMs-value.notBeforeMs <= 6*3600_000 &&
+    typeof value.ownerApprovalMessageId === "string" && /^Sentinel_[a-f0-9]{32}$/u.test(value.ownerApprovalMessageId),
+    "Exact current maintenance authorization required");
+  return value.budgetMs;
+}
+function protectedMaintenance(a,q) {
+  const f=a.maintenancePlan;
+  requireInput(process.getuid() === 0 &&
+    f.startsWith("/var/lib/proofofwork/amo-standby/") && path.basename(f) === "bounded-maintenance-"+a.mode+".json",
+    "Root-protected native maintenance plan required");
+  const s=fs.lstatSync(f);
+  requireInput(s.isFile() && s.uid === 0 && s.gid === 0 && (s.mode&0o777) === 0o600, "Maintenance plan custody differs");
+  for (let p=path.dirname(f);;p=path.dirname(p)) {
+    const t=fs.lstatSync(p);
+    requireInput(t.isDirectory() && t.uid===0 && !(t.mode&0o022), "Maintenance plan parent custody differs");
+    if (path.dirname(p)===p) break;
+  }
+  const bytes=pinned(f,a.maintenanceSha,65536);
+  const plan=JSON.parse(bytes);
+  return {budgetMs:maintenanceAuthorization(plan,a,q),deadlineMs:plan.notAfterMs};
 }
 
 function receiptFile(name,value) {
@@ -153,12 +190,16 @@ export async function main(argv) {
   const q = JSON.parse(bytes);
   requireInput(q.sourceBinding?.sourceManifestSha256 === a.sourceSha && Array.isArray(q.blocks) && validAmoReplaySpan(q.blocks.length),
     "Qualification source manifest or range differs");
+  const maintenance = a.maintenancePlan ? protectedMaintenance(a,q) : undefined;
+  const maintenanceBudgetMs = maintenance?.budgetMs;
+  if (maintenanceBudgetMs !== undefined) ensureDrained(a.holdSha,q.sourceBinding.sourceCommit);
   const read = preflight.databaseClient(process.env);
   const rpc = preflight.coreRpc(process.env);
 
   const intent = {mode:a.mode,qualificationSha256:a.qualificationSha,sourceManifestSha256:a.sourceSha,
     sourceCommit:q.sourceBinding.sourceCommit,tip:q.tip,
-    ...(a.locked || a.drainedVerify ? {checkpointPolicy:"drained-canonical-prefix-v1"} : {})};
+    ...(a.locked || a.drainedVerify ? {checkpointPolicy:"drained-canonical-prefix-v1"} : {}),
+    ...(maintenanceBudgetMs !== undefined ? {maintenanceBudgetMs,maintenancePlanSha256:a.maintenanceSha} : {})};
   requireInput(!fs.existsSync(a.receipt+".result.json"), "Terminal receipt path already exists");
   receiptFile(a.receipt,{...intent,status:"started",committed:"unverified"});
   let admin;
@@ -170,7 +211,7 @@ export async function main(argv) {
     admin = publicationPeerClient(q.databaseIdentity.databaseName,port);
     // A server-enforced rehearsal deadline can close the idle peer during an external check.
     let peerError;
-    if (a.mode === "rehearse") admin.on("error", error => { peerError = error; });
+    if (a.mode === "rehearse" || maintenance) admin.on("error", error => { peerError = error; });
     await read.connect(); await admin.connect();
     const peer = await admin.query("SELECT session_user='postgres' AND inet_server_addr() IS NULL AS local_admin");
     requireInput(peer.rows[0]?.local_admin === true,"Local peer administrator required");
@@ -188,7 +229,7 @@ export async function main(argv) {
       verifyDrained:()=>ensureDrained(a.holdSha,q.sourceBinding.sourceCommit),
       readIndexTip:()=>preflight.readIndexTip(read),readCoreTip:readCoreForFixedPrefix,readCanonicalHash:e.readCanonicalHash,
     });
-    const readTip=a.drainedVerify ? drained : a.locked && a.mode==="publish" ? async () => {
+    const readTip=a.drainedVerify ? drained : a.locked && (a.mode==="publish" || maintenanceBudgetMs !== undefined) ? async () => {
       await drained();
       return q.tip; // the exact drained index prefix above, not the live Core head
     } : e.readTip;
@@ -197,17 +238,18 @@ export async function main(argv) {
       pinned(a.qualification,a.qualificationSha,MAX_AMO_QUALIFICATION_BYTES);
       requireInput(equal(postgresSocketIdentity(port),socketIdentity) &&
         equal(await readIdentity(),q.databaseIdentity), "Live database backend or socket changed");
-      if (a.mode === "publish" || a.drainedVerify) ensureDrained(a.holdSha,expected.sourceCommit);
+      if (a.mode === "publish" || a.drainedVerify || maintenanceBudgetMs !== undefined) ensureDrained(a.holdSha,expected.sourceCommit);
       await checkRawQualification(q,e,checkTime);
       return await preflight.verifySourceBinding(a.sourceManifest,a.sourceSha,expected,
         a.mode === "rehearse" ? "active" : "composed");
     };
     outcome = await publishExpandedLiquidityReplay({client:admin,qualificationBytes:bytes,qualificationSha256:a.qualificationSha,
-      readTip,readCanonicalHash:e.readCanonicalHash,verifySource,mode:a.mode,
+      readTip,readCanonicalHash:e.readCanonicalHash,verifySource,mode:a.mode,maintenanceBudgetMs,maintenanceDeadlineMs:maintenance?.deadlineMs,
       ...(a.locked ? {readLockedCoreTip:readCoreForFixedPrefix, readLockedIndexTip:preflight.readIndexTip} : {})});
     if (peerError) {
       outcome = undefined;
-      throw new RehearsalRolledBackError(peerError);
+      if (a.mode === "rehearse") throw new RehearsalRolledBackError(peerError);
+      throw new Error("AMO maintenance publication outcome needs independent verification", {cause:peerError});
     }
     receiptFile(a.receipt+".result.json",{...intent,...outcome});
     console.log(JSON.stringify(outcome));

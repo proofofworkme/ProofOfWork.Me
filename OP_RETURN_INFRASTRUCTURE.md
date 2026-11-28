@@ -37,6 +37,32 @@ of aggregate headroom at that census. Keep the 4 GiB per-run admission and
 earlier assets and production rollback; no movement, deletion, filesystem
 quota, live runtime or deployment gate changes are authorized by this adjustment.
 
+## 250,000-proof AMO bounded maintenance rehearsal preparation — 2026-11-28
+
+The ordered 735-frame d6 replay qualified but its 20-minute native mutation
+statement was canceled. It acknowledged rollback and is not publish proof.
+The ordinary same-tip and drained rules remain unchanged. The separate
+`rehearse-maintenance-locked` and `publish-maintenance-locked` modes require
+a freshly agreed canonical index prefix, exact reviewed build, exact Search
+hold, fully stopped runtime, and a root-protected expiring plan bound to the
+operation, qualification, source manifest, commit/tree, database and owner
+approval. The only extended budget is 75 minutes, a shared monotonic ceiling
+across statements and idle time, plus an independently bounded supervisor
+with its own deadline and no automatic retry. The operator must record and
+approve the maintenance duration/impact and verify usable data/WAL space,
+rollback and fresh tip before starting; the mode does not itself stop or
+restart services. Rehearsal always rolls back and must succeed before any
+candidate is installed. An uncertain or successful commit forbids assuming
+the old model until independent drained verification. Never reopen services
+on uncertain state just because the maintenance window elapsed. No trigger,
+economic, protocol, wallet or UI behavior changes are implied.
+
+For this fresh private build only, a 48 GiB retained-pool admission ceiling
+holds the unchanged 4 GiB reservation plus 46,578,053,120 allocated bytes
+with 666,587,136 bytes of headroom at the Node census. Keep the 100 GiB
+physical reserve, all prior artifacts and production rollback. This is not
+permission to retire assets, weaken UI storage floors or publish.
+
 ## Exact a4d2/R3 successor forecast preparation — 2026-11-17
 
 The isolated Log successor adds only the exact current a4d2/prior R3 pair to

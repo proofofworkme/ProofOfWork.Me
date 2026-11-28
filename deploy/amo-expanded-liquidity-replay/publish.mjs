@@ -158,8 +158,12 @@ async function requireTip(q, readTip, allowLater) {
 
 // PostgreSQL 16 has a per-statement timeout. Rehearsal also needs one budget across all
 // statements and external evidence reads while it holds production writer-exclusion locks.
-export function rehearsalWindow(client, now = () => performance.now()) {
-  const deadline = now() + 1_200_000;
+export const DEFAULT_NATIVE_PUBLICATION_BUDGET_MS = 1_200_000;
+export const APPROVED_MAINTENANCE_PUBLICATION_BUDGET_MS = 4_500_000;
+export function rehearsalWindow(client, now = () => performance.now(), budgetMs = DEFAULT_NATIVE_PUBLICATION_BUDGET_MS) {
+  requireEvidence([DEFAULT_NATIVE_PUBLICATION_BUDGET_MS, APPROVED_MAINTENANCE_PUBLICATION_BUDGET_MS].includes(budgetMs),
+    "unreviewed native publication budget");
+  const deadline = now() + budgetMs;
   function remaining() {
     const ms = Math.floor(deadline - now());
     requireEvidence(ms > 0, "rollback-only rehearsal deadline exceeded");
@@ -294,7 +298,7 @@ export async function verifyPublication(client, q, qualificationSha, manifestSha
 // Receives a dedicated session, a byte-pinned qualified receipt, independent
 // Core/source probes, and an explicit mode. Never enables writers or programs services.
 export async function publishExpandedLiquidityReplay({client, qualificationBytes, qualificationSha256,
-  readTip, readCanonicalHash, verifySource, mode, databaseIdentity, readLockedCoreTip, readLockedIndexTip}) {
+  readTip, readCanonicalHash, verifySource, mode, databaseIdentity, readLockedCoreTip, readLockedIndexTip, maintenanceBudgetMs, maintenanceDeadlineMs }) {
   requireEvidence(["rehearse","publish","verify"].includes(mode), "explicit publication mode required");
   const q = readQualification(qualificationBytes,qualificationSha256);
   if (databaseIdentity) requireEvidence(equal(databaseIdentity,q.databaseIdentity), "requested database differs from qualification");
@@ -307,7 +311,11 @@ export async function publishExpandedLiquidityReplay({client, qualificationBytes
   const fixedPrefix = mode !== "verify" && (readLockedCoreTip !== undefined || readLockedIndexTip !== undefined);
   requireEvidence(!fixedPrefix || (typeof readLockedCoreTip === "function" && typeof readLockedIndexTip === "function"),
     "both independently observed locked checkpoint readers are required");
-  const window = mode === "rehearse" ? rehearsalWindow(client) : null;
+  requireEvidence(maintenanceBudgetMs === undefined || (fixedPrefix && ["publish","rehearse"].includes(mode) &&
+    maintenanceBudgetMs === APPROVED_MAINTENANCE_PUBLICATION_BUDGET_MS && Number.isSafeInteger(maintenanceDeadlineMs) &&
+    Date.now()+maintenanceBudgetMs <= maintenanceDeadlineMs), "maintenance requires locked native execution with a full remaining budget");
+  const window = mode === "rehearse" || maintenanceBudgetMs !== undefined
+    ? rehearsalWindow(client, undefined, maintenanceBudgetMs) : null;
   const transaction = window?.client ?? client;
   await client.query("BEGIN ISOLATION LEVEL SERIALIZABLE" + (mode === "verify" ? " READ ONLY" : ""));
   let commitDispatched = false, transactionClosed = false;
@@ -356,7 +364,7 @@ export async function publishExpandedLiquidityReplay({client, qualificationBytes
     commitDispatched = mode === "publish" && !already;
     await client.query(mode === "rehearse" ? "ROLLBACK" : "COMMIT");
     transactionClosed = true;
-    if (window) {
+    if (mode === "rehearse") {
       await requireTip(q, fixedPrefix ? readLockedCoreTip : readTip, fixedPrefix);
       if (fixedPrefix) requireEvidence(await readCanonicalHash(q.tip.height) === q.tip.hash, "qualified Core prefix changed after rollback");
       window.remaining();

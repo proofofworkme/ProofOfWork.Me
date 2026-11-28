@@ -4,8 +4,8 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { checkRawQualification, main as publicationMain, parsePublicationArgs, readDrainedCanonicalPrefix } from "./publish-cli.mjs";
-import { publishExpandedLiquidityReplay, rehearsalWindow } from "./publish.mjs";
+import { checkRawQualification, main as publicationMain, maintenanceAuthorization, parsePublicationArgs, readDrainedCanonicalPrefix } from "./publish-cli.mjs";
+import { APPROVED_MAINTENANCE_PUBLICATION_BUDGET_MS, publishExpandedLiquidityReplay, rehearsalWindow } from "./publish.mjs";
 import { encodeAmoQualification, MAX_AMO_QUALIFICATION_BYTES, validAmoQualificationSize } from "./limits.mjs";
 import { RESOURCE_LIMITS } from "../work-batch-replay/preflight.mjs";
 import { qualifyExpandedLiquidityReplay } from "./qualify.mjs";
@@ -27,6 +27,38 @@ test("publication CLI requires an explicit mode, evidence digests, and the curre
     ["publish",...args,"bad"],["rehearse","relative",...args.slice(1)]]) {
     assert.throws(()=>parsePublicationArgs(invalid),/Use MODE/u);
   }
+});
+
+test("only explicit drained modes admit an exact, time-limited maintenance authorization", async () => {
+  const sourceSha="a".repeat(64), qualificationSha="b".repeat(64), holdSha="c".repeat(64);
+  const args=["/private/source",sourceSha,"/private/q",qualificationSha,"/private/intent"];
+  const tail=[holdSha,"/var/lib/proofofwork/amo-standby/example/bounded-maintenance-rehearse.json","d".repeat(64)];
+  assert.equal(parsePublicationArgs(["rehearse-maintenance-locked",...args,...tail]).locked,true);
+  assert.equal(parsePublicationArgs(["publish-maintenance-locked",...args,...tail]).mode,"publish");
+  for (const invalid of [["verify-drained",...args,...tail], ["rehearse-maintenance-locked",...args,...tail.slice(0,2)],
+    ["publish-maintenance-locked",...args,holdSha,"relative","d".repeat(64)],
+    ["publish-maintenance-locked",...args,"invalid",...tail.slice(1)]]) {
+    assert.throws(()=>parsePublicationArgs(invalid), /Use MODE/u);
+  }
+  const auth=parsePublicationArgs(["rehearse-maintenance-locked",...args,...tail]);
+  const q={sourceBinding:{sourceCommit:"a".repeat(40),sourceTree:"b".repeat(40)},databaseIdentity:{systemIdentifier:"1"}};
+  const plan={format:"pow-amo-bounded-maintenance-v1",mode:"rehearse",sourceCommit:q.sourceBinding.sourceCommit,
+    sourceTree:q.sourceBinding.sourceTree,sourceManifestSha256:sourceSha,qualificationSha256:qualificationSha,
+    searchHoldSha256:holdSha,databaseSystemIdentifier:q.databaseIdentity.systemIdentifier,budgetMs:4_500_000,
+    notBeforeMs:90,notAfterMs:4_500_100,ownerApprovalMessageId:"Sentinel_"+"f".repeat(32)};
+  assert.equal(maintenanceAuthorization(plan,auth,q,100),APPROVED_MAINTENANCE_PUBLICATION_BUDGET_MS);
+  for (const invalid of [{budgetMs:4_501_000},{notBeforeMs:101},{notAfterMs:4_500_099},{sourceTree:"0".repeat(40)},
+    {ownerApprovalMessageId:"assumed"},{searchHoldSha256:"0".repeat(64)},{databaseSystemIdentifier:"2"},{mode:"publish"},{extra:true}]) {
+    assert.throws(()=>maintenanceAuthorization({...plan,...invalid},auth,q,100),/Exact current maintenance authorization/u);
+  }
+  let ms=0; const argsSeen=[];
+  const w=rehearsalWindow({query:async(_sql,v)=>argsSeen.push(v)},()=>ms,APPROVED_MAINTENANCE_PUBLICATION_BUDGET_MS);
+  await w.arm();
+  ms=4_499_999;
+  await w.arm();
+  assert.deepEqual(argsSeen,[["4500000ms"],["1ms"]]);
+  ms++;
+  await assert.rejects(w.arm(),/deadline exceeded/u);
 });
 
 test("AMO qualification uses compact UTF-8 without changing the generic WORK cap", () => {
