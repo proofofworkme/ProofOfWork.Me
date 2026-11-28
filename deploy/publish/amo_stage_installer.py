@@ -57,7 +57,9 @@ REPLAY_ONLY_SUCCESSOR_PATHS = {
     'deploy/amo-expanded-liquidity-replay/publish.sql',
     'deploy/amo-expanded-liquidity-replay/fixtures/native-projection.mjs',
     *('deploy/amo-expanded-liquidity-replay/' + name + '.mjs' for name in
-      ('limits', 'preflight', 'publish-cli', 'publish-cli.test', 'publish', 'qualify')),
+      ('limits', 'preflight', 'preflight.test', 'publish-cli', 'publish-cli.test', 'publish', 'qualify',
+       'prefix-closing-frame', 'prefix-closing-frame.test', 'prefix-continuation.test',
+       'prefix-source-bridge', 'prefix-source-bridge.test', 'storage-fixture.test')),
 }
 PREVIOUS = {'stager': '87ab4269461a91cf89ed50d6ddb81d116a35eb78f7cbcb6b4536946b5bbeb314',
             'publisher': '9aaba2b7378c1ddd38ad88a0d20322dd467d5dbd2393737ad1308349b350e22a'}

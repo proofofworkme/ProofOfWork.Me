@@ -411,10 +411,15 @@ class InstallFixture(unittest.TestCase):
         seal=tool.SEALED_TOOLING_BASELINE
         grant=dict(self.grant,configSha256=seal['configSha256'],stateSha256=seal['stateSha256'])
         self.assertIs(tool.lifecycle_source(grant),seal)
-        remote=mock.Mock(side_effect=[b'',b'deploy/amo-expanded-liquidity-replay/limits.mjs\0'])
+        allowed=b'\0'.join(b'deploy/amo-expanded-liquidity-replay/'+x for x in (
+            b'limits.mjs',b'preflight.test.mjs',b'prefix-closing-frame.mjs',b'prefix-closing-frame.test.mjs',
+            b'prefix-continuation.test.mjs',b'prefix-source-bridge.mjs',b'prefix-source-bridge.test.mjs',
+            b'storage-fixture.test.mjs'))+b'\0'
+        remote=mock.Mock(side_effect=[b'',allowed])
         tool.require_replay_only_successor(grant,remote)
         remote.assert_any_call('merge-base','--is-ancestor',seal['commit'],grant['commit'])
-        for paths in (b'',b'deploy/ui-retention/lifecycle_remote.py\0',b'server/proof-api.mjs\0'):
+        for paths in (b'',b'deploy/ui-retention/lifecycle_remote.py\0',b'server/proof-api.mjs\0',
+                      allowed+b'deploy/amo-expanded-liquidity-replay/unchecked.mjs\0'):
             with self.subTest(paths=paths),self.assertRaisesRegex(ValueError,'reviewed replay-only'):
                 tool.require_replay_only_successor(grant,mock.Mock(side_effect=[b'',paths]))
         for key in ('configSha256','stateSha256'):
