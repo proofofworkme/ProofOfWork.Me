@@ -3935,13 +3935,33 @@ with accepted node overlays preserved. From that checkout:
    match exactly. Read its actual terminal height and hash and independently
    pin its bytes before rehearsal. The command also prints the starting tip.
 
-   The continuation exists only inside the running qualifier. After a crash
-   or refusal, preserve the attempt and restart from 977230 in a fresh
-   receipt path. The failed 118-block scan from 977230 through 977347 took
-   38 minutes 51 seconds and produced no qualification. Its terminal pin
-   remained canonical while Core and the index advanced to 977352. The
-   historical WORK Batch controller accepts its own completed prefix receipts
-   for a different declaration and record set.
+   A partial or refused scan is never a usable prefix. Preserve it without
+   modifying the evidence and restart from 977230 or from a separately
+   admitted, completed prefix. The 118-block attempt through 977347 is an
+   example of a failed scan; its old tip remained canonical at 977352, but it
+   recorded no completed qualification.
+
+   For a completed read-only run only, use `qualify-from-reviewed-prefix`
+   with the normal manifest, tip and new receipt arguments, followed by the
+   original receipt path and SHA-256, its original source manifest path and
+   SHA-256, service name and invocation ID. The prior receipt and both
+   manifests must be canonical root-owned files with protected parent paths.
+   The exact systemd invocation must have emitted one matching successful
+   checkpoint journal record. A new verifier commit must descend from the
+   previous source, use byte-identical incumbent and candidate engine and
+   dependency inventories, and change only the explicitly admitted helpers.
+   No older qualification is relabeled. The new proof records the retained
+   receipt's identity separately.
+
+   Authenticate every prior Core hash, archive frame, hot witness where
+   present, scalar and relational binding in a fresh read-only snapshot;
+   verify both closing frame hashes and sizes, recover governed projection
+   references and remeasure occupied raw transactions and their authenticated
+   prevout bytes into the same cumulative resource budget. Execute both
+   engines for every new block through the latest agreed tip. If the old
+   prefix reorgs or any binding changes, refuse without producing a receipt.
+   The older WORK Batch prefix proof remains a procedure precedent only;
+   none of its evidence substitutes for the AMO checks.
 
 3. Use `node deploy/amo-expanded-liquidity-replay/publish-cli.mjs MODE MANIFEST MANIFEST_SHA256 QUALIFICATION QUALIFICATION_SHA256 NEW_RECEIPT`
    with `rehearse` while the reviewed baseline is installed. Under the normal
@@ -3964,12 +3984,33 @@ with accepted node overlays preserved. From that checkout:
    checks. It checks the exact tip again after PostgreSQL acknowledges rollback.
    Inspect the terminal
    receipt for the same qualification digest, tip and `committed=false`.
-   A newly arrived block can still invalidate a rehearsal or a later publish.
-   A stale qualification requires a fresh bounded catch-up run and rehearsal
-   before publication. Preserve any prior receipt and reconcile an uncertain
-   publication through the existing verifier.
-   Use `verify` with the same qualification in a fresh session after publication, including
-   after an uncertain commit, before continuing with Permission or List.
+   The default `rehearse`, `publish` and `verify` mode retains the existing
+   same-tip checks. An explicitly supervised successor may use
+   `rehearse-locked`, `publish-locked` and `verify-drained` to separate
+   normal Core head advancement from an advanced **indexed** checkpoint.
+   Rehearsal must enter at exact Core/index alignment; once the actual writer
+   exclusion locks are acquired, the index must still match the full
+   qualification and its exact pinned hash until rollback. A descendant on
+   synchronized Core is not a changed prefix, but any reorg is a hard refusal.
+   Use a fresh qualification for an index that has advanced, never the prior
+   receipt alone. A supervisor relying on a prior successful rehearsal must
+   independently prove the same exact source, acknowledged rollback,
+   immutable prefix row equality and the valid read-only continuation for
+   every intervening block. A timed-out or unsuccessful rehearsal is not
+   acceptable.
+
+   Prove exact Core/index alignment immediately before draining. An exact
+   release-bound Search hold and the existing drained-unit check are
+   required for both `publish-locked` and `verify-drained`. The immutable
+   indexed checkpoint must still match the publish proof; independently
+   verify Core is synchronized and the entire qualified prefix stays
+   canonical. Complete a fresh independent native verification of the
+   actual publication while drained, including after an uncertain commit.
+   Then bring back only the closed candidate worker and API under the
+   existing restoration procedure, let the worker process any new
+   descendants from the corrected frame, and verify a fresh common tip
+   before continuing with UI publication, Permission or the new List switch.
+   Never treat a drained verification result as public readiness.
 4. Keep the new List admission closed until the worker, API and Permission
    reader agree on the fresh canonical generation. Install the compatible
    query-health monitor before publishing and verify its exact 51-object

@@ -10,6 +10,8 @@ DECLARE
   old_row proof_indexer.work_amo_block_transitions%ROWTYPE;
   archived jsonb;
   original jsonb;
+  original_wire bytea;
+  incumbent_lookup_required boolean;
   corrected jsonb;
   replacement jsonb;
   patch jsonb;
@@ -35,6 +37,25 @@ BEGIN
     SELECT payload INTO STRICT archived FROM proof_indexer.work_transition_archive_v1
       WHERE network=old_row.network AND block_height=old_row.block_height AND block_hash=old_row.block_hash;
     original:=proof_indexer.reconstruct_work_transition_payload_v1(archived);
+    original_wire:=jsonb_send(original);
+    -- The exact pinned storage functions read this immutable archive for cold
+    -- rows unless a matching alternate manifest or hot-slot witness exists.
+    -- Check both lookup families and always use the full reader if either can
+    -- select a different value. Otherwise re-use the exact reconstructed bytes.
+    incumbent_lookup_required:=EXISTS(
+      SELECT 1 FROM proof_indexer.work_amo_expanded_liquidity_supersessions_v1 d
+      WHERE d.network=old_row.network AND d.block_height=old_row.block_height AND d.block_hash=old_row.block_hash
+        AND d.new_manifest->>'sha256'=archived->>'sha256'
+    ) OR EXISTS(
+      SELECT 1 FROM proof_indexer.work_batch_transition_supersessions_v1 d
+      WHERE d.network=old_row.network AND d.block_height=old_row.block_height AND d.block_hash=old_row.block_hash
+        AND d.new_manifest->>'sha256'=archived->>'sha256'
+    ) OR EXISTS(
+      SELECT 1 FROM proof_indexer.work_transition_hot_slots_v1 h
+      WHERE h.network=old_row.network AND h.slot=mod(old_row.block_height,128)
+        AND h.block_height=old_row.block_height AND h.block_hash=old_row.block_hash
+        AND h.payload_sha256=archived->>'sha256'
+    );
     IF encode(sha256(jsonb_send(to_jsonb(old_row))),'hex') IS DISTINCT FROM b->>'currentMainRowSha256'
       OR old_row.previous_block_hash IS DISTINCT FROM b->>'previousBlockHash'
       OR jsonb_build_object('protocolRecordCount',old_row.protocol_record_count,
@@ -46,9 +67,14 @@ BEGIN
       OR (old_row.complete AND old_row.block_atomic AND old_row.fee_once AND old_row.invalid_zero) IS NOT TRUE
       OR original ? 'expandedLiquidity' OR original->'transitionChainCommitment' IS DISTINCT FROM b->'oldTransitionChainCommitment'
       OR archived->>'sha256' IS DISTINCT FROM b->>'oldNativeSha256'
-      OR encode(sha256(jsonb_send(original)),'hex') IS DISTINCT FROM b->>'oldNativeSha256'
-      OR octet_length(jsonb_send(original)) IS DISTINCT FROM (b->>'oldNativeBytes')::integer
-      OR proof_indexer.read_work_transition_payload_v1('livenet',old_row.block_height,old_row.block_hash,old_row.payload) IS DISTINCT FROM original
+      OR encode(sha256(original_wire),'hex') IS DISTINCT FROM b->>'oldNativeSha256'
+      OR octet_length(original_wire) IS DISTINCT FROM (b->>'oldNativeBytes')::integer
+      OR old_row.payload#>>'{__powNativeStorage,model}' IS DISTINCT FROM 'proof-indexer-native-transition-chunks-v1'
+      OR old_row.payload#>>'{__powNativeStorage,sha256}' IS DISTINCT FROM archived->>'sha256'
+      OR proof_indexer.work_transition_metadata_v1(original) IS DISTINCT FROM old_row.payload-'__powNativeStorage'
+      OR (CASE WHEN incumbent_lookup_required THEN
+        proof_indexer.read_work_transition_payload_v1('livenet',old_row.block_height,old_row.block_hash,old_row.payload) IS DISTINCT FROM original
+          ELSE false END)
     THEN RAISE EXCEPTION 'Qualified original native transition differs at %',old_row.block_height; END IF;
     replacement:=b->'replacementFields';
     IF b ? 'projectionPatch' THEN

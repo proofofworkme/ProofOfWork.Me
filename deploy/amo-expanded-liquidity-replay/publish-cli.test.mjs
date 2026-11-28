@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { checkRawQualification, main as publicationMain, parsePublicationArgs } from "./publish-cli.mjs";
+import { checkRawQualification, main as publicationMain, parsePublicationArgs, readDrainedCanonicalPrefix } from "./publish-cli.mjs";
 import { publishExpandedLiquidityReplay, rehearsalWindow } from "./publish.mjs";
 import { encodeAmoQualification, MAX_AMO_QUALIFICATION_BYTES, validAmoQualificationSize } from "./limits.mjs";
 import { RESOURCE_LIMITS } from "../work-batch-replay/preflight.mjs";
@@ -16,7 +16,14 @@ test("publication CLI requires an explicit mode, evidence digests, and the curre
   const args = ["/private/source",source,"/private/qualification",qualification,"/private/receipt"];
   assert.equal(parsePublicationArgs(["publish",...args,hold]).holdSha,hold);
   for (const mode of ["rehearse","verify"]) assert.equal(parsePublicationArgs([mode,...args]).mode,mode);
+  assert.equal(parsePublicationArgs(["rehearse-locked",...args]).locked,true);
+  assert.equal(parsePublicationArgs(["rehearse-locked",...args]).mode,"rehearse");
+  assert.equal(parsePublicationArgs(["publish-locked",...args,hold]).mode,"publish");
+  assert.equal(parsePublicationArgs(["publish-locked",...args,hold]).locked,true);
+  assert.equal(parsePublicationArgs(["verify-drained",...args,hold]).drainedVerify,true);
+  assert.equal(parsePublicationArgs(["verify-drained",...args,hold]).mode,"verify");
   for (const invalid of [[...args],["publish",...args],["verify",...args,hold],
+    ["rehearse-locked",...args,hold],["publish-locked",...args],["verify-drained",...args],
     ["publish",...args,"bad"],["rehearse","relative",...args.slice(1)]]) {
     assert.throws(()=>parsePublicationArgs(invalid),/Use MODE/u);
   }
@@ -101,4 +108,20 @@ test("rehearsal budgets every statement and idle period against one monotonic de
   clock += 5;
   await assert.rejects(w.client.query("third"), /deadline exceeded/u);
   assert.equal(queries.length, 4);
+});
+
+test("a drained publication binds the original indexed checkpoint despite Core descendants",async()=>{
+  const index={height:977915,hash:"a".repeat(64)},head={height:977918,hash:"b".repeat(64)};
+  const checks=[];
+  const args={
+    verifyDrained:()=>{checks.push("hold");},
+    readIndexTip:async()=>{checks.push("index");return index;},
+    readCoreTip:async()=>{checks.push("core");return head;},
+    readCanonicalHash:async height=>{assert.equal(height,index.height);return index.hash;},
+  };
+  assert.deepEqual(await readDrainedCanonicalPrefix(index,args),head);
+  assert.deepEqual(checks,["hold","index","core"]);
+  await assert.rejects(readDrainedCanonicalPrefix(index,{...args,verifyDrained:()=>{throw Error("Search hold required");}}),/Search hold/);
+  await assert.rejects(readDrainedCanonicalPrefix(index,{...args,readIndexTip:async()=>head}),/checkpoint differs/);
+  await assert.rejects(readDrainedCanonicalPrefix(index,{...args,readCanonicalHash:async()=>head.hash}),/prefix changed/);
 });

@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual as equal } from "node:util";
 import { performance } from "node:perf_hooks";
-import { compareReplay } from "./records.mjs";
+import { assertReplayMaterializationOnly, compareReplay } from "./records.mjs";
+import { restorePrefixClosingFrame } from "./prefix-closing-frame.mjs";
 import { MAX_GOVERNED_ROWS_PER_BLOCK, verifyRelationalEvidence } from "./relations.mjs";
 import { Block, Transaction } from "bitcoinjs-lib";
 import { canonicalRawProtocolRecordSetFromTransaction } from "../../server/canonical-op-return.mjs";
@@ -198,12 +199,33 @@ export function verifyWorkProjection(before, after, baseline, candidate, binding
   return patch;
 }
 
+function recoverProjectionBindings(old, replacement, bindings) {
+  assertReplayMaterializationOnly(old, replacement);
+  const before = old.replayRecords.filter(r => r.rawCandidate === true);
+  const after = replacement.replayRecords.filter(r => r.rawCandidate === true);
+  function retain(txid, position, key, before, after) {
+    const id = projectionPosition(txid, position);
+    requireEvidence(!bindings.has(id), "duplicate cached projection event");
+    bindings.set(id, { key, old: before, next: after });
+  }
+  for (const [i, row] of before.entries()) {
+    if (!row.outcome.valid || row.outcome.semanticKind !== "token-transfer-batch") continue;
+    const next = after[i], a = row.transitionChainCommitmentAfter, b = next.transitionChainCommitmentAfter;
+    retain(row.txid, row.position, "transitionChainCommitmentAfter", a, b);
+    for (const child of row.derived)
+      retain(row.txid, child.projectionPosition, "parentTransitionChainCommitmentAfter", a, b);
+  }
+}
+
 // readTransition returns an incumbent native preflight row with its actual
 // decoded frame. nativeDigest uses PostgreSQL jsonb_send on this same database.
 // sources.readBinding must fence the actually loaded historical and candidate
 // import/dependency closures at the beginning and end of the read-only snapshot.
 export async function qualifyExpandedLiquidityReplay({
   tip, sources, readTip, refreshTip, readCanonicalHash, readRawBlock, readParentTransaction, readDeclarationEvidence, readTransition, readRelations, nativeDigest,
+  // Caller must pin a successful v3 journal, parse the exact
+  // matching receipt, and check every physical/relational prefix row.
+  prefixReceipt, verifyPrefix, verifyPrefixSource,
 }) {
   const from = DECLARATION_PINS.blockHeight + 1;
   function checkedTip(value) {
@@ -301,7 +323,55 @@ export async function qualifyExpandedLiquidityReplay({
       // No new rows are visible in this snapshot. Rotate before attempting to read the new live head.
     }
   }
-  for (let height = from; height <= target.height; height++) {
+  let firstNew = from;
+  if (prefixReceipt !== undefined) {
+    const p = structuredClone(prefixReceipt), ptip = checkedTip(p.tip);
+    requireEvidence(typeof verifyPrefix === "function" && p.qualified === true &&
+      p.format === "work-amo-expanded-liquidity-replay-qualification-v3" &&
+      ptip.height < target.height && (equal(p.sourceBinding, sourceBinding) ||
+        (typeof verifyPrefixSource === "function" && await verifyPrefixSource(p,sourceBinding) === true)) &&
+      equal(p.declaration, declaration) && equal(p.anchor, anchor) &&
+      Array.isArray(p.blocks) && p.blocks.length === ptip.height - from + 1 &&
+      p.blocks.at(-1).hash === ptip.hash, "completed prefix source, anchor or span differs");
+    checkDeadline();
+    requireEvidence(await verifyPrefix(p, checkDeadline) === true, "prefix native or relational binding unverified");
+    let parent = anchor.hash;
+    for (const [i, b] of p.blocks.entries()) {
+      checkDeadline();
+      requireEvidence(b.height === from+i && b.previousBlockHash === parent &&
+        await readCanonicalHash(b.height) === b.hash, "cached block no longer canonical");
+      parent = b.hash;
+      totalOld += b.oldNativeBytes; totalNew += b.newNativeBytes; totalRaw += b.rawBlockBytes;
+      receiptBytes += Buffer.byteLength(JSON.stringify(b)) + 1;
+      requireEvidence(totalOld <= MAX_AMO_NATIVE_BYTES && totalNew <= MAX_AMO_NATIVE_BYTES &&
+        totalRaw <= MAX_AMO_RAW_BYTES && validAmoQualificationSize(receiptBytes), "cached prefix exceeds byte budget");
+      // A durable v3 receipt deliberately has no cumulative prevout bytes.
+      // Remeasure occupied blocks through the actual parser, not new estimates.
+      const occupied = b.protocolCounts.protocolRecordCount > 0;
+      let row;
+      if (occupied || i === p.blocks.length-1)
+        row = await readTransition(b.height,b.hash);
+      if (occupied) {
+        const core = await fullBlock(await readRawBlock(b.hash),b.height,b.hash,b.previousBlockHash,readParentTransaction,budget);
+        requireEvidence(core.bytes.length === b.rawBlockBytes && sha(core.bytes) === b.rawBlockSha256 &&
+          core.records.length === b.protocolCounts.protocolRecordCount &&
+          core.candidateOutputs === b.protocolCounts.rawProtocolCandidateCount &&
+          core.governedTransactions === b.protocolCounts.transactionCount, "cached occupied raw evidence differs");
+        requireEvidence(digest(row.decoded) === b.oldPayloadCommitment, "cached occupied original differs");
+        recoverProjectionBindings(row.decoded,b.replacementFields,projectionBindings);
+      }
+      if (i === p.blocks.length-1) {
+        const state = await restorePrefixClosingFrame(row.decoded,b,nativeDigest);
+        priorOriginal = state.original;
+        prior = state.corrected;
+      }
+      blocks.push(b);
+    }
+    checkDeadline();
+    remember(ptip);
+    firstNew = ptip.height + 1;
+  }
+  for (let height = firstNew; height <= target.height; height++) {
     checkDeadline();
     const blockHash = await readCanonicalHash(height);
     requireEvidence(hash(blockHash), "canonical block unavailable");

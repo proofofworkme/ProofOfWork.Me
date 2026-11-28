@@ -90,7 +90,7 @@ function checkOccupiedEvidence(b, sparse) {
   requireEvidence(equal(replacement,expected), "unexpected economic or protocol field change");
 }
 
-function readQualification(bytes, expected) {
+export function readQualification(bytes, expected) {
   requireEvidence(Buffer.isBuffer(bytes) || typeof bytes === "string" || bytes instanceof Uint8Array, "qualification bytes required");
   const size = typeof bytes === "string" ? Buffer.byteLength(bytes) : bytes.byteLength;
   requireEvidence(validAmoQualificationSize(size) && hash(expected), "qualification digest or size differs");
@@ -294,7 +294,7 @@ export async function verifyPublication(client, q, qualificationSha, manifestSha
 // Receives a dedicated session, a byte-pinned qualified receipt, independent
 // Core/source probes, and an explicit mode. Never enables writers or programs services.
 export async function publishExpandedLiquidityReplay({client, qualificationBytes, qualificationSha256,
-  readTip, readCanonicalHash, verifySource, mode, databaseIdentity}) {
+  readTip, readCanonicalHash, verifySource, mode, databaseIdentity, readLockedCoreTip, readLockedIndexTip}) {
   requireEvidence(["rehearse","publish","verify"].includes(mode), "explicit publication mode required");
   const q = readQualification(qualificationBytes,qualificationSha256);
   if (databaseIdentity) requireEvidence(equal(databaseIdentity,q.databaseIdentity), "requested database differs from qualification");
@@ -304,6 +304,9 @@ export async function publishExpandedLiquidityReplay({client, qualificationBytes
     publicationSqlSha256: sha256(publication), catalog: NATIVE_TRANSITION_STORAGE_EXPANDED_SHA256,
   }));
   await chainFence(q,readTip,readCanonicalHash,verifySource,mode === "verify");
+  const fixedPrefix = mode !== "verify" && (readLockedCoreTip !== undefined || readLockedIndexTip !== undefined);
+  requireEvidence(!fixedPrefix || (typeof readLockedCoreTip === "function" && typeof readLockedIndexTip === "function"),
+    "both independently observed locked checkpoint readers are required");
   const window = mode === "rehearse" ? rehearsalWindow(client) : null;
   const transaction = window?.client ?? client;
   await client.query("BEGIN ISOLATION LEVEL SERIALIZABLE" + (mode === "verify" ? " READ ONLY" : ""));
@@ -318,6 +321,7 @@ export async function publishExpandedLiquidityReplay({client, qualificationBytes
       await transaction.query(`LOCK TABLE proof_indexer.work_amo_block_transitions, proof_indexer.blocks, proof_indexer.meta,
         proof_indexer.events, proof_indexer.transactions, proof_indexer.op_returns, proof_indexer.work_transition_archive_v1,
         proof_indexer.work_transition_hot_slots_v1, proof_indexer.work_transition_chunks_v1 IN SHARE ROW EXCLUSIVE MODE`);
+      if (fixedPrefix) requireEvidence(equal(await readLockedIndexTip(transaction),q.tip), "index advanced before writer exclusion");
     }
     await indexFence(transaction,q,mode === "verify");
     const catalog = await catalogDigest(transaction);
@@ -337,13 +341,24 @@ export async function publishExpandedLiquidityReplay({client, qualificationBytes
     }
     await verifyPublication(transaction,q,qualificationSha256,manifestSha);
     if (window) await window.arm();
-    await chainFence(q,readTip,readCanonicalHash,verifySource,mode === "verify",window?.remaining);
+    // Allow ordinary Core advancement only after exact writer exclusion; never
+    // allow the indexed checkpoint or the fully verified Core prefix to change.
+    if (fixedPrefix) requireEvidence(equal(await readLockedIndexTip(transaction),q.tip), "locked index prefix changed");
+    await chainFence(q,fixedPrefix ? readLockedCoreTip : readTip,readCanonicalHash,verifySource,
+      mode === "verify" || fixedPrefix,window?.remaining);
     requireEvidence(await catalogDigest(transaction) === NATIVE_TRANSITION_STORAGE_EXPANDED_SHA256, "final native catalog differs");
+    if (fixedPrefix) {
+      requireEvidence(equal(await readLockedIndexTip(transaction),q.tip), "locked index prefix changed");
+      await requireTip(q,readLockedCoreTip,true);
+      requireEvidence(await readCanonicalHash(q.tip.height) === q.tip.hash, "qualified Core prefix changed");
+    }
+    window?.remaining();
     commitDispatched = mode === "publish" && !already;
     await client.query(mode === "rehearse" ? "ROLLBACK" : "COMMIT");
     transactionClosed = true;
     if (window) {
-      await requireTip(q, readTip, false);
+      await requireTip(q, fixedPrefix ? readLockedCoreTip : readTip, fixedPrefix);
+      if (fixedPrefix) requireEvidence(await readCanonicalHash(q.tip.height) === q.tip.hash, "qualified Core prefix changed after rollback");
       window.remaining();
     }
     return { format: "work-amo-expanded-liquidity-native-publication-result-v1", mode, qualificationSha256,

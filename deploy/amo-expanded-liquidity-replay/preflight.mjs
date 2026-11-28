@@ -13,7 +13,9 @@ import { boundedJsonResponse, readDatabaseIdentity as bindPeerSession, RESOURCE_
 import { nativeTransitionStorageContractReady, nativeTransitionStorageContractSql } from "../../server/db/native-transition-storage.mjs";
 import { MAX_GOVERNED_ROWS_PER_BLOCK, GOVERNED_RELATIONAL_BINDINGS_SQL, readRelationalEvidence } from "./relations.mjs";
 import { DECLARATION_PINS, qualifyExpandedLiquidityReplay, verifyReplayDeclaration } from "./qualify.mjs";
-import { encodeAmoQualification, MAX_AMO_NATIVE_BYTES, validAmoReplaySpan } from "./limits.mjs";
+import { readQualification } from "./publish.mjs";
+import { verifyPrefixSourceBridge } from "./prefix-source-bridge.mjs";
+import { encodeAmoQualification, MAX_AMO_NATIVE_BYTES, MAX_AMO_QUALIFICATION_BYTES, validAmoReplaySpan } from "./limits.mjs";
 
 const repository = fileURLToPath(new URL("../../", import.meta.url)).replace(/\/$/, "");
 const baselineCommit = "2084747c3f8c2a9928b0698254641b312edf1d1d";
@@ -202,6 +204,8 @@ export function inspectSources(baselineRoot, candidateRoot, sourceCommit, source
   // Bind the committed qualifier and its SQL/storage/validation helpers as well.
   const verifierFiles = [  "deploy/amo-expanded-liquidity-replay/limits.mjs",
     "deploy/amo-expanded-liquidity-replay/preflight.mjs", "deploy/amo-expanded-liquidity-replay/qualify.mjs",
+    "deploy/amo-expanded-liquidity-replay/prefix-closing-frame.mjs",
+    "deploy/amo-expanded-liquidity-replay/prefix-source-bridge.mjs",
     "deploy/work-batch-activation/probe.mjs", "deploy/work-batch-replay/preflight.mjs", "server/db/native-transition-storage.mjs",
     "deploy/amo-expanded-liquidity-replay/publish-cli.mjs", "deploy/amo-expanded-liquidity-replay/publish.mjs",
     "deploy/amo-expanded-liquidity-replay/records.mjs", "deploy/amo-expanded-liquidity-replay/relations.mjs",
@@ -468,8 +472,10 @@ export async function verifyOriginalRange(client, qualification, checkDeadline =
   }
 }
 
-export async function runReadOnlyQualification({ client, freshClient, rpc, sources, tip, readPeer }) {
+export async function runReadOnlyQualification({ client, freshClient, rpc, sources, tip, readPeer, prefixBytes, prefixSha256, verifyPrefixSource }) {
   plannedTip(tip?.height, tip?.hash);
+  check((prefixBytes === undefined) === (prefixSha256 === undefined), "prefix bytes and reviewed digest must be paired");
+  const prefixReceipt = prefixBytes === undefined ? undefined : readQualification(prefixBytes, prefixSha256);
   await client.connect();
   try {
     await freshClient.connect();
@@ -504,11 +510,49 @@ export async function runReadOnlyQualification({ client, freshClient, rpc, sourc
         check(equal(databaseIdentity, await readDatabaseIdentity(freshClient, readPeer)), "final database identity changed");
         return snapshot;
       }
-      const qualification = await qualifyExpandedLiquidityReplay({ tip, sources, ...adapter, refreshTip });
+      const verifyPrefix = async (prefix, checkDeadline) => {
+        check(equal(prefix.databaseIdentity,databaseIdentity), "completed prefix database identity differs");
+        await verifyOriginalRange(client,prefix,checkDeadline);
+        check(equal(await readDatabaseIdentity(freshClient, readPeer),databaseIdentity), "prefix final database identity differs");
+        return true;
+      };
+      const qualification = await qualifyExpandedLiquidityReplay({ tip, sources, ...adapter, refreshTip, prefixReceipt, verifyPrefix, verifyPrefixSource });
       await client.query("ROLLBACK");
       return { ...qualification, databaseIdentity };
     } finally { await freshClient.end(); }
   } finally { await client.end(); }
+}
+
+const admittedContinuationChanges = [
+  "prefix-closing-frame.mjs","prefix-source-bridge.mjs",
+  "preflight.mjs","qualify.mjs","publish.mjs","publish-cli.mjs","publish.sql",
+].map(name=>"deploy/amo-expanded-liquidity-replay/"+name);
+function rootPinned(file,size,sha256) {
+  check(process.getuid() === 0 && hash(sha256) && path.isAbsolute(file) && fs.realpathSync(file)===file, "root-pinned continued qualification required");
+  const st = fs.lstatSync(file);
+  check(st.isFile() && st.uid === 0 && st.nlink === 1 && !(st.mode & 0o022), "untrusted historical release custody");
+  for(let parent=path.dirname(file);;parent=path.dirname(parent)) {
+    const info=fs.lstatSync(parent);
+    check(info.isDirectory() && info.uid===0 && !(info.mode & 0o022), "untrusted historical release parent");
+    if(path.dirname(parent)===parent) break;
+  }
+  const bytes=regularBytes(file,size);
+  check(sha(bytes)===sha256 && fs.lstatSync(file).ino===st.ino, "historical receipt or manifest bytes changed");
+  return bytes;
+}
+function readMatchedReplayJournal(unit,invocation,expected) {
+  check(unit === "proofofwork-amo-native-replay-"+expected.sourceBinding.sourceCommit.slice(0,8)+".service" &&
+    /^[a-f0-9]{32}$/u.test(invocation), "exact historical replay invocation required");
+  const data=execFileSync("/usr/bin/journalctl",["--quiet","--no-pager","--output=json",
+    "_SYSTEMD_UNIT="+unit,"_SYSTEMD_INVOCATION_ID="+invocation,"--grep=\"qualified\":true"],{
+    timeout:15000,maxBuffer:1048576,encoding:"utf8",env:{PATH:"/usr/bin:/bin",LC_ALL:"C"},
+  }).trim().split("\n").map(line=>JSON.parse(line));
+  check(data.length===1 && data[0]._UID==="0" && data[0]._SYSTEMD_UNIT===unit && data[0]._SYSTEMD_INVOCATION_ID===invocation,
+    "unique trusted native qualification journal missing");
+  const result=JSON.parse(data[0].MESSAGE);
+  check(result.qualified===true && equal(result.tip,expected.tip) && result.blocks===expected.blocks.length,
+    "historical replay journal checkpoint differs");
+  return result;
 }
 
 export async function main(args) {
@@ -517,10 +561,31 @@ export async function main(args) {
     process.stdout.write(JSON.stringify(proposal, null, 2) + "\n");
     return;
   }
-  check(args[0] === "qualify" && args.length === 6, "use inspect-sources RETAINED_BASELINE_ROOT CANDIDATE_ROOT COMMIT TREE or qualify SOURCE_MANIFEST SOURCE_SHA256 TIP_HEIGHT TIP_HASH NEW_RECEIPT");
+  const continued = args[0] === "qualify-from-reviewed-prefix";
+  check((args[0] === "qualify" && args.length === 6) || (continued && args.length === 12),
+    "use qualify SOURCE_MANIFEST SOURCE_SHA256 TIP_HEIGHT TIP_HASH NEW_RECEIPT or qualify-from-reviewed-prefix with OLD_Q OLD_Q_SHA OLD_MANIFEST OLD_MANIFEST_SHA OLD_UNIT OLD_INVOCATION");
   const sources = await openSources(args[1], args[2]);
-  const result = await runReadOnlyQualification({ client: databaseClient(process.env), freshClient: databaseClient(process.env),
-    rpc: coreRpc(process.env), sources, tip: plannedTip(args[3], args[4]) });
+  let prior={}, proof;
+  if(continued) {
+    const [oldQ,oldSha,oldManifest,oldManifestSha,oldUnit,oldInvocation]=args.slice(6);
+    const prefixBytes=rootPinned(oldQ,MAX_AMO_QUALIFICATION_BYTES,oldSha);
+    const historical=readQualification(prefixBytes,oldSha);
+    const priorManifestBytes=rootPinned(oldManifest,2*1024**2,oldManifestSha);
+    const currentManifestBytes=rootPinned(args[1],2*1024**2,args[2]);
+    const historicalSuccess=readMatchedReplayJournal(oldUnit,oldInvocation,historical);
+    check(historicalSuccess.receiptSha256===oldSha &&
+      historical.sourceBinding.sourceManifestSha256===oldManifestSha, "completed historical evidence digest differs");
+    prior={prefixBytes,prefixSha256:oldSha,
+      verifyPrefixSource:(prefix,currentBinding)=>verifyPrefixSourceBridge({priorBinding:prefix.sourceBinding,currentBinding,
+        priorManifestBytes,currentManifestBytes,qualificationSha256:oldSha,historicalSuccess,observedInvocation:oldInvocation,
+        expectedInvocation:oldInvocation,reviewedVerifierChanges:admittedContinuationChanges,
+        checkDescendant:(oldCommit,newCommit)=>{git("merge-base","--is-ancestor",oldCommit,newCommit);return oldCommit!==newCommit;}})};
+    proof={qualificationSha256:oldSha,sourceManifestSha256:oldManifestSha,
+      sourceCommit:historical.sourceBinding.sourceCommit,tip:historical.tip,invocationId:oldInvocation};
+  }
+  const verified = await runReadOnlyQualification({ client: databaseClient(process.env), freshClient: databaseClient(process.env),
+    rpc: coreRpc(process.env), sources, tip: plannedTip(args[3], args[4]),...prior });
+  const result=proof ? {...verified,revalidatedPrefix:proof} : verified;
   const bytes = encodeAmoQualification(result);
   const output = args[5];
   check(path.isAbsolute(output) && fs.realpathSync(path.dirname(output)) === path.dirname(output) &&

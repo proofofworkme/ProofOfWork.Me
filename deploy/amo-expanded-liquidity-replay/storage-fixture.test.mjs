@@ -13,7 +13,7 @@ import { declarationEvidence, scenario } from "./fixtures/replay.mjs";
 import { permissionSupersession } from "../../server/db/permission-supersession.mjs";
 import { expandedBatchFamiliesSql } from "../../server/db/expanded-batch-parent.mjs";
 import { expandedLiquidityReadiness } from "../../server/work-amo-expanded-liquidity.mjs";
-import { publishExpandedLiquidityReplay, RehearsalRolledBackError, rehearsalWindow } from "./publish.mjs";
+import { readQualification, publishExpandedLiquidityReplay, RehearsalRolledBackError, rehearsalWindow } from "./publish.mjs";
 import { checkRawQualification, publicationPeerClient } from "./publish-cli.mjs";
 import { readDatabaseIdentity, readIndexTip, readPeerDatabaseIdentity, replayEvidence, runReadOnlyQualification, verifyOriginalRange } from "./preflight.mjs";
 
@@ -334,6 +334,61 @@ test("expanded AMO publication on disposable PostgreSQL 16", async t => {
       assert.equal(rollbacks, 1);
       assert.deepEqual(await snapshot(client), before);
     });
+    const twoBlocksAhead = {height:q.tip.height+2,hash:"c".repeat(64)};
+    const fixedPrefix = {readLockedCoreTip:async()=>twoBlocksAhead,readLockedIndexTip:readIndexTip};
+    await t.test("locked rehearsal permits Core descendants, not an advanced index or a reorganized prefix", async () => {
+      const held = await publish("rehearse",q,fixedPrefix);
+      assert.equal(held.committed,false);
+      assert.deepEqual(held.tip,q.tip);
+      assert.deepEqual(await snapshot(client),before);
+      await assert.rejects(publish("rehearse",q,{...fixedPrefix,readTip:async()=>twoBlocksAhead}), /Core\/index tip differs/);
+      await assert.rejects(publish("rehearse",q,{...fixedPrefix,readLockedIndexTip:async()=>twoBlocksAhead}),/index advanced before writer exclusion/);
+      let locks=0;
+      await assert.rejects(publish("rehearse",q,{...fixedPrefix,
+        readLockedIndexTip:async db=>++locks===1 ? readIndexTip(db) : twoBlocksAhead}),/locked index prefix changed/);
+      let observed=0;
+      await assert.rejects(publish("rehearse",q,{...fixedPrefix,readLockedCoreTip:async()=>{observed++;return twoBlocksAhead;},
+        readCanonicalHash:async h=>observed && h===q.tip.height ? twoBlocksAhead.hash : fixture.options.readCanonicalHash(h)}),
+        /Core canonical range changed/);
+      assert.deepEqual(await snapshot(client),before);
+    });
+    await t.test("the cold incumbent fast path rehearses exactly; a conflicting hot value is never ignored", async () => {
+      await client.query("CREATE TEMP TABLE saved_amo_hot AS SELECT * FROM proof_indexer.work_transition_hot_slots_v1");
+      async function removeHot() {
+        await client.query("BEGIN");
+        try {
+          await client.query("SET LOCAL session_replication_role=replica");
+          await client.query("DELETE FROM proof_indexer.work_transition_hot_slots_v1 WHERE network='livenet' AND block_height=$1", [q.tip.height]);
+          await client.query("COMMIT");
+        } catch(error) { await client.query("ROLLBACK"); throw error; }
+      }
+      try {
+        await removeHot();
+        const cold = await snapshot(client);
+        assert.equal((await publish("rehearse")).committed,false);
+        assert.deepEqual(await snapshot(client),cold);
+        await client.query(`INSERT INTO proof_indexer.work_transition_hot_slots_v1 SELECT * FROM pg_temp.saved_amo_hot
+          WHERE network='livenet' AND block_height=$1`,[q.tip.height]);
+        await client.query("BEGIN");
+        try {
+          await client.query("SET LOCAL session_replication_role=replica");
+          assert.equal((await client.query(`UPDATE proof_indexer.work_transition_hot_slots_v1
+            SET payload=jsonb_set(payload,'{closingSufficientState,syntheticWrong}','true')
+            WHERE network='livenet' AND block_height=$1`,[q.tip.height])).rowCount,1);
+          await client.query("COMMIT");
+        } catch (error) {
+          await client.query("ROLLBACK");
+          throw error;
+        }
+        await assert.rejects(publish("rehearse"),/Qualified original native transition differs|Native transition metadata mismatch/);
+      } finally {
+        await removeHot();
+        await client.query(`INSERT INTO proof_indexer.work_transition_hot_slots_v1 SELECT * FROM pg_temp.saved_amo_hot
+          WHERE network='livenet' AND block_height=$1`,[q.tip.height]);
+        await client.query("DROP TABLE pg_temp.saved_amo_hot");
+      }
+      assert.deepEqual(await snapshot(client),before);
+    });
     await t.test("changed raw bytes at the closing rehearsal fence roll back every native write", async () => {
       const reads = [];
       const last = q.blocks.at(-1);
@@ -383,7 +438,7 @@ test("expanded AMO publication on disposable PostgreSQL 16", async t => {
     });
     const original = new Map();
     for (const b of q.blocks) original.set(b.height, await nativeRow(client, b.height));
-    const result = await publish("publish");
+    const result = await publish("publish",q,fixedPrefix);
     assert.equal(result.alreadyPublished, false);
     assert.equal(result.committed, true);
     const after = await snapshot(client);
@@ -673,11 +728,11 @@ test("qualification rotates PostgreSQL snapshots across a committed descendant a
     const { fixture, rpc, tip:initial } = await seedTransitionEvidence(writer, true, 977230);
     const descendant = fixture.options.tip;
     let coreTip = initial;
-    async function qualify(onRaw = async () => {}) {
+    async function qualify(onRaw = async () => {}, prefixOptions = {}, expectedRaw = [initial.hash, descendant.hash]) {
       const client = fixtureClient(id, true);
       const rawHashes = [];
       const receipt = await runReadOnlyQualification({ client, freshClient:fixtureClient(id, true),
-        sources:fixture.options.sources, tip:coreTip, readPeer:api => readPeerDatabaseIdentity(writer, api),
+        sources:fixture.options.sources, tip:coreTip, readPeer:api => readPeerDatabaseIdentity(writer, api), ...prefixOptions,
         rpc:async (method, params) => {
           if (method === "getblockchaininfo") {
             return { chain:"main", blocks:coreTip.height, bestblockhash:coreTip.hash, initialblockdownload:false };
@@ -688,10 +743,15 @@ test("qualification rotates PostgreSQL snapshots across a committed descendant a
           }
           return rpc(method, params);
         } });
-      assert.deepEqual(rawHashes, [initial.hash, descendant.hash]);
+      assert.deepEqual(rawHashes, expectedRaw);
       return receipt;
     }
 
+    // Use a completed fixed-prefix receipt as the historical anchor, then grow
+    // and verify that durable resume matches the normal in-process catch-up.
+    const fixedPrefix = await qualify(undefined,{},[initial.hash]);
+    const prefixBytes = Buffer.from(JSON.stringify(fixedPrefix) + "\n");
+    const prefixOptions = {prefixBytes,prefixSha256:sha256(prefixBytes)};
     const grown = await qualify(async (hash, reader) => {
       if (hash === descendant.hash) {
         assert.deepEqual(await readIndexTip(reader), descendant);
@@ -714,6 +774,8 @@ test("qualification rotates PostgreSQL snapshots across a committed descendant a
     });
     assert.deepEqual(grown.tip, descendant);
     assert.deepEqual(grown, await qualify(), "catch-up and fixed-tip qualification produce the identical publication input");
+    assert.deepEqual(grown, await qualify(undefined,prefixOptions), "durable resume and uninterrupted replay agree");
+    assert.throws(() => readQualification(prefixBytes,"a".repeat(64)), /digest or size differs/);
     for (const block of grown.blocks) {
       assert.deepEqual(block.protocolCounts, {protocolRecordCount:2, rawProtocolCandidateCount:3, transactionCount:1, eventCount:2});
       assert.equal(block.relationalBindings.recordCount, 3);
@@ -728,6 +790,7 @@ test("qualification rotates PostgreSQL snapshots across a committed descendant a
         assert.equal(changed.rowCount, 1);
       }
     }), /original relational evidence changed/);
+    await assert.rejects(qualify(undefined,prefixOptions), /original relational evidence changed/);
     await writer.query("UPDATE proof_indexer.events SET raw_payload=$2 WHERE network='livenet' AND event_key=$1", [key, target.rawPayload]);
 
     // A valid hot slot must never conceal loss of a cold archive chunk between snapshots.

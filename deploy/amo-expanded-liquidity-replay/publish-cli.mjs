@@ -22,12 +22,17 @@ function requireInput(ok, reason) {
 }
 
 export function parsePublicationArgs(args) {
-  const [mode,sourceManifest,sourceSha,qualification,qualificationSha,receipt,holdSha] = args;
-  requireInput(["rehearse","publish","verify"].includes(mode) && args.length === (mode === "publish" ? 7 : 6) &&
-    [sourceSha,qualificationSha].every(hash) && (mode !== "publish" || hash(holdSha)) &&
+  const [entry,sourceManifest,sourceSha,qualification,qualificationSha,receipt,holdSha] = args;
+  const locked = entry === "rehearse-locked" || entry === "publish-locked";
+  const drainedVerify = entry === "verify-drained";
+  const mode = locked ? entry.slice(0,-7) : drainedVerify ? "verify" : entry;
+  const needsHold = mode === "publish" || drainedVerify;
+  requireInput(["rehearse","publish","verify"].includes(mode) && args.length === (needsHold ? 7 : 6) &&
+    [sourceSha,qualificationSha].every(hash) && (!needsHold || hash(holdSha)) &&
     [sourceManifest,qualification,receipt].every(p => typeof p === "string" && path.isAbsolute(p) && path.normalize(p) === p),
-    "Use MODE SOURCE_MANIFEST SOURCE_SHA256 QUALIFICATION QUAL_SHA256 NEW_RECEIPT [SEARCH_HOLD_SHA256 for publish]");
-  return {mode,sourceManifest,sourceSha,qualification,qualificationSha,receipt,holdSha};
+    "Use MODE SOURCE_MANIFEST SOURCE_SHA256 QUALIFICATION QUAL_SHA256 NEW_RECEIPT [SEARCH_HOLD_SHA256 for publish or verify-drained]");
+  return {mode,sourceManifest,sourceSha,qualification,qualificationSha,receipt,holdSha,
+    ...(locked ? {locked:true} : {}), ...(drainedVerify ? {drainedVerify:true} : {})};
 }
 
 function pinned(file, digest, max) {
@@ -129,6 +134,19 @@ export async function checkRawQualification(q, evidence, checkTime = () => {}) {
   }
 }
 
+// The supervisor must prove exact Core/index alignment immediately before
+// draining. Once held, it is safe for Core to extend the original branch
+// while the index cannot accept those descendants. Skipping a new *indexed*
+// frame is never safe and this implementation fails closed on it.
+export async function readDrainedCanonicalPrefix(tip,{verifyDrained,readIndexTip,readCoreTip,readCanonicalHash}) {
+  await verifyDrained();
+  requireInput(equal(await readIndexTip(),tip),"drained index checkpoint differs");
+  const core=await readCoreTip();
+  requireInput(core.height>=tip.height && await readCanonicalHash(tip.height)===tip.hash,
+    "drained canonical prefix changed");
+  return core;
+}
+
 export async function main(argv) {
   const a = parsePublicationArgs(argv);
   const bytes = pinned(a.qualification,a.qualificationSha,MAX_AMO_QUALIFICATION_BYTES);
@@ -139,7 +157,8 @@ export async function main(argv) {
   const rpc = preflight.coreRpc(process.env);
 
   const intent = {mode:a.mode,qualificationSha256:a.qualificationSha,sourceManifestSha256:a.sourceSha,
-    sourceCommit:q.sourceBinding.sourceCommit,tip:q.tip};
+    sourceCommit:q.sourceBinding.sourceCommit,tip:q.tip,
+    ...(a.locked || a.drainedVerify ? {checkpointPolicy:"drained-canonical-prefix-v1"} : {})};
   requireInput(!fs.existsSync(a.receipt+".result.json"), "Terminal receipt path already exists");
   receiptFile(a.receipt,{...intent,status:"started",committed:"unverified"});
   let admin;
@@ -158,18 +177,34 @@ export async function main(argv) {
     const readIdentity = () => preflight.readDatabaseIdentity(read,api => preflight.readPeerDatabaseIdentity(admin,api));
     requireInput(equal(await readIdentity(),q.databaseIdentity),"Read session identity changed");
     const e = preflight.replayEvidence({client:read,freshClient:read,rpc});
+    async function readCoreForFixedPrefix() {
+      const core = await rpc("getblockchaininfo",[]);
+      requireInput(core?.chain === "main" && core.initialblockdownload === false &&
+        Number.isSafeInteger(core.blocks) && core.blocks >= q.tip.height && core.headers === core.blocks &&
+        hash(core.bestblockhash), "Core mainnet head is not synchronized");
+      return {height:core.blocks,hash:core.bestblockhash};
+    }
+    const drained = () => readDrainedCanonicalPrefix(q.tip,{
+      verifyDrained:()=>ensureDrained(a.holdSha,q.sourceBinding.sourceCommit),
+      readIndexTip:()=>preflight.readIndexTip(read),readCoreTip:readCoreForFixedPrefix,readCanonicalHash:e.readCanonicalHash,
+    });
+    const readTip=a.drainedVerify ? drained : a.locked && a.mode==="publish" ? async () => {
+      await drained();
+      return q.tip; // the exact drained index prefix above, not the live Core head
+    } : e.readTip;
     const verifySource = async (expected, checkTime) => {
       if (peerError) throw peerError;
       pinned(a.qualification,a.qualificationSha,MAX_AMO_QUALIFICATION_BYTES);
       requireInput(equal(postgresSocketIdentity(port),socketIdentity) &&
         equal(await readIdentity(),q.databaseIdentity), "Live database backend or socket changed");
-      if (a.mode === "publish") ensureDrained(a.holdSha,expected.sourceCommit);
+      if (a.mode === "publish" || a.drainedVerify) ensureDrained(a.holdSha,expected.sourceCommit);
       await checkRawQualification(q,e,checkTime);
       return await preflight.verifySourceBinding(a.sourceManifest,a.sourceSha,expected,
         a.mode === "rehearse" ? "active" : "composed");
     };
     outcome = await publishExpandedLiquidityReplay({client:admin,qualificationBytes:bytes,qualificationSha256:a.qualificationSha,
-      readTip:e.readTip,readCanonicalHash:e.readCanonicalHash,verifySource,mode:a.mode});
+      readTip,readCanonicalHash:e.readCanonicalHash,verifySource,mode:a.mode,
+      ...(a.locked ? {readLockedCoreTip:readCoreForFixedPrefix, readLockedIndexTip:preflight.readIndexTip} : {})});
     if (peerError) {
       outcome = undefined;
       throw new RehearsalRolledBackError(peerError);
