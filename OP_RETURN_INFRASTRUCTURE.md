@@ -37,6 +37,18 @@ of aggregate headroom at that census. Keep the 4 GiB per-run admission and
 earlier assets and production rollback; no movement, deletion, filesystem
 quota, live runtime or deployment gate changes are authorized by this adjustment.
 
+## 250,000-proof AMO detached successor build retention — 2026-11-29
+
+The Node allocated-block census was 47,900,835,840 bytes, with 226,083,954,688
+bytes physically available. A fresh build requires the unchanged 4 GiB
+reservation, making the exact total 52,195,803,136 bytes, 656,195,584 bytes
+over the 48 GiB retained pool. The owner authorized increasing only this
+candidate's retained-build ceiling to 49 GiB in
+`Sentinel_5052e7cefa588191b1d8aa0fa6dd7161`, leaving 417,546,240 bytes at
+that census. The builder still verifies current allocated bytes and preserves
+the 100 GiB physical reserve. This does not authorize moving or deleting
+retained outputs, changing filesystem or runtime limits, or deploying.
+
 ## 250,000-proof AMO detached successor count admission — 2026-11-28
 
 For this private candidate only, the operator authorized raising the complete
