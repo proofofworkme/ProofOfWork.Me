@@ -255,7 +255,8 @@ export function inspectSources(baselineRoot, candidateRoot, sourceCommit, source
     "deploy/amo-expanded-liquidity-replay/records.mjs", "deploy/amo-expanded-liquidity-replay/relations.mjs",
     "deploy/amo-expanded-liquidity-replay/native-witnesses.sql", "deploy/amo-expanded-liquidity-replay/storage.mjs", "deploy/amo-expanded-liquidity-replay/extension.sql",
     "deploy/amo-expanded-liquidity-replay/publish.sql", "deploy/work-batch-replay/catalog-after.json", ...verifierClosure.files.keys(),
-    ...sourceClosure(repository, "server/work-amo-expanded-liquidity.mjs").files.keys()];
+    ...sourceClosure(repository, "server/work-amo-expanded-liquidity.mjs").files.keys(),
+    ...detachedVerifierFiles.map(name=>"deploy/amo-expanded-liquidity-replay/"+name)];
   const verifier = {};
   for (const name of new Set(verifierFiles)) {
     verifier[name] = sha(regularBytes(path.join(repository, name), 4 * 1024 * 1024));
@@ -561,9 +562,18 @@ export async function runReadOnlyQualification({ client, freshClient, rpc, sourc
   } finally { await client.end(); }
 }
 
+const detachedVerifierFiles = [
+  "offlock/adopt-native-chunks.sql",
+  "offlock/amo-offlock-frame-spool.py",
+  "offlock/amo-offlock-native-loader.mjs",
+  "offlock/amo-offlock-physical-admission.mjs",
+  "offlock/amo-offlock-segment-admission.mjs",
+  "offlock/custody.mjs",
+  "offlock/detached-cli-plan.mjs",
+  "offlock/session-adoption.mjs",
+];
 const admittedContinuationChanges = [
-  "prefix-closing-frame.mjs","prefix-source-bridge.mjs",
-  "preflight.mjs","qualify.mjs","publish.mjs","publish-cli.mjs","publish.sql",
+  "limits.mjs","preflight.mjs","publish.mjs","publish-cli.mjs",...detachedVerifierFiles,
 ].map(name=>"deploy/amo-expanded-liquidity-replay/"+name);
 function rootPinned(file,size,sha256) {
   check(process.getuid() === 0 && hash(sha256) && path.isAbsolute(file) && fs.realpathSync(file)===file, "root-pinned continued qualification required");
@@ -601,7 +611,7 @@ function readPinnedPastDependencies(m,repo) {
   return evidence.contentSha256;
 }
 
-function readMatchedReplayJournal(unit,invocation,expected) {
+export function readMatchedReplayJournal(unit,invocation,expected) {
   check(unit === "proofofwork-amo-native-replay-"+expected.sourceBinding.sourceCommit.slice(0,8)+".service" &&
     /^[a-f0-9]{32}$/u.test(invocation), "exact historical replay invocation required");
   const data=execFileSync("/usr/bin/journalctl",["--quiet","--no-pager","--output=json",

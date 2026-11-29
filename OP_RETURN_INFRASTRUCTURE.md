@@ -37,6 +37,37 @@ of aggregate headroom at that census. Keep the 4 GiB per-run admission and
 earlier assets and production rollback; no movement, deletion, filesystem
 quota, live runtime or deployment gate changes are authorized by this adjustment.
 
+## 250,000-proof AMO detached successor count admission — 2026-11-28
+
+For this private candidate only, the operator authorized raising the complete
+anchored AMO replay count from 768 to 896, through height 978125 inclusive.
+The incumbent was verified ready at 977997 (768 frames from 977230).
+The verified prior 742 frames used 37,084,208,278 native wire bytes; their
+largest frame was 65,699,337 bytes. If future frames do not exceed that largest
+sample, 896 would total at most 47,201,906,176 bytes. The exact accepted
+candidate must measure its actual frames and resources; this estimate is not a
+capacity or production authorization.
+
+The 48 GiB aggregate native, 4 GiB raw, 128 MiB qualification receipt, and
+per-frame bounds remain unchanged. Physical disk and WAL floors, source and
+rollback verification, app readiness, and explicit bounded runtime authority
+still apply. The larger count neither admits old staged evidence for a new
+source nor changes production or protocol behavior. Do not publish on this
+count change without a same-source build, native rehearsal, release and
+reader verification.
+
+The detached command accepts only explicit drained verification or the
+bounded maintenance writer modes. It requires a separate root-owned,
+SHA-256-pinned command plan and the immutable custody manifest named by the
+fresh qualification digest. Historical compressed frames retain their original
+qualification and source. An independently matched root journal invocation, the
+fresh bridged prefix, the original row pins, and both native digest and length
+must agree. These are read-only evidence, never write authority. Rehearsal
+still rolls back; only separately authorized publication can commit. Both use
+stock transition triggers and independent pointer and archive checks. Changing
+the Search hold, source, pinned stage, checkpoint, deadline or database fails
+closed. No older maintenance approval is extended by this change.
+
 ## 250,000-proof AMO bounded maintenance rehearsal preparation — 2026-11-28
 
 The ordered 735-frame d6 replay qualified but its 20-minute native mutation

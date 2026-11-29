@@ -7,9 +7,11 @@ import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual as equal } from "node:util";
 import pg from "pg";
 import * as preflight from "./preflight.mjs";
-import { APPROVED_MAINTENANCE_PUBLICATION_BUDGET_MS, publishExpandedLiquidityReplay, RehearsalRolledBackError } from "./publish.mjs";
+import { APPROVED_MAINTENANCE_PUBLICATION_BUDGET_MS, publishExpandedLiquidityReplay, readQualification, RehearsalRolledBackError } from "./publish.mjs";
 import { verifyReplayDeclaration } from "./qualify.mjs";
-import { sha256 } from "./storage.mjs";
+import { openStageCustody } from "./offlock/custody.mjs";
+import { detachedCommandPlan } from "./offlock/detached-cli-plan.mjs";
+import { sha256, stableJson } from "./storage.mjs";
 import { MAX_AMO_QUALIFICATION_BYTES, validAmoReplaySpan } from "./limits.mjs";
 
 const hash = value => typeof value === "string" && /^[0-9a-f]{64}$/u.test(value);
@@ -22,6 +24,19 @@ function requireInput(ok, reason) {
 }
 
 export function parsePublicationArgs(args) {
+  const detachedModes = new Map([
+    ["rehearse-detached-maintenance-locked","rehearse-maintenance-locked"],
+    ["publish-detached-maintenance-locked","publish-maintenance-locked"],
+    ["verify-detached-drained","verify-drained"],
+  ]);
+  const stockMode = detachedModes.get(args[0]);
+  if (stockMode) {
+    const argc = stockMode === "verify-drained" ? 7 : 9;
+    const [detachedFile,detachedSha] = args.slice(argc);
+    requireInput(args.length === argc + 2 && canonicalAbsolute(detachedFile) && hash(detachedSha),
+      "Detached mode requires an exact ROOT_DETACHED_PLAN and ROOT_DETACHED_PLAN_SHA256");
+    return {...parsePublicationArgs([stockMode,...args.slice(1,argc)]),detachedFile,detachedSha};
+  }
   const [entry,sourceManifest,sourceSha,qualification,qualificationSha,receipt,holdSha,maintenancePlan,maintenanceSha] = args;
   const maintenance = entry === "rehearse-maintenance-locked" || entry === "publish-maintenance-locked";
   const locked = maintenance || entry === "rehearse-locked" || entry === "publish-locked";
@@ -39,16 +54,24 @@ export function parsePublicationArgs(args) {
     ...(maintenance ? {maintenancePlan,maintenanceSha} : {})};
 }
 
-function pinned(file, digest, max) {
+function canonicalAbsolute(p) {
+  return typeof p === "string" && path.isAbsolute(p) && path.normalize(p) === p;
+}
+
+function pinned(file, digest, max, rootOnly = false) {
   requireInput(fs.realpathSync(file) === file, "Canonical pinned path required");
   const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
   try {
     const s = fs.fstatSync(fd,{bigint:true});
-    requireInput(s.isFile() && s.nlink === 1n && s.size > 0n && s.size <= BigInt(max) && !(s.mode & 0o022n),
+    requireInput(s.isFile() && s.nlink === 1n && s.size > 0n && s.size <= BigInt(max) && !(s.mode & 0o022n) &&
+      (!rootOnly || (s.uid === 0n && s.gid === 0n && (s.mode & 0o777n) === 0o600n)),
       "Unexpected pinned file metadata");
     const bytes = fs.readFileSync(fd);
     const now = fs.fstatSync(fd,{bigint:true});
-    requireInput(s.ctimeNs === now.ctimeNs && s.mtimeNs === now.mtimeNs && sha256(bytes) === digest, "Pinned file changed");
+    const current = fs.lstatSync(file,{bigint:true});
+    requireInput(s.dev === current.dev && s.ino === current.ino && BigInt(bytes.length) === s.size &&
+      s.ctimeNs === now.ctimeNs && s.ctimeNs === current.ctimeNs && s.mtimeNs === now.mtimeNs &&
+      sha256(bytes) === digest, "Pinned file changed");
     return bytes;
   } finally { fs.closeSync(fd); }
 }
@@ -69,11 +92,10 @@ export function maintenanceAuthorization(value, {mode,sourceSha,qualificationSha
     "Exact current maintenance authorization required");
   return value.budgetMs;
 }
-function protectedMaintenance(a,q) {
-  const f=a.maintenancePlan;
-  requireInput(process.getuid() === 0 &&
-    f.startsWith("/var/lib/proofofwork/amo-standby/") && path.basename(f) === "bounded-maintenance-"+a.mode+".json",
-    "Root-protected native maintenance plan required");
+function protectedControlBytes(f,digest,max,expectedName) {
+  requireInput(process.getuid() === 0 && process.getgid() === 0 &&
+    f.startsWith("/var/lib/proofofwork/amo-standby/") && path.basename(f) === expectedName,
+    "Root-protected native control file required");
   const s=fs.lstatSync(f);
   requireInput(s.isFile() && s.uid === 0 && s.gid === 0 && (s.mode&0o777) === 0o600, "Maintenance plan custody differs");
   for (let p=path.dirname(f);;p=path.dirname(p)) {
@@ -81,8 +103,11 @@ function protectedMaintenance(a,q) {
     requireInput(t.isDirectory() && t.uid===0 && !(t.mode&0o022), "Maintenance plan parent custody differs");
     if (path.dirname(p)===p) break;
   }
-  const bytes=pinned(f,a.maintenanceSha,65536);
-  const plan=JSON.parse(bytes);
+  return pinned(f,digest,max,true);
+}
+function protectedMaintenance(a,q) {
+  const plan=JSON.parse(protectedControlBytes(a.maintenancePlan,a.maintenanceSha,65536,
+    "bounded-maintenance-"+a.mode+".json"));
   return {budgetMs:maintenanceAuthorization(plan,a,q),deadlineMs:plan.notAfterMs};
 }
 
@@ -102,16 +127,69 @@ function receiptFile(name,value) {
   try { fs.fsyncSync(d); } finally { fs.closeSync(d); }
 }
 
-function ensureDrained(holdSha, sourceCommit) {
+function ensureDrained(holdSha, sourceCommit, checkUnits = true) {
   requireInput(fs.lstatSync(holdFile).uid === 0, "Search hold ownership changed");
   const hold = JSON.parse(pinned(holdFile,holdSha,65536));
   requireInput(typeof hold.releaseId === "string" && hold.releaseId.split("-")[0] === sourceCommit.slice(0,12),
     "Search hold belongs to a different source");
+  if (!checkUnits) return;
   for (const unit of units) {
     const fields = execFileSync("/usr/bin/systemctl",["show","--property=LoadState,ActiveState",unit],
       {encoding:"utf8",timeout:4000,maxBuffer:4096}).trim().split("\n");
     requireInput(fields.includes("LoadState=loaded") && fields.includes("ActiveState=inactive"),"Runtime has not been drained: "+unit);
   }
+}
+
+function historicalParent(plan, {historical,fresh,q,frames}) {
+  const h=plan.historical, prefix=q.revalidatedPrefix;
+  requireInput(h && prefix && h.qualificationSha256===historical.qualificationSha256 &&
+    h.qualificationSha256===prefix.qualificationSha256 &&
+    h.sourceManifestSha256===historical.sourceManifestSha256 &&
+    h.sourceManifestSha256===prefix.sourceManifestSha256 && h.invocationId===prefix.invocationId &&
+    historical.databaseIdentitySha256===fresh.databaseIdentitySha256,
+    "Detached history is not the independently revalidated qualification prefix");
+  const name="qualification-"+h.slot+".json";
+  const f=h.qualification;
+  const old=readQualification(protectedControlBytes(f,h.qualificationSha256,MAX_AMO_QUALIFICATION_BYTES,name),h.qualificationSha256);
+  requireInput(old.sourceBinding.sourceManifestSha256===h.sourceManifestSha256 &&
+    old.sourceBinding.sourceCommit===prefix.sourceCommit && equal(old.tip,prefix.tip) &&
+    equal(old.anchor,q.anchor) && equal(old.databaseIdentity,q.databaseIdentity) &&
+    frames.every(frame=>{
+      const b=old.blocks[frame.height-old.blocks[0].height];
+      return b?.height===frame.height && b.hash===frame.blockHash && b.previousBlockHash===frame.previousBlockHash &&
+        b.currentMainRowSha256===frame.oldRowSha256 && b.newNativeSha256===frame.nativeSha256 && b.newNativeBytes===frame.nativeBytes;
+    }), "Detached historical frames differ from the verified parent");
+  requireInput(preflight.readMatchedReplayJournal(h.unit,h.invocationId,old).receiptSha256===h.qualificationSha256,
+    "Detached historical qualification journal digest differs");
+  return true;
+}
+
+function protectedDetached(a,q,maintenance) {
+  const readPlan = () => detachedCommandPlan(JSON.parse(protectedControlBytes(a.detachedFile,a.detachedSha,
+    65536,"detached-command-"+a.mode+".json")),a,q);
+  const plan=readPlan();
+  requireInput(a.mode==="verify" || (maintenance && plan.notAfterMs>=maintenance.deadlineMs),
+    "Detached plan cannot expire during the permitted writer window");
+  const source={detachedReadOnly:true,qualificationSha256:a.qualificationSha,sourceManifestSha256:a.sourceSha,
+    databaseIdentitySha256:sha256(stableJson(q.databaseIdentity)+"\n")};
+  const custody=openStageCustody({root:plan.stageRoot,manifestSha256:plan.stageManifestSha256,source,
+    authorizationEvidenceSha256:plan.authorizationEvidenceSha256,verifyParentQualification:args=>historicalParent(plan,args)});
+  let checkedUnits=0;
+  const corroborate=()=>{
+    requireInput(Date.now()<plan.notAfterMs,"Detached command authorization expired");
+    readPlan();
+    ensureDrained(a.holdSha,q.sourceBinding.sourceCommit);
+    checkedUnits=Date.now();
+  };
+  return {kind:"detached-native-chunks-v1",source,corroborate,preflight:async qualified=>{
+    corroborate();
+    return await custody.preflight(qualified);
+  },...(a.mode==="verify"?{}:{readFrame:custody.readFrame,guard:async tip=>{
+    requireInput(equal(tip,q.tip) && Date.now()<plan.notAfterMs,"Detached writer checkpoint or deadline differs");
+    if (Date.now()-checkedUnits>=2000) corroborate();
+    else ensureDrained(a.holdSha,q.sourceBinding.sourceCommit,false);
+    return true;
+  }})};
 }
 
 // Tunnels PostgreSQL wire bytes through a process running under the postgres
@@ -192,14 +270,16 @@ export async function main(argv) {
     "Qualification source manifest or range differs");
   const maintenance = a.maintenancePlan ? protectedMaintenance(a,q) : undefined;
   const maintenanceBudgetMs = maintenance?.budgetMs;
-  if (maintenanceBudgetMs !== undefined) ensureDrained(a.holdSha,q.sourceBinding.sourceCommit);
+  if (maintenanceBudgetMs !== undefined || a.detachedFile) ensureDrained(a.holdSha,q.sourceBinding.sourceCommit);
+  const detachedPlan=a.detachedFile ? protectedDetached(a,q,maintenance) : undefined;
   const read = preflight.databaseClient(process.env);
   const rpc = preflight.coreRpc(process.env);
 
   const intent = {mode:a.mode,qualificationSha256:a.qualificationSha,sourceManifestSha256:a.sourceSha,
     sourceCommit:q.sourceBinding.sourceCommit,tip:q.tip,
     ...(a.locked || a.drainedVerify ? {checkpointPolicy:"drained-canonical-prefix-v1"} : {}),
-    ...(maintenanceBudgetMs !== undefined ? {maintenanceBudgetMs,maintenancePlanSha256:a.maintenanceSha} : {})};
+    ...(maintenanceBudgetMs !== undefined ? {maintenanceBudgetMs,maintenancePlanSha256:a.maintenanceSha} : {}),
+    ...(detachedPlan ? {detachedPlanSha256:a.detachedSha} : {})};
   requireInput(!fs.existsSync(a.receipt+".result.json"), "Terminal receipt path already exists");
   receiptFile(a.receipt,{...intent,status:"started",committed:"unverified"});
   let admin;
@@ -234,6 +314,7 @@ export async function main(argv) {
       return q.tip; // the exact drained index prefix above, not the live Core head
     } : e.readTip;
     const verifySource = async (expected, checkTime) => {
+      detachedPlan?.corroborate();
       if (peerError) throw peerError;
       pinned(a.qualification,a.qualificationSha,MAX_AMO_QUALIFICATION_BYTES);
       requireInput(equal(postgresSocketIdentity(port),socketIdentity) &&
@@ -244,7 +325,7 @@ export async function main(argv) {
         a.mode === "rehearse" ? "active" : "composed");
     };
     outcome = await publishExpandedLiquidityReplay({client:admin,qualificationBytes:bytes,qualificationSha256:a.qualificationSha,
-      readTip,readCanonicalHash:e.readCanonicalHash,verifySource,mode:a.mode,maintenanceBudgetMs,maintenanceDeadlineMs:maintenance?.deadlineMs,
+      readTip,readCanonicalHash:e.readCanonicalHash,verifySource,mode:a.mode,maintenanceBudgetMs,maintenanceDeadlineMs:maintenance?.deadlineMs,detachedPlan,
       ...(a.locked ? {readLockedCoreTip:readCoreForFixedPrefix, readLockedIndexTip:preflight.readIndexTip} : {})});
     if (peerError) {
       outcome = undefined;

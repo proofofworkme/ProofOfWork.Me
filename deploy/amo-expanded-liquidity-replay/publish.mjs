@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { importDetachedChunks } from "./offlock/session-adoption.mjs";
 import { MAX_AMO_NATIVE_BYTES, MAX_AMO_RAW_BYTES, validAmoQualificationSize, validAmoReplaySpan } from "./limits.mjs";
 import { isDeepStrictEqual as equal } from "node:util";
 import {
@@ -18,6 +19,7 @@ import { nativeFunctionDefinitions, sha256, stableJson, supersessions } from "./
 const sql = name => readFileSync(new URL(name, import.meta.url), "utf8");
 const extension = sql("./extension.sql");
 const publication = sql("./publish.sql");
+const detachedPublication = sql("./offlock/adopt-native-chunks.sql");
 const declaration = normalizeExpandedLiquidityPins(DECLARATION_PINS);
 const first = DECLARATION_PINS.blockHeight + 1;
 const hash = value => typeof value === "string" && /^[0-9a-f]{64}$/u.test(value);
@@ -298,14 +300,31 @@ export async function verifyPublication(client, q, qualificationSha, manifestSha
 // Receives a dedicated session, a byte-pinned qualified receipt, independent
 // Core/source probes, and an explicit mode. Never enables writers or programs services.
 export async function publishExpandedLiquidityReplay({client, qualificationBytes, qualificationSha256,
-  readTip, readCanonicalHash, verifySource, mode, databaseIdentity, readLockedCoreTip, readLockedIndexTip, maintenanceBudgetMs, maintenanceDeadlineMs }) {
+  readTip, readCanonicalHash, verifySource, mode, databaseIdentity, readLockedCoreTip, readLockedIndexTip, maintenanceBudgetMs, maintenanceDeadlineMs, detachedPlan }) {
   requireEvidence(["rehearse","publish","verify"].includes(mode), "explicit publication mode required");
   const q = readQualification(qualificationBytes,qualificationSha256);
   if (databaseIdentity) requireEvidence(equal(databaseIdentity,q.databaseIdentity), "requested database differs from qualification");
+  // No production CLI route is attached unless its separately reviewed
+  // on-host caller authenticates custody, the qualified checkpoint, and the writer gate.
+  const detached = detachedPlan !== undefined;
+  if (detached) {
+    requireEvidence(detachedPlan && detachedPlan.kind === "detached-native-chunks-v1" &&
+      detachedPlan.source?.detachedReadOnly === true && detachedPlan.source.qualificationSha256 === qualificationSha256 &&
+      hash(detachedPlan.source.sourceManifestSha256) && detachedPlan.source.sourceManifestSha256 === q.sourceBinding.sourceManifestSha256 &&
+      detachedPlan.source.databaseIdentitySha256 === sha256(stableJson(q.databaseIdentity) + "\n") &&
+      typeof detachedPlan.preflight === "function" &&
+      (mode === "verify" ? detachedPlan.readFrame === undefined && detachedPlan.guard === undefined :
+        typeof detachedPlan.readFrame === "function" && typeof detachedPlan.guard === "function" &&
+        typeof readLockedCoreTip === "function" && typeof readLockedIndexTip === "function" &&
+        maintenanceBudgetMs === APPROVED_MAINTENANCE_PUBLICATION_BUDGET_MS),
+      "exact detached plan required");
+    requireEvidence(await detachedPlan.preflight(q,mode) === true,"detached independent custody preflight failed");
+  }
   const manifestSha = sha256(stableJson({
     format: "work-amo-expanded-liquidity-native-publication-v2", qualificationSha256,
     extensionSha256: sha256(extension), functionSqlSha256: sha256(nativeFunctionDefinitions.join("\n")),
-    publicationSqlSha256: sha256(publication), catalog: NATIVE_TRANSITION_STORAGE_EXPANDED_SHA256,
+    ...(detached ? {operation:"detached-native-chunks-v1"} : {}),
+    publicationSqlSha256: sha256(detached ? detachedPublication : publication), catalog: NATIVE_TRANSITION_STORAGE_EXPANDED_SHA256,
   }));
   await chainFence(q,readTip,readCanonicalHash,verifySource,mode === "verify");
   const fixedPrefix = mode !== "verify" && (readLockedCoreTip !== undefined || readLockedIndexTip !== undefined);
@@ -345,7 +364,14 @@ export async function publishExpandedLiquidityReplay({client, qualificationBytes
       requireEvidence(await catalogDigest(transaction) === NATIVE_TRANSITION_STORAGE_EXPANDED_SHA256, "installed native catalog differs");
       await transaction.query("CREATE TEMP TABLE expanded_replay_input(qualification jsonb, qualification_sha text, manifest_sha text) ON COMMIT DROP");
       await transaction.query("INSERT INTO pg_temp.expanded_replay_input VALUES ($1::jsonb,$2,$3)",[JSON.stringify(q),qualificationSha256,manifestSha]);
-      await transaction.query(publication);
+      if (detached) {
+        const admitted = await importDetachedChunks({client:transaction,qualified:q,source:detachedPlan.source,
+          readFrame:detachedPlan.readFrame,guard:async tip=>equal(tip,q.tip) &&
+            equal(await readLockedIndexTip(transaction),q.tip) && await detachedPlan.guard(tip)===true});
+        requireEvidence(admitted.complete && admitted.frames===q.blocks.length && !admitted.publicationAuthority,
+          "detached chunk admission incomplete");
+        await transaction.query(detachedPublication);
+      } else await transaction.query(publication);
     }
     await verifyPublication(transaction,q,qualificationSha256,manifestSha);
     if (window) await window.arm();
