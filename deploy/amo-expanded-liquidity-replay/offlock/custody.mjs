@@ -4,11 +4,12 @@ import path from "node:path";
 import {createHash} from "node:crypto";
 import {isDeepStrictEqual as equal} from "node:util";
 import {MAX_AMO_NATIVE_BYTES,validAmoReplaySpan} from "../limits.mjs";
+import {isSegmentedRows} from "../qualification-segments.mjs";
 const H=/^[a-f0-9]{64}$/u;
 const hash=v=>typeof v==="string"&&H.test(v);
 const digest=v=>createHash("sha256").update(v).digest("hex");
 const MAX_INPUT=2*1024**2, MAX_BLOB=129*1024**2;
-const segment=/^detached-spool-(prefix-16|segment-[0-9]{3}|release-[a-f0-9]{12}-segment-[0-9]{3})-[0-9]{8}$/u;
+const segment=/^detached-spool-(prefix-16|segment-[0-9]{3}|release-[a-f0-9]{12}-segment-(?:[0-9]{3}|1014))-[0-9]{8}$/u;
 function need(v,msg){if(!v)throw new Error("detached custody: "+msg);}
 function rootDir(d,uid){
  const r=fs.lstatSync(d);
@@ -82,7 +83,13 @@ export function openStageCustody({root,manifestSha256,source,authorizationEviden
   return true;
  }
  async function readFrame(b){
-  need(qualified&&qualified.blocks.includes(b),"detached exact qualification not admitted");
+  const blocks=qualified?.blocks;
+  const index=b?.height-977230;
+  // Segments can decode a fresh object on each access. Compare the entire requested
+  // witness with its independently admitted slot; height and native hash alone are insufficient.
+  need(blocks && (isSegmentedRows(blocks)
+    ? Number.isSafeInteger(index) && index>=0 && index<blocks.length && equal(blocks[index],b)
+    : blocks.includes(b)), "detached exact qualification not admitted");
   rootDir(root,uid);
   const d=rows.get(b.height),folder=path.join(root,d.segment);
   rootDir(folder,uid);

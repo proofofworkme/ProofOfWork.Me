@@ -6,14 +6,14 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import {openStageCustody} from "./custody.mjs";
+import {encodeSegmentedQualification,decodeSegmentedQualification} from "../qualification-segments.mjs";
 const sha=x=>createHash("sha256").update(x).digest("hex");
-function mk(t,{historical=false}={}){
+function mk(t,{historical=false,segment="detached-spool-segment-016-20261128"}={}){
  const root=fs.mkdtempSync(path.join(os.tmpdir(),"synthetic-detached-custody-")); t.after(()=>fs.rmSync(root,{recursive:true}));
  const uid=process.getuid();
  assert.equal(process.getgid(),uid);
  const d={detachedReadOnly:true,qualificationSha256:sha("new"),sourceManifestSha256:sha("source"),databaseIdentitySha256:sha("db")};
  const frameSource=historical?{...d,qualificationSha256:sha("old"),sourceManifestSha256:sha("old-source")}:d;
- const segment="detached-spool-segment-016-20261128";
  fs.mkdirSync(path.join(root,segment),{mode:0o700});
  const wire=Buffer.from([1,123,125]), compressed=gzipSync(wire), compressedSha256=sha(compressed);
  const height=977230, hash=sha("block");
@@ -50,4 +50,22 @@ test("historical frame source needs separate qualification proof, not relabeling
  assert.equal(frameSource.qualificationSha256,sha("old"));
  const mismatch={...f.q,blocks:[{...f.b,currentMainRowSha256:sha("other pointer")}]};
  await assert.rejects(live.preflight(mismatch),/pointer differs/u);
+});
+
+test("segmented custody reads only the exact admitted row and admits the final 1014 release offset",async t=>{
+ const f=mk(t,{segment:"detached-spool-release-0123456789ab-segment-1014-20261129"});
+ const envelope={format:"work-amo-expanded-liquidity-replay-qualification-v3",qualified:true,
+  anchor:{height:977229,hash:f.b.previousBlockHash},tip:f.q.tip,blocks:[f.b]};
+ const q=decodeSegmentedQualification(encodeSegmentedQualification(envelope));
+ assert.notEqual(q.blocks[0],q.blocks[0]);
+ const custody=openStageCustody(f.args);
+ await custody.preflight(q);
+ const block=q.blocks[0];
+ assert.deepEqual((await custody.readFrame(block)).compressed,f.compressed);
+ await assert.rejects(custody.readFrame({...block,extra:"different witness"}),/not admitted/u);
+ await assert.rejects(custody.readFrame({...block,height:block.height+1}),/not admitted/u);
+ for(const segment of ["detached-spool-release-0123456789ab-segment-1015-20261129","detached-spool-segment-1014-20261129"]){
+  const other=mk(t,{segment});
+  assert.throws(()=>openStageCustody(other.args),/malformed detached frame/u);
+ }
 });

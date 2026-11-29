@@ -246,7 +246,9 @@ export function inspectSources(baselineRoot, candidateRoot, sourceCommit, source
     files[name] = entry;
   }
   // Bind the committed qualifier and its SQL/storage/validation helpers as well.
-  const verifierFiles = [  "deploy/amo-expanded-liquidity-replay/limits.mjs",
+  const verifierFiles = [ "deploy/amo-expanded-liquidity-replay/limits.mjs",
+    "deploy/amo-expanded-liquidity-replay/qualification-segments.mjs",
+    "deploy/amo-expanded-liquidity-replay/publication-input.mjs",
     "deploy/amo-expanded-liquidity-replay/preflight.mjs", "deploy/amo-expanded-liquidity-replay/qualify.mjs",
     "deploy/amo-expanded-liquidity-replay/prefix-closing-frame.mjs",
     "deploy/amo-expanded-liquidity-replay/prefix-source-bridge.mjs",
@@ -493,7 +495,8 @@ const physicalFrame = `SELECT
   WHERE a.network='livenet' AND a.block_height=$1 AND a.block_hash=$2`;
 
 export async function verifyOriginalRange(client, qualification, checkDeadline = () => {}) {
-  for (const bound of [qualification.anchor, ...qualification.blocks]) {
+  for (let index = -1; index < qualification.blocks.length; index++) {
+    const bound = index < 0 ? qualification.anchor : qualification.blocks[index];
     checkDeadline();
     const args = [bound.height, bound.hash];
     const row = await one(client, HEADER, args);
@@ -572,9 +575,17 @@ const detachedVerifierFiles = [
   "offlock/detached-cli-plan.mjs",
   "offlock/session-adoption.mjs",
 ];
-const admittedContinuationChanges = [
-  "limits.mjs","preflight.mjs","publish.mjs","publish-cli.mjs",...detachedVerifierFiles,
-].map(name=>"deploy/amo-expanded-liquidity-replay/"+name);
+// A continued prefix has its own protected manifest and successful native journal. Require
+// the exact reviewed verifier delta for the release which produced that historical receipt.
+function admittedContinuationChanges(priorCommit) {
+  const segmented = ["limits.mjs", "preflight.mjs", "qualify.mjs", "publish.mjs", "publish-cli.mjs",
+    "qualification-segments.mjs", "publication-input.mjs", "offlock/custody.mjs"];
+  if (priorCommit === "736b2c7500dc57d9d5918a1fdfb350eb4f1a348e")
+    segmented.push(...detachedVerifierFiles.filter(name => name !== "offlock/custody.mjs"));
+  else
+    check(priorCommit === "eb1c7b45063c190b37bed1fe72f9768ad034f281", "unreviewed historical verifier transition");
+  return segmented.map(name => "deploy/amo-expanded-liquidity-replay/"+name);
+}
 function rootPinned(file,size,sha256) {
   check(process.getuid() === 0 && hash(sha256) && path.isAbsolute(file) && fs.realpathSync(file)===file, "root-pinned continued qualification required");
   const st = fs.lstatSync(file);
@@ -611,6 +622,36 @@ function readPinnedPastDependencies(m,repo) {
   return evidence.contentSha256;
 }
 
+// Callers authenticate and read both manifests and the native success record first.
+// Native dependency comparison and Git ancestry are selected here for both live
+// continuation and the independently held rollback-only qualifier.
+export async function verifyContinuedQualificationSource({priorVerifierRoot, reopenDependencies = false,
+  priorBinding, currentBinding, priorManifestBytes, currentManifestBytes, qualificationSha256,
+  historicalSuccess, observedInvocation, expectedInvocation}) {
+  let reopened = false;
+  function compareDependencies(oldManifest, newManifest) {
+    const same = readPinnedPastDependencies(oldManifest,priorVerifierRoot) ===
+      readPinnedPastDependencies(newManifest,repository);
+    reopened = true;
+    return same;
+  }
+  const success = await verifyPrefixSourceBridge({priorBinding, currentBinding, priorManifestBytes, currentManifestBytes,
+    qualificationSha256, historicalSuccess, observedInvocation, expectedInvocation,
+    reviewedVerifierChanges:admittedContinuationChanges(priorBinding.sourceCommit),
+    verifyDependencyEquivalence:compareDependencies,
+    checkDescendant:(oldCommit,newCommit)=>{
+      git("merge-base","--is-ancestor",oldCommit,newCommit);
+      return oldCommit !== newCommit;
+    }});
+  if (reopenDependencies && !reopened) {
+    // Structural verification above authenticated both complete manifests before
+    // their retained paths are used to reopen a physically identical dependency set.
+    check(compareDependencies(JSON.parse(priorManifestBytes),JSON.parse(currentManifestBytes)),
+      "retained runtime dependency content differs");
+  }
+  return success;
+}
+
 export function readMatchedReplayJournal(unit,invocation,expected) {
   check(unit === "proofofwork-amo-native-replay-"+expected.sourceBinding.sourceCommit.slice(0,8)+".service" &&
     /^[a-f0-9]{32}$/u.test(invocation), "exact historical replay invocation required");
@@ -624,6 +665,41 @@ export function readMatchedReplayJournal(unit,invocation,expected) {
   check(result.qualified===true && equal(result.tip,expected.tip) && result.blocks===expected.blocks.length,
     "historical replay journal checkpoint differs");
   return result;
+}
+
+export function persistQualification(output, result) {
+  const bytes = encodeAmoQualification(result);
+  check(path.isAbsolute(output) && fs.realpathSync(path.dirname(output)) === path.dirname(output) &&
+    !(fs.statSync(path.dirname(output)).mode & 0o022), "private on-host receipt directory required");
+  const fd = fs.openSync(output, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600);
+  let written;
+  try {
+    fs.writeFileSync(fd, bytes);
+    fs.fsyncSync(fd);
+    written = fs.fstatSync(fd, { bigint: true });
+    check(written.size === BigInt(bytes.length), "qualification output size differs");
+  } finally { fs.closeSync(fd); }
+  const parent = fs.openSync(path.dirname(output), fs.constants.O_RDONLY | fs.constants.O_DIRECTORY);
+  try { fs.fsyncSync(parent); } finally { fs.closeSync(parent); }
+
+  const readback = fs.openSync(output, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  try {
+    const matches = observed => observed.isFile() && observed.dev === written.dev && observed.ino === written.ino &&
+      observed.ctimeNs === written.ctimeNs && observed.size === written.size && observed.nlink === 1n;
+    check(matches(fs.fstatSync(readback, { bigint: true })), "qualification output identity differs");
+    const chunk = Buffer.allocUnsafe(65536), actual = createHash("sha256");
+    let offset = 0;
+    while (offset < bytes.length) {
+      const count = fs.readSync(readback, chunk, 0, Math.min(chunk.length, bytes.length - offset), offset);
+      check(count > 0, "qualification output truncated");
+      actual.update(chunk.subarray(0, count));
+      offset += count;
+    }
+    const receiptSha256 = actual.digest("hex");
+    check(receiptSha256 === sha(bytes) && matches(fs.fstatSync(readback, { bigint: true })) &&
+      matches(fs.lstatSync(output, { bigint: true })), "qualification output readback differs");
+    return receiptSha256;
+  } finally { fs.closeSync(readback); }
 }
 
 export async function main(args) {
@@ -647,27 +723,18 @@ export async function main(args) {
     check(historicalSuccess.receiptSha256===oldSha &&
       historical.sourceBinding.sourceManifestSha256===oldManifestSha, "completed historical evidence digest differs");
     prior={prefixBytes,prefixSha256:oldSha,
-      verifyPrefixSource:(prefix,currentBinding)=>verifyPrefixSourceBridge({priorBinding:prefix.sourceBinding,currentBinding,
-        priorManifestBytes,currentManifestBytes,qualificationSha256:oldSha,historicalSuccess,observedInvocation:oldInvocation,
-        expectedInvocation:oldInvocation,reviewedVerifierChanges:admittedContinuationChanges,
-        verifyDependencyEquivalence:(previous,next)=>readPinnedPastDependencies(previous,oldVerifierRoot)===readPinnedPastDependencies(next,repository),
-        checkDescendant:(oldCommit,newCommit)=>{git("merge-base","--is-ancestor",oldCommit,newCommit);return oldCommit!==newCommit;}})};
+      verifyPrefixSource:(prefix,currentBinding)=>verifyContinuedQualificationSource({priorBinding:prefix.sourceBinding,currentBinding,
+        priorVerifierRoot:oldVerifierRoot,priorManifestBytes,currentManifestBytes,qualificationSha256:oldSha,historicalSuccess,
+        observedInvocation:oldInvocation,expectedInvocation:oldInvocation})};
     proof={qualificationSha256:oldSha,sourceManifestSha256:oldManifestSha,
       sourceCommit:historical.sourceBinding.sourceCommit,tip:historical.tip,invocationId:oldInvocation};
   }
   const verified = await runReadOnlyQualification({ client: databaseClient(process.env), freshClient: databaseClient(process.env),
     rpc: coreRpc(process.env), sources, tip: plannedTip(args[3], args[4]),...prior });
   const result=proof ? {...verified,revalidatedPrefix:proof} : verified;
-  const bytes = encodeAmoQualification(result);
-  const output = args[5];
-  check(path.isAbsolute(output) && fs.realpathSync(path.dirname(output)) === path.dirname(output) &&
-    !(fs.statSync(path.dirname(output)).mode & 0o022), "private on-host receipt directory required");
-  const fd = fs.openSync(output, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600);
-  try { fs.writeFileSync(fd, bytes); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
-  const parent = fs.openSync(path.dirname(output), fs.constants.O_RDONLY | fs.constants.O_DIRECTORY);
-  try { fs.fsyncSync(parent); } finally { fs.closeSync(parent); }
+  const receiptSha256 = persistQualification(args[5], result);
   console.log(JSON.stringify({ qualified: true, initialTip: plannedTip(args[3], args[4]), tip: result.tip,
-    blocks: result.blocks.length, receiptSha256: sha(bytes) }));
+    blocks: result.blocks.length, receiptSha256 }));
 }
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url)
   main(process.argv.slice(2)).catch(error => {

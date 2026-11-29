@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import fs from "node:fs";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { Duplex } from "node:stream";
@@ -58,7 +59,7 @@ function canonicalAbsolute(p) {
   return typeof p === "string" && path.isAbsolute(p) && path.normalize(p) === p;
 }
 
-function pinned(file, digest, max, rootOnly = false) {
+function pinned(file, digest, max, rootOnly = false, recheckTime) {
   requireInput(fs.realpathSync(file) === file, "Canonical pinned path required");
   const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
   try {
@@ -66,12 +67,24 @@ function pinned(file, digest, max, rootOnly = false) {
     requireInput(s.isFile() && s.nlink === 1n && s.size > 0n && s.size <= BigInt(max) && !(s.mode & 0o022n) &&
       (!rootOnly || (s.uid === 0n && s.gid === 0n && (s.mode & 0o777n) === 0o600n)),
       "Unexpected pinned file metadata");
-    const bytes = fs.readFileSync(fd);
+    // Repeated source fences need the original file digest, never another full receipt buffer.
+    const size = Number(s.size);
+    const bytes = recheckTime ? undefined : Buffer.allocUnsafe(size);
+    const chunk = bytes ?? Buffer.allocUnsafe(Math.min(size, 256 * 1024));
+    const hasher = createHash("sha256");
+    for (let offset = 0; offset < size;) {
+      recheckTime?.();
+      const start = bytes ? offset : 0;
+      const n = fs.readSync(fd,chunk,start,Math.min(256 * 1024,size-offset),offset);
+      requireInput(n > 0, "Pinned file changed");
+      hasher.update(chunk.subarray(start,start+n));
+      offset += n;
+    }
     const now = fs.fstatSync(fd,{bigint:true});
     const current = fs.lstatSync(file,{bigint:true});
-    requireInput(s.dev === current.dev && s.ino === current.ino && BigInt(bytes.length) === s.size &&
+    requireInput(s.dev === current.dev && s.ino === current.ino && now.size === s.size && current.size === s.size &&
       s.ctimeNs === now.ctimeNs && s.ctimeNs === current.ctimeNs && s.mtimeNs === now.mtimeNs &&
-      sha256(bytes) === digest, "Pinned file changed");
+      hasher.digest("hex") === digest, "Pinned file changed");
     return bytes;
   } finally { fs.closeSync(fd); }
 }
@@ -151,11 +164,12 @@ function historicalParent(plan, {historical,fresh,q,frames}) {
   const name="qualification-"+h.slot+".json";
   const f=h.qualification;
   const old=readQualification(protectedControlBytes(f,h.qualificationSha256,MAX_AMO_QUALIFICATION_BYTES,name),h.qualificationSha256);
+  const firstHeight=old.blocks[0].height;
   requireInput(old.sourceBinding.sourceManifestSha256===h.sourceManifestSha256 &&
     old.sourceBinding.sourceCommit===prefix.sourceCommit && equal(old.tip,prefix.tip) &&
     equal(old.anchor,q.anchor) && equal(old.databaseIdentity,q.databaseIdentity) &&
     frames.every(frame=>{
-      const b=old.blocks[frame.height-old.blocks[0].height];
+      const b=old.blocks[frame.height-firstHeight];
       return b?.height===frame.height && b.hash===frame.blockHash && b.previousBlockHash===frame.previousBlockHash &&
         b.currentMainRowSha256===frame.oldRowSha256 && b.newNativeSha256===frame.nativeSha256 && b.newNativeBytes===frame.nativeBytes;
     }), "Detached historical frames differ from the verified parent");
@@ -262,10 +276,18 @@ export async function readDrainedCanonicalPrefix(tip,{verifyDrained,readIndexTip
   return core;
 }
 
+// Raw/source checks need only bounded per-block commitments. Drop the decoded body here;
+// the publisher independently reopens the original pinned bytes for its economic and SQL checks.
+export function readPublicationControls(bytes, digest) {
+  const q = readQualification(bytes,digest);
+  const blocks = q.blocks.map(({hash,rawBlockBytes,rawBlockSha256}) => ({hash,rawBlockBytes,rawBlockSha256}));
+  return {declaration:q.declaration,sourceBinding:q.sourceBinding,databaseIdentity:q.databaseIdentity,tip:q.tip,blocks};
+}
+
 export async function main(argv) {
   const a = parsePublicationArgs(argv);
   const bytes = pinned(a.qualification,a.qualificationSha,MAX_AMO_QUALIFICATION_BYTES);
-  const q = JSON.parse(bytes);
+  const q = readPublicationControls(bytes,a.qualificationSha);
   requireInput(q.sourceBinding?.sourceManifestSha256 === a.sourceSha && Array.isArray(q.blocks) && validAmoReplaySpan(q.blocks.length),
     "Qualification source manifest or range differs");
   const maintenance = a.maintenancePlan ? protectedMaintenance(a,q) : undefined;
@@ -313,10 +335,10 @@ export async function main(argv) {
       await drained();
       return q.tip; // the exact drained index prefix above, not the live Core head
     } : e.readTip;
-    const verifySource = async (expected, checkTime) => {
+    const verifySource = async (expected, checkTime = () => {}) => {
       detachedPlan?.corroborate();
       if (peerError) throw peerError;
-      pinned(a.qualification,a.qualificationSha,MAX_AMO_QUALIFICATION_BYTES);
+      pinned(a.qualification,a.qualificationSha,MAX_AMO_QUALIFICATION_BYTES,false,checkTime);
       requireInput(equal(postgresSocketIdentity(port),socketIdentity) &&
         equal(await readIdentity(),q.databaseIdentity), "Live database backend or socket changed");
       if (a.mode === "publish" || a.drainedVerify || maintenanceBudgetMs !== undefined) ensureDrained(a.holdSha,expected.sourceCommit);

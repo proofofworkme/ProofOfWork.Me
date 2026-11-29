@@ -1,4 +1,6 @@
 import { readFileSync } from "node:fs";
+import { decodeSegmentedQualification, isSegmentedQualification } from "./qualification-segments.mjs";
+import { applyPublicationRows, publicationSqlForRows, stagePublicationInput } from "./publication-input.mjs";
 import { importDetachedChunks } from "./offlock/session-adoption.mjs";
 import { MAX_AMO_NATIVE_BYTES, MAX_AMO_RAW_BYTES, validAmoQualificationSize, validAmoReplaySpan } from "./limits.mjs";
 import { isDeepStrictEqual as equal } from "node:util";
@@ -96,9 +98,14 @@ export function readQualification(bytes, expected) {
   requireEvidence(Buffer.isBuffer(bytes) || typeof bytes === "string" || bytes instanceof Uint8Array, "qualification bytes required");
   const size = typeof bytes === "string" ? Buffer.byteLength(bytes) : bytes.byteLength;
   requireEvidence(validAmoQualificationSize(size) && hash(expected), "qualification digest or size differs");
-  const raw = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
+  const raw = Buffer.isBuffer(bytes) && !(bytes.buffer instanceof SharedArrayBuffer) ? bytes : Buffer.from(bytes);
   requireEvidence(sha256(raw) === expected, "qualification digest or size differs");
-  const q = JSON.parse(raw.toString("utf8"));
+  const segmented = isSegmentedQualification(raw);
+  const q = segmented ? decodeSegmentedQualification(raw) : JSON.parse(raw.toString("utf8"));
+  if (segmented) {
+    const stockFields = ["format","qualified","declaration","anchor","tip","sourceBinding","blocks","databaseIdentity","revalidatedPrefix"];
+    requireEvidence(Object.keys(q).every(key => stockFields.includes(key)), "unexpected segmented stock qualification header");
+  }
   const sparse = q.format === "work-amo-expanded-liquidity-replay-qualification-v3";
   requireEvidence((sparse || q.format === "work-amo-expanded-liquidity-replay-qualification-v2") && q.qualified === true,
     "governed v2 qualification required (or compact v3)");
@@ -196,7 +203,8 @@ async function chainFence(q, readTip, readCanonicalHash, verifySource, allowLate
   await requireTip(q, readTip, allowLater);
   checkTime();
   requireEvidence(await verifySource(q.sourceBinding, checkTime) === true, "loaded source/dependency binding changed");
-  for (const b of [q.anchor,...q.blocks]) {
+  function* canonicalRange() { yield q.anchor; yield* q.blocks; }
+  for (const b of canonicalRange()) {
     checkTime();
     requireEvidence(await readCanonicalHash(b.height) === b.hash, "Core canonical range changed");
   }
@@ -320,11 +328,12 @@ export async function publishExpandedLiquidityReplay({client, qualificationBytes
       "exact detached plan required");
     requireEvidence(await detachedPlan.preflight(q,mode) === true,"detached independent custody preflight failed");
   }
+  const publicationSql = publicationSqlForRows(detached ? detachedPublication : publication, q.blocks);
   const manifestSha = sha256(stableJson({
     format: "work-amo-expanded-liquidity-native-publication-v2", qualificationSha256,
     extensionSha256: sha256(extension), functionSqlSha256: sha256(nativeFunctionDefinitions.join("\n")),
     ...(detached ? {operation:"detached-native-chunks-v1"} : {}),
-    publicationSqlSha256: sha256(detached ? detachedPublication : publication), catalog: NATIVE_TRANSITION_STORAGE_EXPANDED_SHA256,
+    publicationSqlSha256: sha256(publicationSql), catalog: NATIVE_TRANSITION_STORAGE_EXPANDED_SHA256,
   }));
   await chainFence(q,readTip,readCanonicalHash,verifySource,mode === "verify");
   const fixedPrefix = mode !== "verify" && (readLockedCoreTip !== undefined || readLockedIndexTip !== undefined);
@@ -362,16 +371,15 @@ export async function publishExpandedLiquidityReplay({client, qualificationBytes
       await transaction.query(extension);
       for (const definition of nativeFunctionDefinitions) await transaction.query(definition);
       requireEvidence(await catalogDigest(transaction) === NATIVE_TRANSITION_STORAGE_EXPANDED_SHA256, "installed native catalog differs");
-      await transaction.query("CREATE TEMP TABLE expanded_replay_input(qualification jsonb, qualification_sha text, manifest_sha text) ON COMMIT DROP");
-      await transaction.query("INSERT INTO pg_temp.expanded_replay_input VALUES ($1::jsonb,$2,$3)",[JSON.stringify(q),qualificationSha256,manifestSha]);
+      await stagePublicationInput(transaction,q,qualificationSha256,manifestSha);
       if (detached) {
         const admitted = await importDetachedChunks({client:transaction,qualified:q,source:detachedPlan.source,
           readFrame:detachedPlan.readFrame,guard:async tip=>equal(tip,q.tip) &&
             equal(await readLockedIndexTip(transaction),q.tip) && await detachedPlan.guard(tip)===true});
         requireEvidence(admitted.complete && admitted.frames===q.blocks.length && !admitted.publicationAuthority,
           "detached chunk admission incomplete");
-        await transaction.query(detachedPublication);
-      } else await transaction.query(publication);
+      }
+      await applyPublicationRows(transaction,q,publicationSql);
     }
     await verifyPublication(transaction,q,qualificationSha256,manifestSha);
     if (window) await window.arm();

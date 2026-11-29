@@ -49,6 +49,32 @@ that census. The builder still verifies current allocated bytes and preserves
 the 100 GiB physical reserve. This does not authorize moving or deleting
 retained outputs, changing filesystem or runtime limits, or deploying.
 
+## AMO segmented replay candidate — 2026-11-29
+
+Replay starts at 977230. The candidate bounds the full span at 1,024 frames,
+ending at 978253. At the observed index of 978124 this leaves 129 blocks.
+At five arrivals in roughly half an hour, that provides about 12 hours and
+54 minutes of planning headroom. Actual arrivals and resource use determine
+whether a checkpoint fits. The original 742-frame inventory ends at 977971;
+the maximum suffix has 282 frames, seventeen groups of 16 and a final ten.
+
+The pinned native probe reached 978118 and refused the next row at 978119
+with 134,597,454 cumulative row bytes, 379,726 above the original receipt
+ceiling. The old compact wire format retains its original validation. A
+segmented qualification authenticates the header and the ordered row bytes
+within one digest-bound file. The encoded file is limited to 128 MiB, an
+individual segment to 16 MiB decoded and the complete decoded representation
+to 192 MiB. The physical 48 GiB native and 4 GiB raw ceilings, record limits,
+deadlines, scratch reservations and protected free-space floors still apply.
+Passing the frame-count or encoded-size check alone cannot admit a release.
+
+Private calibration, held rollback-only evidence and a stock qualification
+retain separate authority. Existing historical source, archive, journal and
+database readback must be reconciled under each original receipt. Stage a
+successor using the standard release build and generate a new native source
+manifest. Authenticate the selected checkpoint and both snapshots, and prove
+restoration on the matching release before any production transition.
+
 ## 250,000-proof AMO detached successor count admission — 2026-11-28
 
 For this private candidate only, the operator authorized raising the complete

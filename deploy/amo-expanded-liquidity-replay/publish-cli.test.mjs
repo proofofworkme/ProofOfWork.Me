@@ -1,10 +1,12 @@
+import "./publication-input.test.mjs";
+import { encodeSegmentedQualification } from "./qualification-segments.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createHash } from "node:crypto";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { checkRawQualification, main as publicationMain, maintenanceAuthorization, parsePublicationArgs, readDrainedCanonicalPrefix } from "./publish-cli.mjs";
+import { checkRawQualification, readPublicationControls, main as publicationMain, maintenanceAuthorization, parsePublicationArgs, readDrainedCanonicalPrefix } from "./publish-cli.mjs";
 import { APPROVED_MAINTENANCE_PUBLICATION_BUDGET_MS, publishExpandedLiquidityReplay, rehearsalWindow } from "./publish.mjs";
 import { encodeAmoQualification, MAX_AMO_QUALIFICATION_BYTES, validAmoQualificationSize } from "./limits.mjs";
 import { RESOURCE_LIMITS } from "../work-batch-replay/preflight.mjs";
@@ -84,7 +86,7 @@ test("a >32 MiB AMO receipt reaches the existing byte-pinned schema gates withou
     const manifest = path.join(dir, "manifest.json");
     writeFileSync(file,raw,{mode:0o600,flag:"wx"});
     await assert.rejects(publicationMain(["rehearse",manifest,digest,file,digest,intent]),
-      /Qualification source manifest or range differs/u);
+      /governed v2 qualification required/u);
     await assert.rejects(publishExpandedLiquidityReplay({mode:"verify",qualificationBytes:raw,qualificationSha256:digest}),
       /governed v2 qualification required/u);
     await assert.rejects(publicationMain(["verify",manifest,digest,file,"0".repeat(64),intent]),
@@ -156,4 +158,18 @@ test("a drained publication binds the original indexed checkpoint despite Core d
   await assert.rejects(readDrainedCanonicalPrefix(index,{...args,verifyDrained:()=>{throw Error("Search hold required");}}),/Search hold/);
   await assert.rejects(readDrainedCanonicalPrefix(index,{...args,readIndexTip:async()=>head}),/checkpoint differs/);
   await assert.rejects(readDrainedCanonicalPrefix(index,{...args,readCanonicalHash:async()=>head.hash}),/prefix changed/);
+});
+
+test("CLI retains only declaration, source, endpoint, tip and raw-block commitments after authenticating the whole wire",async()=>{
+  const {options}=scenario({occupied:true});
+  const q={...await qualifyExpandedLiquidityReplay(options),databaseIdentity:{databaseName:"local",port:5432,
+    unixSocketDirectories:"/var/run/postgresql",postmasterStartedUs:"1",systemIdentifier:"1"}};
+  for(const wire of [Buffer.from(JSON.stringify(q)),encodeSegmentedQualification(q)]){
+    const digest=createHash("sha256").update(wire).digest("hex");
+    const controls=readPublicationControls(wire,digest);
+    assert.deepEqual(Object.keys(controls).sort(),["blocks","databaseIdentity","declaration","sourceBinding","tip"]);
+    assert.deepEqual(controls.blocks,q.blocks.map(({hash,rawBlockBytes,rawBlockSha256})=>({hash,rawBlockBytes,rawBlockSha256})));
+    await checkRawQualification(controls,options);
+    assert.throws(()=>readPublicationControls(wire,"f".repeat(64)),/digest or size differs/u);
+  }
 });

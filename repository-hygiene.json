@@ -263,6 +263,9 @@
     ],
     "support-notes": [
       "AUDIT_TRANSITIONS.md",
+      "deploy/amo-expanded-liquidity-replay/held-successor/custody/README.md",
+      "deploy/amo-expanded-liquidity-replay/held-successor/owner/README.md",
+      "deploy/amo-expanded-liquidity-replay/held-successor/producer-writer/README.md",
       "deploy/jobs/README.md",
       "deploy/browser-dns/README.md",
       "deploy/dns-verification/README.md",
