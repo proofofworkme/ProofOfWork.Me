@@ -52,6 +52,51 @@ class RehearsalTail(unittest.TestCase):
         self.assertIn(b"argv[0]=='inspect-tail'",self.files['held_entry.py'])
         self.assertIn(b"argv[0]=='inspect-size'",self.files['held_entry.py'])
         self.assertIn(b'pow-amo-held-size-observer-readback-v1',code)
+    def test_generated_tail_origins_preserve_seed_while_accepting_authenticated_current_continuation(self):
+        import copy,re
+        profile={};exec(self.files['candidate_profile.py'],{'__builtins__':{}},profile)
+        canonical=lambda v:(json.dumps(v,sort_keys=True,separators=(',',':'),ensure_ascii=True)+'\n').encode()
+        need=lambda ok,why:None if ok else (_ for _ in ()).throw(ValueError(why))
+        source=profile['SOURCE'];seed='9'*32
+        replay={'invocationId':'1'*32,'planSha256':'2'*64,'resultSha256':'3'*64,'qualificationSha256':'4'*64}
+        selected={'height':978315,'hash':'a'*64};tip={'height':978316,'hash':'b'*64}
+        owner={'attempt':'amo-250k-fixture','supervisorInvocationId':'c'*32,'supervisorPid':'100','supervisorStartTicks':'200','supervisorSha256':'d'*64,'bootId':'e'*32}
+        held={'supervisorInvocationId':owner['supervisorInvocationId'],'qualifierInvocationId':'f'*32,'qualificationSha256':'1'*64,'holdSha256':'2'*64,'authorizationSha256':'3'*64}
+        cold={'requestSha256':'4'*64,'selectionSha256':'5'*64}
+        selector={'runtimeSha256':'6'*64,'invocationId':'7'*32,'planSha256':'8'*64,'resultSha256':'9'*64}
+        header={'sourceBinding':source,'preparedRoot':self.root,'replay':replay,'selected':selected,'frames':selected['height']-977229,'publicationAuthority':False}
+        terminal={'fixtureOnly':True,'invocationId':selector['invocationId']}
+        prefix={'completed':True,'publicationAuthority':False,'sourceBinding':source,'preparedRoot':self.root,'seedReplayInvocationId':seed,
+                'resultSha256':selector['resultSha256'],'header':header,'selected':selected,'terminal':terminal,'terminalEvidenceSha256':renderer['sha'](canonical(terminal))}
+        scope={**owner,**held,'tip':tip,'sourceManifestSha256':source['sourceManifestSha256']}
+        tree=ast.parse((HERE.parent/'native-admission/calibration.py').read_bytes());fn=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='census_origin')
+        ns={'re':re,'need':need,'sha':renderer['sha'],'canonical':canonical}
+        exec(compile(ast.Module(body=[fn],type_ignores=[]),'<actual-parent-census-origin>','exec'),ns)
+        value=ns['census_origin'](prefix,selector,source=source,prepared_root=self.root,replay=replay,cold_lineage=cold,scope=scope)
+        plan={'replay':replay,'coldLineage':cold,'before':selected,'tip':tip,'held':held,'launcherSha256':renderer['sha'](self.files['RUNTIME.sha256'])}
+        doc={'owner':owner,'preparation':{'replay':replay,'coldLineage':cold,'sourceInventories':{'cold':plan['launcherSha256'],'census':selector['runtimeSha256']}}}
+        report={'format':'pow-amo-completed-chunk-census-readback-v1','header':header,'terminal':terminal,'resultSha256':selector['resultSha256'],
+                'seedReplayInvocationId':seed,'frames':header['frames'],'wholePreparedTreeVerified':False,'publicationAuthority':False}
+        self.assertNotEqual(replay['invocationId'],seed)
+        for name,prefix_name in (('production_tail.py','PRODUCTION'),('held_tail.py','HELD')):
+            with self.subTest(profile=name):
+                node=next(n for n in ast.parse(self.files[name]).body if isinstance(n,ast.FunctionDef) and n.name=='origin_matches')
+                actual={'re':re,'need':need,'sha':renderer['sha'],'canonical':canonical,'SOURCE':source,
+                        prefix_name+'_PREPARED_ROOT':self.root,prefix_name+'_PRIVATE_INVOCATION':seed}
+                exec(compile(ast.Module(body=[node],type_ignores=[]),'<actual-generated-tail-origin>','exec'),actual)
+                check=actual['origin_matches'];self.assertEqual(check(value,report,plan,doc),selector)
+                for changed in ('descriptor_seed','chain_seed','current_replay','owner','prefix','runtime'):
+                    a,b,c,d=map(copy.deepcopy,(value,report,plan,doc))
+                    if changed=='descriptor_seed':a['seedReplayInvocationId']='0'*32
+                    elif changed=='chain_seed':b['seedReplayInvocationId']='0'*32
+                    elif changed=='current_replay':b['header']['replay']['invocationId']=seed
+                    elif changed=='owner':a['owner']['supervisorInvocationId']='0'*32
+                    elif changed=='prefix':b['header']['selected']['height']-=1
+                    elif changed=='runtime':d['preparation']['sourceInventories']['census']='0'*64
+                    with self.subTest(refusal=changed),self.assertRaises(ValueError):check(a,b,c,d)
+        self.assertIn(b"/'held-prepared-census.json'",self.files['held_tail.py'])
+        self.assertNotIn(b"/'production-prepared-census.json'",self.files['held_tail.py'])
+
     def test_one_complete_exact_bootstrap_and_root_binding(self):
         self.assertEqual(renderer['inventory']({k:v for k,v in self.files.items() if k!='RUNTIME.sha256'}),self.files['RUNTIME.sha256'])
         for entry in ('disk_entry.py','held_entry.py','production_entry.py'):

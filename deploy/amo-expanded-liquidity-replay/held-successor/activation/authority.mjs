@@ -7,7 +7,7 @@ import {isDeepStrictEqual as equal} from "node:util";
 import {verifyCandidatePrewrite,verifyCandidateGeneration} from "./candidate-generation.mjs";
 import {readResourceHeadroom,validateResourceHeadroom} from "./physical-capacity.mjs";
 import {PROFILE} from "./profile.mjs";
-import {validateProductionPermit,bindProductionPermit,validateProductionCapacity,validateProductionSourceManifest,validateProductionRuntimeInstallation} from "./contracts.mjs";
+import {validateProductionPermit,bindProductionPermit,validateProductionCapacity,validateProductionSourceManifest,validateProductionRuntimeInstallation,MAX_PRODUCTION_RUNTIME_PLAN_BYTES,readProductionRuntimePlan} from "./contracts.mjs";
 const sha=b=>createHash("sha256").update(b).digest("hex");
 const h=x=>typeof x==="string"&&/^[a-f0-9]{64}$/u.test(x);
 const inv=x=>typeof x==="string"&&/^[a-f0-9]{32}$/u.test(x);
@@ -100,8 +100,8 @@ export function openProductionAuthority({ownerInvocationId,permitSha256,action,r
    window.attempt===owner.attempt&&window.notBeforeMs<=Date.now()&&Date.now()<window.notAfterMs&&permit.restorationByMs<=window.notAfterMs,"original production owner window differs");
   need(window.rehearsalEvidenceSha256===permit.rehearsalEvidenceSha256,"independent prior rehearsal binding differs");
   const runtime=document(folder+"/runtime-source-delta/installed.json",permit.runtimeReceiptSha256);
-  const runtimePlanBytes=pinnedSource(folder+"/runtime-source-delta/plan.json",window.runtimePlanSha256,8*1024**2,{privateFile:true});
-  if(!runtimePlan){runtimePlan=JSON.parse(runtimePlanBytes);need(runtimePlanBytes.equals(canonical(runtimePlan)),"noncanonical approved runtime source plan");}
+  const runtimePlanBytes=pinnedSource(folder+"/runtime-source-delta/plan.json",window.runtimePlanSha256,MAX_PRODUCTION_RUNTIME_PLAN_BYTES,{privateFile:true});
+  if(!runtimePlan)runtimePlan=readProductionRuntimePlan(runtimePlanBytes);
   validateProductionRuntimeInstallation(runtimePlan,runtime,window,PROFILE);
   const capacity=validateProductionCapacity(document(folder+"/production-capacity.json",permit.capacitySha256),permit,PROFILE);
   if(action==="publish")validateResourceHeadroom(capacity.reservation,readResourceHeadroom(),claimed);
@@ -145,7 +145,7 @@ export function openProductionAuthority({ownerInvocationId,permitSha256,action,r
   need(protectedBytes(file,sha(body),65536,{privateFile:true}).equals(body),"actual transaction intent changed");await verify();return true;
  },async reopen(){pinnedSource(PROFILE.node,PROFILE.nodeSha256,256*1024**2,{},true);verifySource(true);
   const window=document(PROFILE.nativeRoot+"/production-owner-window-"+owner.attempt+".json",permit.ownerAuthoritySha256);
-  pinnedSource(folder+"/runtime-source-delta/plan.json",window.runtimePlanSha256,8*1024**2,{privateFile:true},true);return verify();},async claim(){need(action==="publish"&&!claimed,"production permit already consumed or read-only");await verify();
+  pinnedSource(folder+"/runtime-source-delta/plan.json",window.runtimePlanSha256,MAX_PRODUCTION_RUNTIME_PLAN_BYTES,{privateFile:true},true);return verify();},async claim(){need(action==="publish"&&!claimed,"production permit already consumed or read-only");await verify();
   const body=canonical({format:"pow-amo-production-writer-claim-v1",permitSha256,requestSha256,writerInvocationId:seen.invocation,qualificationSha256:permit.qualificationSha256,publicationAuthority:false});
   const dir=fs.openSync(folder,fs.constants.O_RDONLY|fs.constants.O_DIRECTORY|fs.constants.O_NOFOLLOW),name=folder+"/production-writer-claim.json";
   try{const fd=fs.openSync(name,fs.constants.O_CREAT|fs.constants.O_EXCL|fs.constants.O_WRONLY|fs.constants.O_NOFOLLOW,0o600);try{fs.writeFileSync(fd,body);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}fs.fsyncSync(dir);}finally{fs.closeSync(dir);}

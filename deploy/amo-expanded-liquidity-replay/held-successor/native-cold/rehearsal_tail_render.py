@@ -19,6 +19,7 @@ def render(rendered,*,prepared_root,private_invocation):
     tail=(HERE/'production_tail.py').read_text()
     for a,b in (('production_context','held_context'),('production_custody','held_custody'),('PRODUCTION_PREPARED_ROOT','HELD_PREPARED_ROOT'),
         ('PRODUCTION_PRIVATE_INVOCATION','HELD_PRIVATE_INVOCATION'),('production-owner-','held-rehearsal-'),('production-cold-tail-','held-cold-tail-'),
+        ('production-prepared-census.json','held-prepared-census.json'),
         ('pow-amo-production-tail-census-v1','pow-amo-held-tail-census-v1'),('production','rollback'),('Production','Rollback')):
         tail=tail.replace(a,b)
     tail=tail.replace("'publicationAuthority':False}","'rollbackOnly':True,'qualified':False,'publicationAuthority':False}")

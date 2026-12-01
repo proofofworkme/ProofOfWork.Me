@@ -48,7 +48,7 @@ def render(*,source,release_id,manifest_bytes,boot_id,attempt,packages,producer_
         controllers[role]={'path':row['path'],'sha256':sha(row['bytes'])};dependencies[row['path']]=sha(row['bytes'])
     profile={'sourceBinding':source,'releaseId':release_id,'nativeRoot':native,'bootId':boot_id,'ownerUnit':'proofofwork-amo-held-rehearsal-'+source['sourceCommit'][:8]+'.service','ownerEntry':native+'/private-current-owner-v1/owner_entry.py'}
     size_config={k:profile[k] for k in ('releaseId','nativeRoot','ownerUnit','ownerEntry')};size_config['sourceManifestSha256']=source['sourceManifestSha256']
-    members=('bundle.py','package_loader.py','rehearsal_calibration.py','current_chain.py','resource_guard.py','historical_reader.py','drain_control.py')
+    members=('bundle.py','package_loader.py','calibration.py','rehearsal_calibration.py','current_chain.py','resource_guard.py','historical_reader.py','drain_control.py')
     def reviewed(relative):
         file=HERE.parent/relative;raw=file.read_bytes();need(manifest['verifier'].get(REL+relative)==sha(raw),'Current helper absent from exact committed source: '+relative);return raw
     files={name:reviewed('native-admission/'+name) for name in members}

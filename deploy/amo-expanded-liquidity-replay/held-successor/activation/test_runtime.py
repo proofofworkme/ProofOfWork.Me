@@ -54,6 +54,48 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(adapted.NEW,{'server/db/expanded-batch-parent.mjs'})
         with self.assertRaises(ValueError):m['controller'](RAW+b'\n',fixture()['sources'])
 
+    def test_measured_eighteen_file_plan_and_original_ownership_fit_finite_v2(self):
+        value=fixture();value['format']='pow-amo-held-publication-runtime-plan-v2'
+        value['sourceDirectories']={'declarations':{'before':None,'after':{'uid':0,'gid':0,'mode':0o755}}}
+        for row in value['sources']:
+            raw=(ROOT/row['path']).read_bytes();row.update(after=m['sha'](raw),candidateSha256=m['sha'](raw),base64=base64.b64encode(raw).decode())
+            if row['path']==m['DECLARATION']:row['before']=None
+            value['sourceMetadata'][row['path']]={'uid':1000,'gid':1000,'mode':0o640}
+        decoded=m['validate_plan'](value,SOURCE,RELEASE)
+        self.assertEqual(sum(map(len,decoded.values())),6366297)
+        self.assertGreater(sum(map(len,decoded.values())),m['MAX_SOURCE_BYTES'])
+        self.assertGreater(len(m['canonical'](value)),8*1024**2)
+        self.assertLess(len(m['canonical'](value)),m['MAX_PLAN_BYTES'])
+        # v1 has no implicit missing-parent claim and retains its original shape.
+        self.assertEqual(len(m['validate_plan'](fixture(),SOURCE,RELEASE)),18)
+
+    def test_individual_total_and_encoded_plan_limits_are_independent(self):
+        value=fixture();raw=b'x'*(m['MAX_SOURCE_BYTES']+1);row=value['sources'][0]
+        row.update(after=m['sha'](raw),base64=base64.b64encode(raw).decode())
+        with self.assertRaisesRegex(ValueError,'content'):m['validate_plan'](value,SOURCE,RELEASE)
+        value=fixture();raw=b'x'*(m['MAX_TOTAL_SOURCE_BYTES']//18+1)
+        for row in value['sources']:row.update(after=m['sha'](raw),base64=base64.b64encode(raw).decode())
+        with self.assertRaisesRegex(ValueError,'measured source allowance'):m['validate_plan'](value,SOURCE,RELEASE)
+        value=fixture();value['dependencies']['package.json']='x'*m['MAX_PLAN_BYTES']
+        with self.assertRaisesRegex(ValueError,'Exact reviewed runtime plan'):m['validate_plan'](value,SOURCE,RELEASE)
+
+    def test_directory_contract_refuses_unreviewed_paths_metadata_and_before_state(self):
+        value=fixture();value['format']='pow-amo-held-publication-runtime-plan-v2'
+        value['sourceDirectories']={'declarations':{'before':None,'after':{'uid':0,'gid':0,'mode':0o755}}}
+        declaration=next(r for r in value['sources'] if r['path']==m['DECLARATION']);declaration['before']=None
+        m['validate_plan'](value,SOURCE,RELEASE)
+        for mutate in (lambda d:d['sourceDirectories'].update(other=d['sourceDirectories']['declarations']),
+                       lambda d:d['sourceDirectories']['declarations']['after'].update(uid=1000,gid=1000),
+                       lambda d:d['sourceDirectories']['declarations']['after'].update(mode=0o777),
+                       lambda d:next(r for r in d['sources'] if r['path']==m['DECLARATION']).update(before=H)):
+            bad=copy.deepcopy(value);mutate(bad)
+            with self.assertRaises(ValueError):m['validate_plan'](bad,SOURCE,RELEASE)
+        old={'device':1,'inode':2,'uid':1000,'gid':1000,'mode':0o750}
+        value['sourceDirectories']['declarations']={'before':old,'after':{k:old[k] for k in ('uid','gid','mode')}}
+        m['validate_plan'](value,SOURCE,RELEASE)
+        value['sourceDirectories']['declarations']['after']['mode']=0o755
+        with self.assertRaises(ValueError):m['validate_plan'](value,SOURCE,RELEASE)
+
     def test_runtime_is_bound_to_native_composition_and_independent_plan_pin(self):
         plan=fixture();manifest={'sourceCommit':SOURCE['sourceCommit'],'sourceTree':SOURCE['sourceTree'],
                                 'activeRoot':'/opt/proofofwork-api','files':{}}

@@ -9,7 +9,7 @@ def load(name,path):
 saved=dict(sys.modules)
 try:
  binding=types.ModuleType('bundle_binding');binding.BINDING={'profile':PROFILE,'preparedRoot':'/data/fixture','census':{'runtimeSha256':'d'*64}};sys.modules['bundle_binding']=binding
- for name in ('package_loader','current_chain','resource_guard','rehearsal_calibration'):load(name,HERE/(name+'.py'))
+ for name in ('package_loader','current_chain','resource_guard','calibration','rehearsal_calibration'):load(name,HERE/(name+'.py'))
  for name in ('owner_locks','rehearsal_prepared_stage','held_fence','held_capacity_child'):sys.modules[name]=types.ModuleType(name)
  b=load('current_bundle_fixture',HERE/'bundle.py');cal=sys.modules['rehearsal_calibration'];resources=sys.modules['resource_guard']
 finally:

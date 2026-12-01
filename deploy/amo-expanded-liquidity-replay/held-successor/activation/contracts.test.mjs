@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
-import {validateProductionPermit,validateProductionEnvelope,bindProductionPermit,validateProductionCapacity,validateProductionRuntimeInstallation} from "./contracts.mjs";
+import {validateProductionPermit,validateProductionEnvelope,bindProductionPermit,validateProductionCapacity,validateProductionRuntimeInstallation,MAX_PRODUCTION_RUNTIME_PLAN_BYTES,readProductionRuntimePlan} from "./contracts.mjs";
 const H=c=>c.repeat(64),I=c=>c.repeat(32);
 const profile={releaseId:"a".repeat(12)+"-20261201T120000Z",bootId:I("b"),preparedRoot:"/fixed/approved/prepared",anchorHeight:977229,lastHeight:978381,
  sourceBinding:{sourceCommit:"a".repeat(40),sourceTree:"b".repeat(40),baselineCommit:"c".repeat(40),sourceManifestSha256:H("d"),dependencySha256:H("e"),baselineSourceSha256:H("f"),candidateSourceSha256:H("1")}};
@@ -46,7 +46,7 @@ test("production capacity requires actual owner, source, custody, measured held 
  }
 });
 
-test("production runtime preserves approved live HEAD independently of the replay merge base",()=>{
+function runtimeFixture(){
  const p={...profile,nodeSha256:"41a74efb34cbde5c7632cdac0cf8bd1a14d0b8d73dc1e82755014d9a9ce70f5c"};
  const window={runtimePlanSha256:H("4")};
  const plan={format:"pow-amo-held-publication-runtime-plan-v1",releaseId:p.releaseId,sourceBinding:p.sourceBinding,baselineHead:"9".repeat(40),
@@ -54,11 +54,51 @@ test("production runtime preserves approved live HEAD independently of the repla
   dependencies:{},sourceMetadata:{},sources:[],publicationAuthority:false};
  const runtime={format:"pow-amo-held-publication-runtime-result-v1",installed:true,servicesStillHeld:true,newListAdmissionClosed:true,publicationAuthority:false,
   sourceManifestSha256:p.sourceBinding.sourceManifestSha256,sourceCommit:p.sourceBinding.sourceCommit,runtimePlanSha256:window.runtimePlanSha256,baselineHead:plan.baselineHead};
+ return {p,window,plan,runtime};
+}
+test("production runtime preserves approved live HEAD independently of the replay merge base",()=>{
+ const {p,window,plan,runtime}=runtimeFixture();
  assert.notEqual(plan.baselineHead,p.sourceBinding.baselineCommit);
  assert.equal(validateProductionRuntimeInstallation(plan,runtime,window,p),true);
  for(const mutate of [x=>x.plan.baselineHead=p.sourceBinding.baselineCommit,x=>x.plan.sourceBinding.sourceTree="8".repeat(40),
   x=>x.plan.releaseId+="wrong",x=>x.plan.controllerSha256=H("3"),x=>x.plan.nodeSha256=H("3"),x=>x.plan.publicationAuthority=true,
   x=>x.runtime.baselineHead=p.sourceBinding.baselineCommit,x=>x.runtime.runtimePlanSha256=H("3"),x=>x.runtime.sourceCommit="8".repeat(40)]){
   const pair=structuredClone({plan,runtime});mutate(pair);assert.throws(()=>validateProductionRuntimeInstallation(pair.plan,pair.runtime,window,p));
+ }
+});
+
+
+test("runtime plan admits measured inline source above 8 MiB but remains canonical and bounded at 12 MiB",()=>{
+ const {plan}=runtimeFixture();
+ // Actual installed source census: 6,366,297 candidate bytes. No filesystem payloads.
+ plan.sources=[{base64:Buffer.alloc(4*1024**2,65).toString("base64")},{base64:Buffer.alloc(6366297-4*1024**2,66).toString("base64")}];
+ const stable=v=>Array.isArray(v)?v.map(stable):v&&typeof v==="object"?Object.fromEntries(Object.keys(v).sort().map(k=>[k,stable(v[k])])):v;
+ const raw=Buffer.from(JSON.stringify(stable(plan))+"\n");
+ assert.ok(raw.length>8*1024**2&&raw.length<MAX_PRODUCTION_RUNTIME_PLAN_BYTES);
+ assert.deepEqual(readProductionRuntimePlan(raw),plan);
+ const exact=Buffer.from('{"payload":"'+"x".repeat(MAX_PRODUCTION_RUNTIME_PLAN_BYTES-15)+'"}\n');
+ assert.equal(exact.length,MAX_PRODUCTION_RUNTIME_PLAN_BYTES);assert.equal(readProductionRuntimePlan(exact).payload.length,MAX_PRODUCTION_RUNTIME_PLAN_BYTES-15);
+ assert.throws(()=>readProductionRuntimePlan(Buffer.concat([exact,Buffer.from(" ")])),/finite byte allowance/u);
+ assert.throws(()=>readProductionRuntimePlan(Buffer.from('{"a":1,"a":2}\n')),/noncanonical/u);
+ assert.throws(()=>readProductionRuntimePlan(Buffer.from('{ "a":1}\n')),/noncanonical/u);
+ assert.throws(()=>readProductionRuntimePlan(Buffer.alloc(0)),/finite byte allowance/u);
+ assert.throws(()=>readProductionRuntimePlan(raw.toString()),/finite byte allowance/u);
+});
+
+test("runtime v2 binds only the exact declarations parent and preserves existing directory metadata",()=>{
+ const {p,window,plan,runtime}=runtimeFixture();plan.format="pow-amo-held-publication-runtime-plan-v2";
+ plan.sources=[{path:"declarations/work-amo-expanded-liquidity.txt",before:null}];
+ plan.sourceDirectories={declarations:{before:null,after:{uid:0,gid:0,mode:0o755}}};
+ assert.equal(validateProductionRuntimeInstallation(plan,runtime,window,p),true);
+ for(const mutate of [x=>delete x.sourceDirectories,x=>x.sourceDirectories.extra=x.sourceDirectories.declarations,
+  x=>x.sourceDirectories.declarations.after.uid=1000,x=>x.sourceDirectories.declarations.after.mode=0o777,
+  x=>x.sources[0].before=H("1"),x=>x.sources.push({...x.sources[0]}),x=>x.format="pow-amo-held-publication-runtime-plan-v1"]){
+  const changed=structuredClone(plan);mutate(changed);assert.throws(()=>validateProductionRuntimeInstallation(changed,runtime,window,p));
+ }
+ const d=plan.sourceDirectories.declarations;d.before={device:64514,inode:1234,uid:1000,gid:1000,mode:0o750};d.after={uid:1000,gid:1000,mode:0o750};
+ assert.equal(validateProductionRuntimeInstallation(plan,runtime,window,p),true);
+ for(const mutate of [x=>x.before.inode=0,x=>x.before.device="64514",x=>x.before.inode=Number.MAX_SAFE_INTEGER+1,
+  x=>x.after.uid=0,x=>x.before.extra=true,x=>{x.before.uid=123;x.after.uid=123;},x=>{x.before.mode=0o777;x.after.mode=0o777;}]){
+  const changed=structuredClone(plan);mutate(changed.sourceDirectories.declarations);assert.throws(()=>validateProductionRuntimeInstallation(changed,runtime,window,p));
  }
 });

@@ -1,5 +1,5 @@
 """Tiny VPS-only actual spool roundtrip; no service, DB or authority execution."""
-import ast,gzip,hashlib,json,os,re,runpy,shutil,stat,tempfile,time,types,unittest,zlib
+import ast,copy,gzip,hashlib,json,os,re,runpy,shutil,stat,tempfile,time,types,unittest,zlib
 from pathlib import Path
 HERE=Path(__file__).resolve().parent
 TMP=Path('/data/amo-implementation-tests-20261201-xm9w4mzq/tmp')
@@ -26,6 +26,8 @@ class TailFiles(unittest.TestCase):
                  'PRODUCTION_PRIVATE_INVOCATION':'9'*32}
         nodes=[n for n in ast.parse((HERE/'production_tail.py').read_text()).body if not isinstance(n,(ast.Import,ast.ImportFrom))]
         exec(compile(ast.Module(body=nodes,type_ignores=[]),'<actual-tail-file-source>','exec'),self.ns)
+        # Filesystem cases isolate physical bytes; origin contracts run independently below.
+        self.ns['verify_origin']=lambda *a:'f'*64
         wire=b'\x01{}';row={'height':978295,'hash':'5'*64,'oldNativeSha256':'6'*64,'newNativeSha256':codec.sha(wire),'newNativeBytes':len(wire)}
         plan={'before':{'height':978294,'hash':'7'*64},'tip':{'height':978295,'hash':'5'*64},'replay':{'invocationId':'9'*32},
               'held':{'supervisorInvocationId':'1'*32,'qualificationSha256':'8'*64,'holdSha256':'b'*64,'authorizationSha256':'c'*64}}
@@ -54,5 +56,87 @@ class TailFiles(unittest.TestCase):
         self.assertEqual(list(self.prepared.iterdir()),[])
         self.ns['write_frame'](self.row,self.wire,'8'*64,self.source.guard)
         with self.assertRaises(FileExistsError):self.ns['write_frame'](self.row,self.wire,'8'*64,self.source.guard)
+
+class TailOrigin(unittest.TestCase):
+    def fixture(self,current='a'):
+        source={'sourceCommit':'b'*40,'sourceManifestSha256':'c'*64};seed='9'*32
+        root='/data/amo-implementation-tests-20261201-xm9w4mzq/prepared-stage-'+source['sourceCommit'][:12]+'-'+seed
+        owner={'attempt':'amo-250k-fixture','supervisorInvocationId':'1'*32,'supervisorPid':'123','supervisorStartTicks':'456','supervisorSha256':'2'*64,'bootId':'3'*32}
+        held={**{k:owner[k] for k in ('supervisorInvocationId',)},'qualifierInvocationId':'4'*32,'qualificationSha256':'5'*64,'holdSha256':'6'*64,'authorizationSha256':'7'*64}
+        replay={'invocationId':current*32,'planSha256':'8'*64,'resultSha256':'9'*64,'qualificationSha256':'a'*64}
+        census={'runtimeSha256':'b'*64,'invocationId':'c'*32,'planSha256':'d'*64,'resultSha256':'e'*64}
+        before={'height':978300,'hash':'f'*64};tip={'height':978301,'hash':'0'*64};cold={'requestSha256':'1'*64,'selectionSha256':'2'*64}
+        plan={'replay':replay,'coldLineage':cold,'before':before,'tip':tip,'held':held,'launcherSha256':'3'*64}
+        header={'sourceBinding':source,'preparedRoot':root,'replay':replay,'selected':before,'frames':1071,'publicationAuthority':False}
+        terminal={'actualFixtureTerminal':True,'invocationId':census['invocationId']}
+        prefix={'completed':True,'publicationAuthority':False,'sourceBinding':source,'preparedRoot':root,'seedReplayInvocationId':seed,
+                'resultSha256':census['resultSha256'],'header':header,'selected':before,'terminal':terminal,'terminalEvidenceSha256':codec.sha(codec.canonical(terminal))}
+        scope={**owner,**held,'tip':tip,'sourceManifestSha256':source['sourceManifestSha256']}
+        node=next(n for n in ast.parse((HERE.parent/'native-admission/calibration.py').read_bytes()).body if isinstance(n,ast.FunctionDef) and n.name=='census_origin')
+        ns={'re':re,'need':codec.need,'sha':codec.sha,'canonical':codec.canonical};exec(compile(ast.Module(body=[node],type_ignores=[]),'<actual-owner-census-selection>','exec'),ns)
+        value=ns['census_origin'](prefix,census,source=source,prepared_root=root,replay=replay,cold_lineage=cold,scope=scope)
+        doc={'owner':owner,'preparation':{'replay':replay,'coldLineage':cold,'sourceInventories':{'cold':plan['launcherSha256'],'census':census['runtimeSha256'],'census-selection':codec.sha(codec.canonical(value))}}}
+        report={'format':'pow-amo-completed-chunk-census-readback-v1','header':header,'terminal':terminal,'resultSha256':census['resultSha256'],
+                'seedReplayInvocationId':seed,'frames':1071,'wholePreparedTreeVerified':False,'publicationAuthority':False}
+        functions=[n for n in ast.parse((HERE/'production_tail.py').read_bytes()).body if isinstance(n,ast.FunctionDef) and n.name in ('origin_matches','verify_origin')]
+        ns.update(Path=Path,json=json,time=time,SOURCE=source,N='/fixture/native',PRODUCTION_PREPARED_ROOT=root,PRODUCTION_PRIVATE_INVOCATION=seed)
+        exec(compile(ast.Module(body=functions,type_ignores=[]),'<actual-tail-origin>','exec'),ns)
+        return ns,value,report,plan,doc,prefix,scope
+    def test_original_seed_and_genuine_later_current_census_are_distinct(self):
+        for current in ('9','a'):
+            ns,v,r,p,d,_,_=self.fixture(current);self.assertEqual(ns['origin_matches'](v,r,p,d),v['census'])
+        self.assertNotEqual(v['seedReplayInvocationId'],p['replay']['invocationId'])
+    def test_foreign_seed_current_root_terminal_and_owner_refuse(self):
+        ns,value,report,plan,doc,_,_=self.fixture()
+        mutations=[lambda v,r,p,d:v.update(seedReplayInvocationId='f'*32),lambda v,r,p,d:v.update(preparedRoot='/data/foreign'),
+            lambda v,r,p,d:v['owner'].update(supervisorInvocationId='f'*32),lambda v,r,p,d:v['replay'].update(invocationId='f'*32),
+            lambda v,r,p,d:v['census'].update(resultSha256='f'*64),lambda v,r,p,d:r.update(seedReplayInvocationId='f'*32),
+            lambda v,r,p,d:r['header'].update(preparedRoot='/data/foreign'),lambda v,r,p,d:r['header']['selected'].update(height=978299),
+            lambda v,r,p,d:r['header']['replay'].update(invocationId='f'*32),lambda v,r,p,d:r.update(wholePreparedTreeVerified=True),
+            lambda v,r,p,d:r.update(frames=1070),lambda v,r,p,d:r['terminal'].update(altered=True),
+            lambda v,r,p,d:r.update(publicationAuthority=True),lambda v,r,p,d:d['preparation']['sourceInventories'].update(census='f'*64)]
+        for change in mutations:
+            # Independently copied inputs prevent fixture shared references hiding mismatches.
+            v,r,p,d=map(copy.deepcopy,(value,report,plan,doc));change(v,r,p,d)
+            with self.assertRaises(ValueError):ns['origin_matches'](v,r,p,d)
+    def test_fixed_readback_authenticates_selected_sources_and_both_guard_boundaries(self):
+        ns,value,report,plan,doc,_,_=self.fixture();events=[];raw=codec.canonical(value);entry=b'# exact fixture entry\n'
+        inventory=(codec.sha(entry)+'  chunk_entry.py\n').encode();c=value['census'];c['runtimeSha256']=codec.sha(inventory)
+        doc['preparation']['sourceInventories']['census']=c['runtimeSha256'];raw=codec.canonical(value);pin=codec.sha(raw);doc['preparation']['sourceInventories']['census-selection']=pin
+        path=Path('/fixture/native/production-owner-'+doc['owner']['supervisorInvocationId']);root=Path('/fixture/native/private-current-chunk-census-v1')
+        inputs={str(path/'production-prepared-census.json'):raw,str(root/'RUNTIME.sha256'):inventory,str(root/'chunk_entry.py'):entry}
+        def protected(p,h,n):
+            events.append(('read',str(p)));b=inputs[str(p)];codec.need(codec.sha(b)==h and len(b)<=n,'fixture authenticated source differs');return b
+        def command(argv,deadline):
+            events.append(('command',argv));self.assertLessEqual(deadline,time.monotonic()+840)
+            self.assertEqual(argv,['/usr/bin/python3','-I','-B',str(root/'chunk_entry.py'),'inspect-proof',c['runtimeSha256'],c['invocationId'],c['planSha256'],c['resultSha256']]);return report
+        ns.update(protected=protected,paths=lambda *_:(path/'header',path/'piece'),context=types.SimpleNamespace(capsule=lambda *_:('original-cold-capsule','f'*64,doc)),disk_source=types.SimpleNamespace(read_command=command))
+        guard=lambda:events.append(('guard',)) or True
+        self.assertEqual(ns['verify_origin'](plan,'a'*64,guard,time.monotonic()+20),pin);self.assertEqual(events[0],('guard',));self.assertEqual(events[-1],('guard',))
+        self.assertEqual(sum(e[0]=='command' for e in events),1)
+        inputs[str(root/'chunk_entry.py')]=b'foreign';events.clear()
+        with self.assertRaises(ValueError):ns['verify_origin'](plan,'a'*64,guard,time.monotonic()+20)
+        self.assertFalse(any(e[0]=='command' for e in events))
+        inputs[str(root/'chunk_entry.py')]=entry;del doc['preparation']['sourceInventories']['census-selection'];events.clear()
+        with self.assertRaises(ValueError):ns['verify_origin'](plan,'a'*64,guard,time.monotonic()+20)
+        self.assertFalse(any(e[0]=='command' for e in events))
+    def test_unbound_origin_refuses_before_observer_or_payload_access(self):
+        ns,value,report,plan,doc,_,_=self.fixture();events=[]
+        doc['preparation']['sourceInventories'].pop('census-selection')
+        ns.update(context=types.SimpleNamespace(capsule=lambda *_:('original-cold-capsule','f'*64,doc)),
+                  custody=types.SimpleNamespace(encode=codec.canonical),
+                  paths=lambda *_:events.append('payload-path'),need_dir=lambda *_:events.append('payload-directory'),
+                  chunk_observer=types.SimpleNamespace(Observer=lambda *args:events.append('observer')))
+        node=next(n for n in ast.parse((HERE/'production_tail.py').read_bytes()).body if isinstance(n,ast.ClassDef) and n.name=='Tail')
+        exec(compile(ast.Module(body=[node],type_ignores=[]),'<actual-origin-before-spool>','exec'),ns)
+        source=types.SimpleNamespace(plan=plan,guard=lambda:True,deadline=time.monotonic()+10)
+        with self.assertRaisesRegex(ValueError,'descriptor pin'):ns['Tail'](source)
+        self.assertEqual(events,[])
+    def test_owner_descriptor_cannot_bind_foreign_current_census(self):
+        ns,v,r,p,d,prefix,scope=self.fixture()
+        for change in (lambda x:x.update(seedReplayInvocationId='f'*32),lambda x:x.update(resultSha256='f'*64),
+                       lambda x:x['header']['replay'].update(invocationId='f'*32),lambda x:x.update(completed=False)):
+            bad=copy.deepcopy(prefix);change(bad)
+            with self.assertRaises(ValueError):ns['census_origin'](bad,v['census'],source=ns['SOURCE'],prepared_root=ns['PRODUCTION_PREPARED_ROOT'],replay=p['replay'],cold_lineage=p['coldLineage'],scope=scope)
 
 if __name__=='__main__':unittest.main()

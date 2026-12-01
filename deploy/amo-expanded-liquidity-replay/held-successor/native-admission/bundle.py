@@ -5,6 +5,7 @@ from types import ModuleType
 from bundle_binding import BINDING
 from package_loader import Package,protected,need,sha
 from rehearsal_calibration import RehearsalCalibration
+from calibration import census_origin
 import current_chain,resource_guard,owner_locks,rehearsal_prepared_stage,held_fence,held_capacity_child
 RELEASE=BINDING['profile']['releaseId']
 SOURCE=BINDING['profile']['sourceBinding']['sourceManifestSha256']
@@ -123,6 +124,11 @@ class Bundle:
     def calibrate(self,p,pre_writer):
         need(self.calibration is None and pre_writer() is True,'Repeated or unheld physical calibration');self.current_qsha=p['qualificationSha256'];self.qualifier_inv=p['qualifierInvocationId'];self.q=self.read_q(p,pre_writer)
         prep={'replay':self.request['replay'],'coldLineage':self.request['coldLineage'],'sourceInventories':{k:BINDING['packages'][k]['inventorySha256'] for k in ('cold','hot','census')}}
+        need(pre_writer() is True,'Held owner withdrew before census origin reopening')
+        origin=census_origin(self.prefix(inspect_only=True),self.request['census'],source=self.profile['sourceBinding'],
+            prepared_root=BINDING['preparedRoot'],replay=self.request['replay'],cold_lineage=self.request['coldLineage'],scope=self.scope(p))
+        prep['sourceInventories']['census-selection']=self.write('held-prepared-census.json',origin)
+        need(pre_writer() is True,'Held owner withdrew after census origin binding')
         self.calibration=RehearsalCalibration(cold=self.packages['cold'],hot=self.packages['hot'],source=self.profile['sourceBinding'],release=RELEASE,
             preparation=prep,scope=self.scope(p),qualification=self.q,deadline=self.deadline(),guard=lambda:self.current_hold())
         result=self.calibration.launch(self.selected);self.write('held-calibration.json',result);self.open_tail();return result
@@ -166,8 +172,7 @@ class Bundle:
         child={'kind':'capacity','unit':'proofofwork-amo-held-capacity-'+self.profile['sourceBinding']['sourceCommit'][:8]+'-'+scope['attempt']+'.service',
             'entry':str(self.root/'private-held-capacity-v1/capacity-entry.mjs'),'entrySha256':BINDING['capacityEntrySha256'],
             'planSha256':sha(canonical(request)),'workSeconds':work,'stopSeconds':90}
-        preparation={'replay':self.request['replay'],'coldLineage':self.request['coldLineage'],
-            'sourceInventories':{k:BINDING['packages'][k]['inventorySha256'] for k in ('cold','hot','census')}}
+        preparation=self.calibration.preparation
         issued=held_size_witness.issue(scope,config=BINDING['sizeConfig'],child=child,preparation=preparation,verify_owner=pre_writer)
         request.update(sizeCapsulePath=issued['path'],sizeCapsuleSha256=issued['sha256'])
         key=self.write('held-capacity-request.json',request)

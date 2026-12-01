@@ -3,7 +3,7 @@ import hashlib,json,os,re,time
 from pathlib import Path
 from production_binding import BINDING
 from package_loader import Package,protected,need,sha
-from calibration import ProductionCalibration
+from calibration import ProductionCalibration,census_origin
 import current_chain,resource_guard
 
 OWNER=('attempt','supervisorInvocationId','supervisorPid','supervisorStartTicks','supervisorSha256','bootId')
@@ -118,7 +118,7 @@ class ProductionBundle:
     def bind_production(self,*,identity,window,phase,prechecked,request,check_backup,verify_owner,write):
         need(prechecked is self.prechecked and request is self.request and self.owner_guard is None,'Different or repeated production binding')
         self.identity,self.window,self.phase,self.owner_guard,self.write,self.check_backup=identity,window,phase,verify_owner,write,check_backup
-        plan=document(self.root/('production-runtime-plan-'+request['attempt']+'.json'),request['runtimePlanSha256'],2*1024**2)
+        plan=document(self.root/('production-runtime-plan-'+request['attempt']+'.json'),request['runtimePlanSha256'],self.m['runtime'].MAX_PLAN_BYTES)
         source_manifest=protected(self.root/'review-pending-source-manifest.json',self.profile['sourceBinding']['sourceManifestSha256'],2*1024**2,private=False)
         self.runtime_ports=self.m['runtime_ports'].RuntimePorts(profile=self.profile,identity=identity,window=window,scope=self.folder,
             modules=self.m,runtime_plan=plan,source_manifest=source_manifest,scoped_source=Path(self.m['scoped_source'].__file__).read_bytes(),guard=self.fence,write=write,
@@ -174,6 +174,11 @@ class ProductionBundle:
         need(qualification['qualificationSha256']==self.current_qsha and self.calibration is None and self.phase_guard() is True,'Actual calibration scope differs')
         prep={'replay':self.admission['replay'],'coldLineage':self.admission['coldLineage'],
             'sourceInventories':{k:BINDING['packages'][k]['inventorySha256'] for k in ('cold','hot','census')}}
+        need(self.phase_guard() is True,'Held owner withdrew before census origin reopening')
+        origin=census_origin(self.prefix(inspect_only=True),self.admission['census'],source=self.profile['sourceBinding'],
+            prepared_root=BINDING['preparedRoot'],replay=self.admission['replay'],cold_lineage=self.admission['coldLineage'],scope=self.scope(True))
+        prep['sourceInventories']['census-selection']=self.write('production-prepared-census.json',origin)
+        need(self.phase_guard() is True,'Held owner withdrew after census origin binding')
         self.calibration=ProductionCalibration(cold=self.packages['cold'],hot=self.packages['hot'],source=self.profile['sourceBinding'],release=self.profile['releaseId'],
             preparation=prep,scope=self.scope(True),qualification=self.q,deadline=self.deadline(),guard=self.phase_guard)
         result=self.calibration.launch(self.selected);self.write('production-calibration.json',result);self.open_tail();return result

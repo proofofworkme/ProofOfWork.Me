@@ -8,7 +8,7 @@ loader=runpy.run_path(str(HERE/'package_loader.py'))
 def loaded(name):
     stubs={'production_binding':types.SimpleNamespace(BINDING={}),
         'package_loader':types.SimpleNamespace(**{k:v for k,v in loader.items() if not k.startswith('__')}),
-        'calibration':types.SimpleNamespace(ProductionCalibration=object),
+        'calibration':types.SimpleNamespace(ProductionCalibration=object,census_origin=object),
         'current_chain':types.SimpleNamespace(), 'resource_guard':types.SimpleNamespace()}
     with patch.dict(sys.modules,stubs):return runpy.run_path(str(HERE/name))
 
@@ -33,6 +33,36 @@ class ProductionBindings(unittest.TestCase):
         returned=next(n for n in ast.walk(bind) if isinstance(n,ast.DictComp))
         actual=set(ast.literal_eval(returned.generators[0].iter));self.assertEqual(actual,required)
         self.assertFalse({'verify_window','budget','record_terminal'}&actual)
+    def test_runtime_plan_reader_uses_authenticated_runtime_cap_before_ports(self):
+        m=loaded('production_bundle.py');b=m['ProductionBundle'].__new__(m['ProductionBundle'])
+        runtime=runpy.run_path(str(HERE.parent/'activation/runtime.py'))
+        cap=runtime['MAX_PLAN_BYTES'];self.assertEqual(cap,12*1024**2)
+        # Exercise the actual bind/read path with a canonical plan larger than the old 8 MiB reader.
+        plan={'format':'nonoperational-reader-fixture','sourceBytes':'x'*(8*1024**2+64)}
+        raw=m['canonical'](plan);seen=[];captured=[]
+        b.root=Path('/nonoperational-fixture');b.folder=b.root/'owner';b.owner_guard=None;b.env={}
+        b.request={'attempt':'amo-250k-fixture','runtimePlanSha256':m['sha'](raw)};b.prechecked={}
+        b.profile={'sourceBinding':{'sourceManifestSha256':'a'*64}}
+        b.m={'runtime':types.SimpleNamespace(MAX_PLAN_BYTES=cap),
+             'runtime_ports':types.SimpleNamespace(RuntimePorts=lambda **kw:captured.append(kw) or object()),
+             'scoped_source':types.SimpleNamespace(__file__='/unexecuted-scoped-source.py')}
+        def protected(path,pin,limit,**kw):
+            seen.append((str(path),limit))
+            if str(path).endswith('production-runtime-plan-amo-250k-fixture.json'):
+                if len(raw)>limit:raise ValueError('bounded protected runtime read')
+                self.assertEqual(pin,m['sha'](raw));return raw
+            return b'{}'
+        with patch.dict(b.bind_production.__globals__,{'protected':protected}),patch.object(Path,'read_bytes',return_value=b'fixture source'):
+            b.bind_production(identity={},window={},phase=object(),prechecked=b.prechecked,request=b.request,
+                              check_backup=lambda:True,verify_owner=lambda:True,write=lambda *a:None)
+        self.assertEqual(seen[0][1],cap);self.assertEqual(captured[0]['runtime_plan'],plan)
+        self.assertEqual(seen[1][1],2*1024**2) # source manifest remains separately bounded
+        b.owner_guard=None;b.m['runtime'].MAX_PLAN_BYTES=len(raw)-1
+        with patch.dict(b.bind_production.__globals__,{'protected':protected}):
+            with self.assertRaisesRegex(ValueError,'bounded protected runtime read'):
+                b.bind_production(identity={},window={},phase=object(),prechecked=b.prechecked,request=b.request,
+                                  check_backup=lambda:True,verify_owner=lambda:True,write=lambda *a:None)
+        self.assertEqual(len(captured),1)
     def test_production_chain_is_distinct_and_requires_real_original_prefix(self):
         f=runpy.run_path(str(HERE/'test_current_chain.py'))['fixture']();m=runpy.run_path(str(HERE/'current_chain.py'))
         f['held'].update(format='work-amo-production-qualification-v1',qualified=True)

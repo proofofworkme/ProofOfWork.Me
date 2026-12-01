@@ -5,6 +5,25 @@ from package_loader import need,protected,sha
 
 def canonical(v):return (json.dumps(v,sort_keys=True,separators=(',',':'),ensure_ascii=True,allow_nan=False)+'\n').encode()
 
+def census_origin(prefix,selector,*,source,prepared_root,replay,cold_lineage,scope):
+    """Bind the caller's independently reopened current census, without promoting it."""
+    need(type(selector) is dict and set(selector)=={'runtimeSha256','invocationId','planSha256','resultSha256'} and
+         all(type(v) is str and re.fullmatch('[a-f0-9]{'+('32' if k=='invocationId' else '64')+'}',v) and int(v,16)>0 for k,v in selector.items()),
+         'Exact current completed census selectors required')
+    seed=prepared_root.rsplit('-',1)[-1]
+    need(re.fullmatch('[a-f0-9]{32}',seed) and int(seed,16)>0 and
+         prepared_root=='/data/amo-implementation-tests-20261201-xm9w4mzq/prepared-stage-'+source['sourceCommit'][:12]+'-'+seed and
+         prefix['completed'] is True and prefix['publicationAuthority'] is False and prefix['sourceBinding']==source and
+         prefix['preparedRoot']==prepared_root and prefix['seedReplayInvocationId']==seed and prefix['resultSha256']==selector['resultSha256'] and
+         prefix['header']['replay']==replay and prefix['header']['selected']==prefix['selected'] and
+         0<=scope['tip']['height']-prefix['selected']['height']<=16 and scope['sourceManifestSha256']==source['sourceManifestSha256'] and
+         prefix['terminalEvidenceSha256']==sha(canonical(prefix['terminal'])), 'Current completed census origin differs from held preparation')
+    return {'format':'pow-amo-prepared-census-selection-v1','sourceBinding':source,'preparedRoot':prepared_root,
+        'seedReplayInvocationId':seed,'census':selector,'replay':replay,'coldLineage':cold_lineage,'before':prefix['selected'],
+        'owner':{k:scope[k] for k in ('attempt','supervisorInvocationId','supervisorPid','supervisorStartTicks','supervisorSha256','bootId')},
+        'held':{k:scope[k] for k in ('supervisorInvocationId','qualifierInvocationId','qualificationSha256','holdSha256','authorizationSha256')},
+        'tip':scope['tip'],'terminalEvidenceSha256':prefix['terminalEvidenceSha256'],'publicationAuthority':False}
+
 class ProductionCalibration:
     def __init__(self,*,cold,hot,source,release,preparation,scope,qualification,deadline,guard):
         self.cold,self.hot,self.source,self.release,self.preparation=cold,hot,source,release,preparation

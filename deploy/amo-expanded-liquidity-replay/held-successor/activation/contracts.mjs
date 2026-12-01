@@ -4,6 +4,14 @@ import path from "node:path";
 import {validateGeneration} from "../../physical-generation.mjs";
 export const PRODUCTION_QUALIFICATION_FORMAT="work-amo-production-qualification-v1";
 export const PRODUCTION_PERMIT_FORMAT="pow-amo-production-writer-permit-v1";
+// Matches activation/runtime.py MAX_PLAN_BYTES; native payload/phase caps are separate.
+export const MAX_PRODUCTION_RUNTIME_PLAN_BYTES=12*1024**2;
+export function readProductionRuntimePlan(bytes){
+ need(Buffer.isBuffer(bytes)&&bytes.length>0&&bytes.length<=MAX_PRODUCTION_RUNTIME_PLAN_BYTES,"runtime source plan exceeds its finite byte allowance");
+ const plan=JSON.parse(bytes);
+ const ordered=v=>Array.isArray(v)?v.map(ordered):v&&typeof v==="object"?Object.fromEntries(Object.keys(v).sort().map(k=>[k,ordered(v[k])])):v;
+ need(bytes.equals(Buffer.from(JSON.stringify(ordered(plan))+"\n")),"noncanonical runtime source plan");return plan;
+}
 const sha=x=>typeof x==="string"&&/^[a-f0-9]{64}$/u.test(x);
 const invocation=x=>typeof x==="string"&&/^[a-f0-9]{32}$/u.test(x)&&!/^0+$/u.test(x);
 const integer=x=>Number.isSafeInteger(x)&&x>0;
@@ -89,13 +97,26 @@ export function validateProductionSourceManifest(m,profile){
 // The replay merge base and the preserved live Git HEAD are distinct provenance.
 // The approved runtime plan binds the latter; neither may substitute for the other.
 export function validateProductionRuntimeInstallation(plan,runtime,window,profile){
- const planKeys=["format","releaseId","sourceBinding","baselineHead","nodeSha256","controllerSha256","dependencies","sourceMetadata","sources","publicationAuthority"];
- need(plan&&equal(Object.keys(plan).sort(),planKeys.sort())&&plan.format==="pow-amo-held-publication-runtime-plan-v1"&&
+ const v2=plan?.format==="pow-amo-held-publication-runtime-plan-v2";
+ const planKeys=["format","releaseId","sourceBinding","baselineHead","nodeSha256","controllerSha256","dependencies","sourceMetadata","sources","publicationAuthority",...(v2?["sourceDirectories"]:[])];
+ need(plan&&equal(Object.keys(plan).sort(),planKeys.sort())&&(v2||plan.format==="pow-amo-held-publication-runtime-plan-v1")&&
   plan.releaseId===profile.releaseId&&equal(plan.sourceBinding,profile.sourceBinding)&&plan.publicationAuthority===false&&
   typeof plan.baselineHead==="string"&&/^[a-f0-9]{40}$/u.test(plan.baselineHead)&&
   plan.controllerSha256==="91b297647783207634b9795b367211c970a57170c1ef77694160d48236d1c6cd"&&
   plan.nodeSha256===profile.nodeSha256&&plan.nodeSha256==="41a74efb34cbde5c7632cdac0cf8bd1a14d0b8d73dc1e82755014d9a9ce70f5c"&&
   sha(window.runtimePlanSha256),"actual approved runtime source plan differs");
+ if(v2){
+  const directories=plan.sourceDirectories,d=directories?.declarations;
+  const metadata=m=>m&&equal(Object.keys(m).sort(),["gid","mode","uid"])&&
+   [m.uid,m.gid,m.mode].every(Number.isSafeInteger)&&[[0,0],[0,986],[1000,1000]].some(pair=>equal(pair,[m.uid,m.gid]))&&[0o750,0o755].includes(m.mode);
+  need(directories&&equal(Object.keys(directories),["declarations"])&&d&&equal(Object.keys(d).sort(),["after","before"])&&metadata(d.after),
+   "exact reviewed declarations directory required");
+  const rows=Array.isArray(plan.sources)?plan.sources.filter(r=>r?.path==="declarations/work-amo-expanded-liquidity.txt"):[];
+  need(rows.length===1,"exact declaration source row required");
+  if(d.before===null)need(equal(d.after,{uid:0,gid:0,mode:0o755})&&rows[0].before===null,"new declarations directory requires an absent original declaration");
+  else need(d.before&&equal(Object.keys(d.before).sort(),["device","gid","inode","mode","uid"])&&integer(d.before.device)&&integer(d.before.inode)&&
+   equal(d.after,{uid:d.before.uid,gid:d.before.gid,mode:d.before.mode}),"existing declarations directory identity or metadata differs");
+ }
  need(runtime&&equal(Object.keys(runtime).sort(),["baselineHead","format","installed","newListAdmissionClosed","publicationAuthority","runtimePlanSha256","servicesStillHeld","sourceCommit","sourceManifestSha256"])&&
   runtime.format==="pow-amo-held-publication-runtime-result-v1"&&runtime.installed===true&&runtime.servicesStillHeld===true&&runtime.newListAdmissionClosed===true&&runtime.publicationAuthority===false&&
   runtime.sourceManifestSha256===profile.sourceBinding.sourceManifestSha256&&runtime.sourceCommit===profile.sourceBinding.sourceCommit&&runtime.runtimePlanSha256===window.runtimePlanSha256&&

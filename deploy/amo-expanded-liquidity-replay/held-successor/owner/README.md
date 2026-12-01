@@ -191,6 +191,29 @@ complete operational closure, actual Node bytes and exact staged source. A
 renderer or source-verification command installs no service and grants no
 publication authority.
 
+The read-only runtime census found 18 candidate source files totaling 6,366,297
+bytes. Preserving the live overlays yields 6,371,684 composed source bytes and an
+8,516,047-byte canonical inline plan. Incumbent source remains owned by UID/GID
+1000:1000 with mode 0640.
+The runtime source contract therefore bounds each file at 4 MiB, each original
+or candidate source set at 8 MiB, and the canonical inline plan at 12 MiB. The
+owner, writer and reconciliation readers use the same plan bound. Exact approved
+metadata and original bytes remain independently checked; this changes no native
+56 GiB logical, 48 GiB allocated-stage or maintenance-phase allowance.
+
+Runtime plan v2 additionally binds only `sourceDirectories.declarations`. An
+existing parent retains its observed device, inode and reviewed metadata. If
+absent, the owner prepares one root-owned 0755 directory privately, fsyncs its
+inode journal, and moves it without replacement on the same filesystem only
+under the actual held fence. Recovery retains only the exact attributable new
+helper/directory under the original controller's retention rules and refuses
+foreign contents or inode changes. A failure before the source-install intent
+may restore only after independent no-commit proof and a complete original
+live-byte, metadata and dependency check; unknown private scratch is preserved
+without adoption or deletion. Historical v1 plans retain their original parent
+requirements. The plan and tests are preparation evidence, not an
+installation, successful rehearsal or approval to mutate the live runtime.
+
 `../activation/prepared_stage.py` seals genuine pre-produced payload inodes to a
 fresh production qualification. `rehearsal_stage_render.py` compiles the same
 file/custody algorithm with a distinct strict rollback-only header and evidence
@@ -246,3 +269,28 @@ a newly issued `held-size-capacity-INPUT_SHA.json` capsule. Its input descriptor
 is hashed before the final capacity request adds the capsule path/digest; this
 avoids a circular digest. The observer independently proves the fixed Node
 parent, exact request bytes, current size phase, hold and original locks.
+
+
+The prepared spool keeps its original seed invocation even after genuine private
+replay and census continuation. Before calibration, the owner reopens the exact
+current completed census and pins a scope-local census descriptor in the child
+capsule's `sourceInventories.census-selection`. Both rehearsal and production
+tails independently reopen that original capsule, descriptor and fixed census
+executable, then use its official complete-chain inspection to match the original
+seed/root with the current replay, checkpoint, source and producer terminal.
+Inspection remains metadata evidence with `wholePreparedTreeVerified:false`;
+it does not claim a new physical payload pass. A foreign or missing origin
+refuses before opening the tail observer or writing a payload, and completed
+tail readback repeats the independent origin check under its current owner fence.
+
+For initial preparation, a genuine P0 checkpoint and sixteen-frame P1 continuation
+can supply the timing comparison; P1 seeds the first full corrected-wire census.
+A later P2/C2 continuation retains that seed/root, but every current private cold
+segment must bind P2 and its completed tip. P1 cold measurements are never relabeled
+as P2. The unchanged final cold package inventory is pinned before any census is
+produced. After a cold/hot chain completes, changing the selected private replay
+requires a new matching complete current cold/hot chain. The held target must
+remain within sixteen frames and the actually measured tail work. Metadata
+inspection, descriptor writes and repeated tail readback consume the original
+calibration/child budgets; the owner's prelaunch inspection must fit the existing
+60-second coordination allowance. Source tests establish no timing fit.
