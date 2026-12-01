@@ -88,6 +88,14 @@ def adapt(role, code):
              and calibration.get('qualificationSha256')==qual['qualificationSha256']
              and exact(calibration,'calibrationSha256'),'Fresh held physical calibration not verified')
         ops['budget']('stage')""")
+        code = replace(code, """        need(private(stage) and stage['result']['qualificationSha256']==qual['qualificationSha256'] and
+             exact(stage,'requestSha256'),'Actual stage terminal could not be tied to held qualification')""", """        need(private(stage) and set(stage)=={'journalPins','publicationAuthority'}
+             and type(stage.get('journalPins')) is dict
+             and set(stage['journalPins'])=={'qualificationSha256','qualifierInvocationId','stageResultSha256'}
+             and stage['journalPins']['qualificationSha256']==qual['qualificationSha256']
+             and stage['journalPins']['qualifierInvocationId']==qual['qualifierInvocationId']
+             and exact(stage['journalPins'],'stageResultSha256'),
+             'Actual owner metadata stage is not bound to the held qualification and persisted result')""")
     elif role == 'ports':
         code = replace(code, 'def bind_ports(identity,window,check_backup,runtime_env,*,capacity,capacity_watch):', 'def bind_ports(identity,window,check_backup,runtime_env,*,calibrate,capacity,capacity_watch,prepare_qualification,capacity_bundle):')
         code = replace(code, "need(callable(capacity) and callable(capacity_watch),'No exact held capacity implementation')", "need(callable(prepare_qualification) and callable(calibrate) and callable(capacity) and callable(capacity_watch),'No exact held calibration/capacity implementation')")

@@ -191,6 +191,8 @@ def render(evidence,*,source,release,source_manifest,boot_id,parts,reviewed_part
              'Unexpected current verifier dependency')
         dependencies['/opt/proofofwork-api-stage-'+release+'/'+name]=pin
     entry=bind(original(evidence,'entry'))
+    entry=replace(entry,"phases = owner.plan_data(locks.read_authority(N/('phase-plan-'+attempt+'.json'),plan))",
+        "phases = owner.plan_data(locks.read_authority(N/('phase-plan-'+attempt+'.json'),plan),allow_controlled_drain=True)")
     entry=replace(entry,"need(STOCK in path.parents, 'Outside the selected stock stage')","need(STOCK_ROOT in path.parents, 'Outside the selected stock stage')")
     entry=assign(entry,'HERE','Path('+repr(here)+')')
     entry=assign(entry,'MIXED',repr(bundle_inventory_sha256))

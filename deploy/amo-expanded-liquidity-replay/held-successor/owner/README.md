@@ -261,6 +261,16 @@ successful same-source rehearsal measurements. Qualification, stage and size
 observations come from the genuine source-bound timing producer and its
 independent completed readback; generic JSON duration claims are insufficient.
 
+The generated rollback entry and its inner owner both explicitly admit this
+first-rehearsal plan. Production retains the strict default and refuses it.
+The generated cycle consumes the actual owner metadata-stage result: exact
+qualification digest, qualifier invocation and persisted stage-result digest.
+Independent closure reopens that same digest before custody and capacity can
+reach the writer. It does not invent the former subprocess request or terminal.
+The retained-entry and actual `Bundle.stage`/closure regressions exercise these
+boundaries through the compiled cycle; foreign pins, legacy control shapes and
+changed result bytes refuse before writer dispatch and enter restoration.
+
 Completed nonempty rehearsal tails add `coldCompletion` to the protected
 completion selection, pinning `held-cold-completion.json`. The completion reader
 checks its original owner, qualification and physical/PID1 lineage and exposes

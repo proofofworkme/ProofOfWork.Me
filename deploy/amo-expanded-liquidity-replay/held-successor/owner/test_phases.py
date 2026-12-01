@@ -110,17 +110,17 @@ class PhaseTests(unittest.TestCase):
         c.plan_next('drain',self.clock.Clock(100000,1000))
         with self.assertRaises(ValueError):c.plan_next('qualify',self.clock.Clock(103001,2000))
 
-    def exercise(self, bad=False):
+    def exercise(self, bad=False, stage_ops=None):
         seen=[]
         private=lambda **kw:{'publicationAuthority':False,**kw}
         tip={'height':978300,'hash':H}
         hold=private(holdSha256=H,tip=tip)
-        qual=private(rollbackOnly=True,terminalProved=True,holdSha256=H,tip=tip,qualificationSha256=H)
+        qual=private(rollbackOnly=True,terminalProved=True,holdSha256=H,tip=tip,qualificationSha256=H,qualifierInvocationId='c'*32)
         def calibrate(*_):
             seen.append('calibrate')
-            return private(measuredWhileHeld=not bad,tip=tip,holdSha256=H,qualificationSha256=H,calibrationSha256=H)
+            return private(measuredWhileHeld=bad is not True,tip=tip,holdSha256=H,qualificationSha256=H,calibrationSha256=H)
         def stage(*_):
-            seen.append('stage');return private(result={'qualificationSha256':H},requestSha256=H)
+            seen.append('stage');return private(journalPins={'qualificationSha256':H,'qualifierInvocationId':'c'*32,'stageResultSha256':'d'*64})
         def writer(*_):
             seen.append('writer');return private(independentRollbackProofRequired=True,acknowledgementSha256=H)
         def restore(*_):
@@ -133,10 +133,89 @@ class PhaseTests(unittest.TestCase):
              'read_current_capacity':lambda *_:private(fullExactScope=True,available=True,capacitySha256=H,qualificationSha256=H,custodySha256=H),
              'run_writer':writer,'independent_restore_proof':lambda *_:private(proofSha256=H,originalRuntimeSafeToRestore=True,independentNoCommitObserved=True),
              'restore_exact_incumbent':restore,'record_reconciliation_needed':lambda *_:seen.append('reconcile')}
-        if bad:
+        if stage_ops is not None:
+            ops['stage_frames'],ops['close_stage']=stage_ops
+        if isinstance(bad,str):
+            with self.assertRaisesRegex(ValueError,bad):self.cycle.complete_inside_window(ops)
+        elif bad:
             with self.assertRaisesRegex(ValueError,'Fresh held'):self.cycle.complete_inside_window(ops)
         else:self.assertTrue(self.cycle.complete_inside_window(ops)['runtimeRestored'])
         return seen
+
+    def current_stage_ports(self, *, mutate=None, tamper_result=False):
+        # Execute the actual Bundle.stage/close and adapted BoundCycle boundary.
+        # Only payload/OS custody I/O is inert; returned control shapes are real.
+        b=runpy.run_path(str(HERE.parent/'native-admission/test_bundle.py'))['b']
+        bindings=original('bind');records={};events=[]
+        obj=b.Bundle.__new__(b.Bundle)
+        obj.profile=b.PROFILE if hasattr(b,'PROFILE') else b.BINDING['profile']
+        obj.current_qsha=H;obj.qualifier_inv='c'*32;obj.folder=Path('/fixture-stage')
+        obj.deadline=lambda:100;obj.runtime=object();obj.fence=lambda:True
+        obj.read_q=lambda p,g:{'tip':p['tip'],'holdSha256':p['holdSha256']}
+        obj.open_tail=lambda:None;obj.prefix=lambda:None
+        def write(name,value):
+            records[name]=copy.deepcopy(value)
+            return hashlib.sha256(b.canonical(value)).hexdigest()
+        obj.write=write
+        result={'format':'pow-amo-rehearsal-stage-complete-v1','qualificationSha256':H,
+                'custodySha256':H,'custodyEvidenceSha256':'b'*64,'publicationAuthority':False}
+        class Stage:
+            def __init__(self,**kw):
+                self.kw=kw
+                if kw['qualification_sha256']!=H or not kw['guard']():raise ValueError('Fixture stage scope')
+            def prepare(self):events.append('prepare');return dict(result)
+        class Fence:
+            def __init__(self,**kw):self.check=kw['owner_guard']
+            def close(self):events.append('fence-close')
+        def close_stage(**kw):
+            if kw['result']!=result or not kw['guard']():raise ValueError('Fixture independent custody')
+            events.append('independent-close');return dict(result,independentCustodyVerified=True)
+        b.rehearsal_prepared_stage.PreparedStage=Stage
+        b.rehearsal_prepared_stage.close_stage=close_stage
+        b.held_fence.HeldFence=Fence
+        def read(path,pin):
+            value=copy.deepcopy(records[path.name])
+            if tamper_result:value['custodySha256']='e'*64
+            if hashlib.sha256(b.canonical(value)).hexdigest()!=pin:raise ValueError('Stage result bytes changed')
+            return value
+        b.document=read
+        bound=bindings.BoundCycle.__new__(bindings.BoundCycle)
+        bound.m={'stage':obj.stage,'close':obj.close};bound.pre_writer=lambda phase:True
+        bound.writer_material_present=lambda:False;bound.calibration={'actual-test-calibration':True}
+        bound.held=lambda hold,window,phase:{'tip':hold['tip'],'holdSha256':hold['holdSha256']}
+        def stage(hold,qual,window):
+            bound.qualification=qual
+            value=bound.stage_frames(hold,qual,window)
+            self.assertEqual(records['held-prepared-stage.json'],result)
+            if mutate:mutate(value)
+            return value
+        return (stage,bound.close_stage),events
+
+    def test_actual_bundle_stage_and_pinned_close_reach_compiled_writer_then_restore(self):
+        ports,events=self.current_stage_ports()
+        sequence=self.exercise(stage_ops=ports)
+        self.assertEqual(events,['prepare','independent-close','fence-close'])
+        self.assertIn('writer',sequence);self.assertEqual(sequence[-1],'restore')
+
+    def test_actual_stage_foreign_or_legacy_control_refuses_before_close_and_writer(self):
+        mutations=(lambda v:v['journalPins'].update(qualificationSha256='f'*64),
+                   lambda v:v['journalPins'].update(qualifierInvocationId='f'*32),
+                   lambda v:v['journalPins'].update(stageResultSha256='bad'),
+                   lambda v:v['journalPins'].update(requestSha256=H),
+                   lambda v:v.update(publicationAuthority=True),
+                   lambda v:(v.clear(),v.update(result={'qualificationSha256':H},requestSha256=H,publicationAuthority=False)))
+        for mutation in mutations:
+            with self.subTest(mutation=mutation):
+                ports,events=self.current_stage_ports(mutate=mutation)
+                sequence=self.exercise(bad='Actual owner metadata stage',stage_ops=ports)
+                self.assertEqual(events,['prepare']);self.assertNotIn('writer',sequence)
+                self.assertEqual(sequence[-1],'restore')
+
+    def test_actual_persisted_stage_drift_refuses_before_writer_and_restores(self):
+        ports,events=self.current_stage_ports(tamper_result=True)
+        sequence=self.exercise(bad='Stage result bytes changed',stage_ops=ports)
+        self.assertEqual(events,['prepare']);self.assertNotIn('writer',sequence)
+        self.assertEqual(sequence[-1],'restore')
 
     def test_cycle_calibration_precedes_stage_and_writer(self):
         sequence=self.exercise()

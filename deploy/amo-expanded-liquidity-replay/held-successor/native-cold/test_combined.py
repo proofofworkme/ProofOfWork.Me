@@ -3,7 +3,7 @@
 Uses synthetic review identities and no native jobs/claims. Generated source is
 written only to a tiny isolated fixture tree to exercise actual scoped imports.
 """
-import ast,base64,hashlib,json,os,runpy,shutil,subprocess,tempfile
+import ast,base64,hashlib,json,os,runpy,shutil,subprocess,tempfile,types
 from pathlib import Path
 HERE=Path(__file__).resolve().parent;REPO=HERE.parents[3];ROOT=HERE.parent.parent
 BASE=Path('/data/amo-implementation-tests-20261201-xm9w4mzq');EVIDENCE=BASE/'combined-inputs'
@@ -16,6 +16,55 @@ HOT=load(HERE.parent/'native-hot/production_render.py');CR=load(HERE.parent/'nat
 CONTROL=load(HERE.parent/'activation/control_render.py');RT=load(HERE/'rehearsal_tail_render.py')
 LOCAL=load(HERE.parent/'owner/local_review.py');OWNER=load(HERE.parent/'owner/native_render.py')
 HR=load(HERE.parent/'native-hot/held_render.py');ROLLBACK=load(HERE.parent/'native-admission/render.py')
+
+def check_owner_entry(files):
+    """Execute the actual rendered entry with only external ports replaced."""
+    def module(name):
+        out=types.ModuleType('fixture_'+name);exec(compile(files[name+'.py'],'<actual-generated-'+name+'>','exec'),vars(out));return out
+    entry=module('owner_entry');owner=module('owner_owning');driver=module('owner_driver');backup=module('owner_backup')
+    allocations={'drain':240000,'qualify':1320000,'calibrate':2760000,'stage':300000,'size':750000,'transaction':4530000,'restore':900000}
+    plan={'format':'pow-amo-first-rehearsal-phase-plan-v1','releaseId':owner.RELEASE,'sourceManifestSha256':owner.SOURCE,
+        'allocationsMs':allocations,'measurements':{k:{'evidenceSha256':'1'*64,'observedMs':allocations[k]-10000,'marginMs':10000,'upperBoundMs':allocations[k]}for k in ('qualify','stage','size')},'publicationAuthority':False}
+    plan['measurements']['drain']={'kind':'deadline-controlled-first-drain-v1','evidenceSha256':'2'*64,'sourceManifestSha256':owner.SOURCE,'deadlineMs':240000,'completionMeasured':False,'publicationAuthority':False}
+    # This same parser is used by production without the rollback-only option.
+    try:owner.plan_data(plan)
+    except ValueError:pass
+    else:raise AssertionError('Production-strict parser accepted first-drain bootstrap')
+    attempt='amo-250k-fixture';request='3'*64;approval='4'*64;plan_pin='5'*64;supervisor='6'*64;runtime='7'*64;inv='8'*32;now=1000000
+    window={'format':'pow-amo-held-owner-window-v2','releaseId':owner.RELEASE,'sourceManifestSha256':owner.SOURCE,
+        'supervisorSha256':supervisor,'phasePlanSha256':plan_pin,'attempt':attempt,'ownerApprovalMessageId':'Sentinel_'+'9'*32,
+        'notBeforeMs':now-1,'notAfterMs':now+sum(allocations.values())+100,'maxPlannedUnavailableMs':sum(allocations.values()),
+        'databaseBudgetMs':4500000,'rehearsalOnly':True,'publicationAuthority':False}
+    events=[];bundle=object();folder=entry.N/('held-rehearsal-'+inv)
+    def authority(path,pin):
+        events.append(('authority',path.name,pin))
+        if path.name=='phase-plan-'+attempt+'.json':assert pin==plan_pin;return plan
+        assert path.name=='owner-window-'+attempt+'.json' and pin==approval;return window
+    driver.root_scope=lambda value:folder if value==inv else None
+    backup.clock=lambda:(now,2000000);backup.observe_stock_next_backup=lambda:(window['notAfterMs']+86400000)//1000
+    def run_window(**kw):
+        events.append(('run_window',));assert kw['capacity_bundle'] is bundle and kw['inv']==inv and kw['modules'] is modules
+        assert kw['approval_sha']==approval and kw['plan_sha']==plan_pin and kw['supervisor_sha']==supervisor
+        return {'fixtureOnly':True,'publicationAuthority':False}
+    owner.run_window=run_window
+    ports=types.SimpleNamespace(capacity_ports=lambda **kw:{'runtime_env':kw['runtime_env']})
+    def open_bundle(**kw):
+        events.append(('bundle',));assert kw['ports']['owner_host'] is host and kw['request_sha256']==request;return bundle
+    host=object();modules={'owning':owner,'driver':driver,'locks':types.SimpleNamespace(read_authority=authority),
+        'backup':backup,'ports':ports,'host':host,'mixed':types.SimpleNamespace(open_bundle=open_bundle),
+        'dry':types.SimpleNamespace(read_request=lambda key:{'tip':{'height':978300,'hash':'a'*64}})}
+    entry.os=types.SimpleNamespace(path=types.SimpleNamespace(lexists=lambda _:False),environ={})
+    entry.runtime_environment=lambda env:{'fixtureOnly':True}
+    def installed(pin):assert pin==runtime;events.append(('installed',));return modules,supervisor
+    def authenticated(_host,value):assert value==inv;events.append(('authenticated',))
+    result=entry.perform(['run',runtime,request,attempt,approval,plan_pin],open_installed=installed,
+        authenticate=authenticated,read_stage=lambda *args:28,environ={'INVOCATION_ID':inv})
+    assert result['fixtureOnly'] and events[-1]==('run_window',) and ('bundle',) in events
+    before=list(events);result=entry.perform(['verify',runtime,request],open_installed=installed,
+        authenticate=lambda *_:(_ for _ in ()).throw(AssertionError('Verify attempted owner authentication')),
+        read_stage=lambda *args:28,environ={})
+    assert result['publicationAuthority'] is False and events[len(before):]==[('installed',)]
+    return {'actualRenderedPerform':True,'firstDrainReachedRunWindow':True,'productionDefaultRefused':True,'verifyHasNoOwnerEffects':True}
 
 def main():
     assert os.getuid()==0 and EVIDENCE.is_dir() and BASE.is_dir()
@@ -83,6 +132,7 @@ def main():
     pins={k:sha(C['inventory'](v)) for k,v in parts.items()}
     owner=OWNER['render'](EVIDENCE,source=source,release=release,source_manifest=manifest,boot_id=boot,parts=parts,reviewed_parts=pins,
         stage_members={**stage_members,**rollback['operations']},bundle_files=rollback['bundle'],bundle_inventory_sha256=rollback['bundleInventorySha256'])
+    owner_entry_check=check_owner_entry(owner['owner'])
     for row in [*controllers['controllers'].values(),controllers['restorePlan']]:
         assert owner['operations'][row['path']]==row['bytes'],'Actual owner controller closure differs from admission'
     rollback_files={**rollback['bundle'],'RUNTIME.sha256':C['inventory'](rollback['bundle'])}
@@ -112,7 +162,7 @@ def main():
         result={'format':'amo-combined-source-composition-fixture-v1','fixtureOnly':True,'syntheticReviewIdentity':True,
             'packages':{k:{'members':len(v)-1,'bytes':sum(len(b) for b in v.values()),'inventorySha256':sha(v['RUNTIME.sha256'])} for k,v in packages.items()},
             'nodeRuntimeSha256':final['production']['nodeRuntimeSha256'],'productionInspectorSha256':sha(final_node['inspect-entry.mjs']),
-            'actualScopedImports':True,'nativeJobsStarted':False,'publicationAuthority':False}
+            'ownerEntryCheck':owner_entry_check,'actualScopedImports':True,'nativeJobsStarted':False,'publicationAuthority':False}
         print(json.dumps(result,sort_keys=True))
     finally:
         assert temporary.parent==BASE/'tmp' and temporary.resolve()==temporary and temporary.name.startswith('combined-source-');shutil.rmtree(temporary)
