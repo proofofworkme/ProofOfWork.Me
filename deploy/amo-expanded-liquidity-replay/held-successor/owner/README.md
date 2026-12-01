@@ -20,6 +20,15 @@ The current native provider binding requires the exact protected successor repla
 The historical v4 selection still requires its original direct successor. A new v5 selection adds `sourceReview` with format `pow-amo-reviewed-source-delta-v1`, the exact original `ancestorCommit` and `ancestorTree`, and a `changes` map of each path to `oldSha256` and `newSha256` (a new file has null old digest). The independently pinned selection must cover the complete Git delta, within the AMO verifier and named documentation/test scope. The reviewer reopens the original ancestor tree, every old/new byte digest, the exact current commit/tree and complete stock verifier inventory. An unrelated or dirty checkout, missing delta, runtime path, altered ancestor or source mismatch refuses. Ancestry alone supplies no authority. This source review never authorizes staging, services, rehearsal, publication or protocol writes.
 
 
+The first private attempt under source `8d46d330` stopped before database
+sessions or native-frame reads because the generic private-control reader
+rejected the deployed RPC configuration's protected 0640 mode. The fixed-path
+RPC reader accepts only `/etc/proofofwork-api/bitcoin-rpc.env`, owned by root:root
+with mode 0600 or 0640. It uses one no-follow descriptor, a 1 MiB bound, repeated
+byte reads and stable file/ancestor identities; it emits no configuration bytes
+or content digest. Preparation, generation verification and timing use this
+reader. Private receipts and caller-selected controls still require 0600.
+
 ## Current native hot comparator
 
 This renderer prepares the real bounded PG16 seed and UPDATE/INSERT comparator for

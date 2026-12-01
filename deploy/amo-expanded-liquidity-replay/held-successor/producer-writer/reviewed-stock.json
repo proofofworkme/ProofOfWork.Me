@@ -1,6 +1,6 @@
 {
   "extension.sql": "76ea401c95a3d3fa0c32f377e40593c89d89c591e88fbbb0ebbc8276715aafdf",
-  "held-successor/native-provider/replay.mjs": "dc0d24edf2b2a1c0eb7ba52a34e056f7975bfcdaca0f277b39614d780414eeeb",
+  "held-successor/native-provider/replay.mjs": "7e4126e2593fa5b3c511df928e146c309cd4f61bcda5adad38ba6c309cc7bb22",
   "held-successor/native-provider/sessions.mjs": "5c34e415d0aaa8d83eee592d06851db2f7e35b2cd4c4b0d2e5fa3d21b89e3c1c",
   "held-successor/producer-writer/held-wire.mjs": "cf92ce6b0b70c60f88c0ecd33332ac729bc0f736463f1725bd58a8bd3bb05eb6",
   "held-successor/producer-writer/native-prefix.mjs": "98c05e05cfc8a4a15b85cc1ed8052c0fa8e467f9123c659fe7cc7d687067973a",

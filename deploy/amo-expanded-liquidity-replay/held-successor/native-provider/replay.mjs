@@ -98,6 +98,32 @@ export function protectedBytes(name,expected,max,privateFile=false){
 }
 function readUnpinnedControl(name,max){parents(name);const s=fs.lstatSync(name);assert(s.isFile()&&s.uid===0&&s.gid===0&&s.nlink===1&&(s.mode&0o7777)===0o600&&s.size>0&&s.size<=max,'unprotected control');
  const raw=fs.readFileSync(name);return protectedBytes(name,sha(raw),max,true);}
+// The deployed RPC configuration has its own fixed custody contract. It is not
+// a private receipt or caller-selected control, and never emits its bytes/pin.
+export function readRpcConfiguration(){
+ assert(arguments.length===0,'RPC configuration path is fixed');
+ const name='/etc/proofofwork-api/bitcoin-rpc.env',max=1024**2;
+ const parentState=()=>{const out=[];for(let p=path.dirname(name);;p=path.dirname(p)){
+  const s=fs.lstatSync(p,{bigint:true});
+  assert(s.isDirectory()&&s.uid===0n&&!(s.mode&0o022n)&&fs.realpathSync(p)===p,'unprotected RPC configuration parent');
+  out.push([p,stable(s)]);if(p==='/')return out;
+ }};
+ const beforeParents=parentState();
+ const fd=fs.openSync(name,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK|fs.constants.O_NOATIME);
+ try{
+  const before=fs.fstatSync(fd,{bigint:true}),mode=before.mode&0o7777n;
+  assert(before.isFile()&&before.uid===0n&&before.gid===0n&&before.nlink===1n&&
+   (mode===0o600n||mode===0o640n)&&before.size>0n&&before.size<=BigInt(max),'RPC configuration custody differs');
+  const read=()=>{const raw=Buffer.alloc(Number(before.size)),extra=Buffer.alloc(1);let offset=0;
+   while(offset<raw.length){const count=fs.readSync(fd,raw,offset,raw.length-offset,offset);assert(count>0,'RPC configuration read was short');offset+=count;}
+   assert(fs.readSync(fd,extra,0,1,raw.length)===0,'RPC configuration grew during read');return raw;
+  };
+  const raw=read();assert(raw.equals(read()),'RPC configuration bytes changed');
+  assert(equal(stable(before),stable(fs.fstatSync(fd,{bigint:true})))&&
+   equal(stable(before),stable(fs.lstatSync(name,{bigint:true})))&&equal(beforeParents,parentState()),'RPC configuration identity changed');
+  return raw;
+ }finally{fs.closeSync(fd);}
+}
 function directory(name){parents(name+'/member');const s=fs.lstatSync(name);assert(s.uid===0&&s.gid===0&&(s.mode&0o7777)===0o700,'private native directory required');}
 function command(bin,args,max=1024**2){return execFileSync(bin,args,{encoding:'utf8',timeout:45000,maxBuffer:max,env:ENV,cwd:'/',stdio:['ignore','pipe','pipe']});}
 function oneJournal(terms){const rows=command('/usr/bin/journalctl',['--quiet','--no-pager','--all','-o','json','-n','2','_UID=0',...terms],256*1024).trim().split('\n').map(x=>JSON.parse(x));assert.equal(rows.length,1,'ambiguous native terminal');return rows[0];}
@@ -200,7 +226,7 @@ async function produce(c,planSha,continuation){
  assert(command('/usr/bin/systemctl',['show',c.s.unit,'--value','-p','InvocationID'],4096).trim()===inv,'native unit invocation differs');
  process.stdout.write(canonical({phase:'amo-current-native-preparation-start',bindingSha256:c.bindingSha,planSha256:planSha,invocationId:inv,qualified:false,publicationAuthority:false}));
  const {openQualificationSessions}=await import(pathToFileURL(c.s.stage+'/deploy/amo-expanded-liquidity-replay/held-successor/native-provider/sessions.mjs'));
- const configuration=readUnpinnedControl('/etc/proofofwork-api/bitcoin-rpc.env',1024**2),rpc=c.pf.coreRpc(parseEnv(configuration.toString()));
+ const configuration=readRpcConfiguration(),rpc=c.pf.coreRpc(parseEnv(configuration.toString()));
  const sessions=await openQualificationSessions();let preparation,failed=false;
  try{
   const options={...sessions,rpc,sources:c.sources,selected:plan.tip,
@@ -285,7 +311,7 @@ async function generation(c,run){
     sourceBinding:c.binding.sourceBinding,databaseIdentity:db,checkDeadline});
    const hotReadWork=await verifyGenerationHot(sessions.client,checkDeadline);
    const observedIndex=await c.pf.readIndexTip(sessions.client);
-   const config=readUnpinnedControl('/etc/proofofwork-api/bitcoin-rpc.env',1024**2),rpc=c.pf.coreRpc(parseEnv(config.toString()));
+   const config=readRpcConfiguration(),rpc=c.pf.coreRpc(parseEnv(config.toString()));
    const chain=await rpc('getblockchaininfo',[]),observedCore={height:chain.blocks,hash:chain.bestblockhash};
    assert(chain.chain==='main'&&chain.initialblockdownload===false&&Number.isSafeInteger(chain.blocks)&&
     observedIndex.height>=p.selected.height&&observedIndex.height-p.selected.height<=c.policy.maxContinuationBlocks&&
@@ -343,7 +369,7 @@ async function preparationTiming(c,planSha){
   await guard();return {rows,header:opened.header,terminal:opened.terminal,resultSha256:opened.resultSha256,publicationAuthority:false};
  };
  const sessions=await openQualificationSessions();let result,failed=false;
- try{result=await measurePreparationTiming({...sessions,rpc:c.pf.coreRpc(parseEnv(readUnpinnedControl('/etc/proofofwork-api/bitcoin-rpc.env',1024**2).toString())),
+ try{result=await measurePreparationTiming({...sessions,rpc:c.pf.coreRpc(parseEnv(readRpcConfiguration().toString())),
   sources:c.sources,preparationSource:{sha256:c.binding.sourceBinding.sourceManifestSha256,verify:async()=>{await guard();return c.binding.sourceBinding.sourceManifestSha256;}},
   previousReader:reader(plan.previous),currentReader:reader(plan.current),censusReader,verifyObserver:guard});}
  catch(error){failed=true;throw error;}finally{await closeOwnedSessions(sessions,failed);}

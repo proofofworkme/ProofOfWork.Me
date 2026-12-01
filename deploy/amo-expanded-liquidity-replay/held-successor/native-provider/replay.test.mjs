@@ -1,8 +1,9 @@
-import test from 'node:test';
+import test,{mock} from 'node:test';
+import fs from 'node:fs';
 import {createHash} from 'node:crypto';
 const sha256=b=>createHash('sha256').update(b).digest('hex');
 import assert from 'node:assert/strict';
-import {validateBinding,validatePlan,validateContinuationPlan,validateTimingPlan,preparationResult,terminalMessage,checkTerminals,selectSlice,stageTimingInput,canonical,NODE,progressMessage,refusalDiagnostic,closeOwnedSessions} from './replay.mjs';
+import {validateBinding,validatePlan,validateContinuationPlan,validateTimingPlan,preparationResult,terminalMessage,checkTerminals,selectSlice,stageTimingInput,canonical,NODE,progressMessage,refusalDiagnostic,closeOwnedSessions,readRpcConfiguration,protectedBytes} from './replay.mjs';
 import {AMO_REPLAY_POLICY as policy} from '../../limits.mjs';
 const h=n=>n.toString(16).padStart(64,'0'), id=n=>n.toString(16).padStart(32,'0');
 const source={sourceCommit:'b'.repeat(40),sourceTree:'c'.repeat(40),baselineCommit:'2084747c3f8c2a9928b0698254641b312edf1d1d',
@@ -132,4 +133,62 @@ test('owned cleanup refusal preserves the original failure and remains observabl
  assert.equal(records.length,1);assert.equal(records[0].phase,'amo-current-native-cleanup-refused');assert.equal(records[0].errorCode,'EPIPE');
  assert.equal(JSON.stringify(records).includes('private'),false);
  await assert.rejects(()=>closeOwnedSessions(sessions,false),error=>error===cleanup);
+});
+
+// Only the filesystem boundary is synthetic; exercise the actual fixed reader
+// without creating files, opening credentials or issuing RPC/database requests.
+function rpcFixture(options,run){
+ const name='/etc/proofofwork-api/bitcoin-rpc.env',body=Buffer.from('fixture-only-no-live-credentials'),calls={opens:0,closes:0,reads:0,parents:0};
+ const base={dev:1n,ino:10n,mode:0o100640n,uid:0n,gid:0n,nlink:1n,size:BigInt(body.length),ctimeNs:20n,mtimeNs:21n};
+ const file={...base,...options.file};let fstats=0;
+ const stat=(value,kind,big)=>({...Object.fromEntries(Object.entries(value).map(([k,v])=>[k,big?v:Number(v)])),isFile:()=>kind==='file',isDirectory:()=>kind==='directory'});
+ const mocks=[
+  mock.method(fs,'lstatSync',(p,o={})=>{
+   if(p===name)return stat({...file,...options.pathSwap},options.kind??'file',o.bigint);
+   assert(['/etc/proofofwork-api','/etc','/'].includes(p));calls.parents++;
+   const changed=options.parentSwap&&calls.parents>3?{ino:99n}:{};
+   return stat({...base,ino:p.length===1?1n:BigInt(p.length),size:4096n,mode:0o40750n,gid:1000n,...options.parent,...changed},options.parentKind??'directory',o.bigint);
+  }),
+  mock.method(fs,'realpathSync',p=>options.parentSymlink?p+'/elsewhere':p),
+  mock.method(fs,'openSync',(p,flags)=>{assert.equal(p,name);assert.equal(flags,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK|fs.constants.O_NOATIME);calls.opens++;
+   if(options.symlink)throw Object.assign(new Error('symbolic link refused'),{code:'ELOOP'});return 71;}),
+  mock.method(fs,'fstatSync',(fd,o)=>{assert.equal(fd,71);assert.equal(o.bigint,true);fstats++;
+   return stat({...file,...(fstats>1?options.fdSwap:{})},options.kind??'file',true);}),
+  mock.method(fs,'readSync',(fd,buffer,offset,length,position)=>{
+   assert.equal(fd,71);assert(length<=1024**2);calls.reads++;
+   if(options.readError)throw Object.assign(new Error('fixture read refused'),{code:'EIO'});
+   if(position>=body.length){if(options.grew){buffer[offset]=1;return 1;}return 0;}
+   if(options.short)return 0;
+   const count=Math.min(length,body.length-position,options.partial?3:Infinity);body.copy(buffer,offset,position,position+count);
+   if(options.changed&&calls.reads>2)buffer[offset]^=1;return count;
+  }),
+  mock.method(fs,'closeSync',fd=>{assert.equal(fd,71);calls.closes++;})
+ ];
+ try{return run(calls,body,name);}finally{for(const m of mocks)m.mock.restore();}
+}
+test('fixed RPC reader accepts only protected root configuration and closes its single descriptor',()=>{
+ for(const mode of [0o100600n,0o100640n])rpcFixture({file:{mode},partial:true},(calls,body)=>{
+  assert.deepEqual(readRpcConfiguration(),body);assert.equal(calls.opens,1);assert.equal(calls.closes,1);assert(calls.reads>4);
+ });
+ assert.throws(()=>readRpcConfiguration('/caller/config'),/path is fixed/);
+});
+test('fixed RPC reader refuses unsafe metadata, parent/path races and bounded read changes',()=>{
+ const cases=[...[0o100644n,0o100660n,0o104600n].map(mode=>({file:{mode}})),
+  {file:{uid:1000n}},{file:{gid:1000n}},{file:{nlink:2n}},{file:{size:0n}},{file:{size:1048577n}},
+  {kind:'directory'},{symlink:true},{parent:{uid:1000n}},{parent:{mode:0o40770n}},
+  {parentKind:'file'},{parentSymlink:true},{parentSwap:true},{pathSwap:{ino:99n}},
+  {pathSwap:{mode:0o100600n}},{fdSwap:{ctimeNs:99n}},{short:true},{grew:true},{changed:true},{readError:true}];
+ for(const options of cases)rpcFixture(options,calls=>{
+  let refusal;try{readRpcConfiguration();}catch(error){refusal=error;}
+  assert(refusal,'unsafe configuration was admitted');
+  assert.equal(calls.opens,options.parent||options.parentKind||options.parentSymlink?0:1);
+  assert.equal(calls.closes,calls.opens-(options.symlink?1:0));
+  assert.equal(String(refusal).includes('fixture-only-no-live-credentials'),false);
+ });
+});
+test('RPC mode exception does not relax private receipt custody',()=>{
+ rpcFixture({},(calls,body,name)=>{
+  assert.throws(()=>protectedBytes(name,sha256(body),1024**2,true),/native file custody differs/);
+  assert.equal(calls.reads,0);assert.equal(calls.opens,1);assert.equal(calls.closes,1);
+ });
 });
