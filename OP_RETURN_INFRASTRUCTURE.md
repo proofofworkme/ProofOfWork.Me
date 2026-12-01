@@ -86,6 +86,27 @@ canonical faults, service identity changes and resource-floor failures refuse
 immediately. This observation budget does not extend the replay, native job,
 maintenance or publication deadlines.
 
+The live worker also has a typed `canonical-tip-deferred` state when Core
+advances during a canonical pass. Its nonempty diagnostic is not sufficient
+evidence of either a real fault or a safe retry. The preparation observer takes
+one fixed uncached `/health` sample after a cached deferred observation or a
+clean one-block idle gap, then, only if either state persists, reads a fixed
+read-only projection of
+`proof_indexer.meta`'s `worker:lastRun`. It requires the typed retained-prior-tip
+record, exact before/index and after/Core hashes, a single-block advance,
+matching worker diagnostics and last-success time, a bounded scheduled retry,
+and the existing canonical, pending, freshness and zero-failure guards.
+For the brief successful-idle polling gap, the source-bound durable readiness
+reader must instead verify the actual prior checkpoint, matching current and
+durable replay commitments, pending readiness and exact summary/index identity.
+An idle label alone cannot establish this proof. Both cases can only wait for
+readiness; neither grants it at the new tip.
+Missing, stale or mismatched evidence refuses preparation. The uncached sample
+and metadata query consume the existing health deadline; they do not restart
+it. An HTTP 503 response is only input to the strict readiness classifier, never
+successful readiness. Bounded refusal diagnostics retain the failure class and
+last scalar observation without copying private configuration or raw payloads.
+
 Prepared payloads are generated on the VPS during the authenticated corrected
 native-wire pass. The ordered chunk census records actual present-chunk versions
 and missing chunks; it also binds deterministic gzip payload bytes and their
@@ -149,6 +170,21 @@ production cutover duration. No successful complete held rehearsal has yet
 been established from retained evidence. Final approval must cover a bounded
 rehearsal gate before a separate production window; preparation alone leaves
 that gate unsatisfied.
+
+The source-0706 private P0 attempt selected block 978320 and was stopped by
+its health supervisor after 872.049 seconds. Its last physical progress covered
+720 prefix frames and 35,919,912,414 bytes; peak native memory was
+1,589,837,824 bytes. At the same time, the production journal recorded a
+zero-failure `canonical-tip-deferred` transition from 978339 to 978340. The
+failed health child's diagnostics were not retained, so that journal does not
+prove its exact thrown assertion. Independent closure confirmed both owned
+backends and cgroups gone and healthy exact-tip readback. These partial results
+remain failed historical evidence, not a completed preparation or capacity
+measurement. The retained supervisor receipt under
+`/data/amo-implementation-tests-20261201-xm9w4mzq/private-v2-plan-0706b2a9d105-20261201T134244Z/prepare-supervisor-20261201T140514Z.json`
+has digest `a3bd54f5fde88a1e9c266cb24831809a70daa9e204fdebf94fe40a1228473c96`;
+the separate closure receipt has digest
+`dc2705c885586825a5321fde5ee5a1456499170bc16fc3c32896033cae6793a5`.
 
 This source preparation changes no declaration, face, fee, registry, wallet
 signature, pending/confirmed rule, accounting rule, homepage entry, shared

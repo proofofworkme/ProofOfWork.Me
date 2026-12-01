@@ -8,6 +8,7 @@ import {isBuiltin,createRequire} from 'node:module';
 import {hostname,loadavg} from 'node:os';
 import {pathToFileURL,fileURLToPath} from 'node:url';
 import {promisify,isDeepStrictEqual as equal} from 'node:util';
+import {exactWorkAmoV8WorkerLastSuccessReadiness} from '../../server/work-amo-v8-worker-readiness.mjs';
 const exec=promisify(execFile),sha=b=>createHash('sha256').update(b).digest('hex');
 const G=1024**3,M=1024**2,env={PATH:'/usr/local/bin:/usr/bin:/bin',LC_ALL:'C',TZ:'UTC'};
 const workspace='/data/amo-implementation-tests-20261201-xm9w4mzq',root=workspace+'/source';
@@ -94,52 +95,158 @@ function resources(){
 }
 // /health/live availability is separate from exact-tip worker/summary readiness.
 // Only the observed one-block transition with clean canonical and pending state
-// may wait up to the documented two-cadence 600s freshness ceiling; failures,
+// and independently authenticated prior-idle proofs or canonical-tip deferrals
+// may wait up to the
+// documented two-cadence 600s freshness ceiling; failures,
 // pressure and service changes never receive this grace (infrastructure policy).
-export function classifySizingHealth(v){
+const healthFailures=new WeakMap(),healthTransports=new WeakMap();
+const deferredPhases=['pending-stage-preflight','exact-core-tip-read','confirmed-relational-replay-audit','confirmed-index-tip-lag','pending-relational-replay-audit','pending-confirmed-tip-lag'];
+export function classifySizingHealth(v,{workerAdvance,nowMs=Date.now()}={}){
  const c=v?.checks,i=c?.index,w=c?.worker,n=c?.node,s=i?.summarySnapshot;
+ const deferred=w?.phase==='canonical-tip-deferred',idle=w?.phase==='idle'&&v?.ok===false;
+ if(idle){
+  const d=workerAdvance,m=d?.worker,at=Date.parse(d?.observedAt),updated=Date.parse(d?.updatedAt),success=Date.parse(m?.lastSuccessAt);
+  assert(d?.database==='proof_indexer'&&d.role==='postgres'&&d.readOnly==='on'&&d.tempFileLimit==='0'&&
+   m?.network==='livenet'&&m.state==='idle'&&m.ok===true&&(m.error===undefined||m.error==='')&&w.error===''&&m.consecutiveFailures===0&&
+   m.lastSuccessAt===w.lastSuccessAt&&Number.isFinite(success)&&success<=updated&&updated<=at&&at-success<=w.maxAgeMs&&
+   Number.isFinite(nowMs)&&Number.isFinite(at)&&at<=nowMs+1000&&nowMs-at<=60000&&
+   n?.tipHeight===i?.indexedThroughBlock+1&&hash(n.bestBlockHash)&&n.bestBlockHash!==i.checkpointHash&&
+   s?.ok===true&&s.indexedThroughBlock===i.indexedThroughBlock&&s.blockHash===i.checkpointHash&&
+   w.ok===false&&w.proofReady===false&&i.ok===false&&w.proofSource==='idle-confirmed-replay',
+   'idle prior checkpoint witness differs');
+  const prior=exactWorkAmoV8WorkerLastSuccessReadiness({network:'livenet',worker:m},{network:'livenet',tipHash:i.checkpointHash,tipHeight:i.indexedThroughBlock});
+  assert(prior.ready===true&&prior.pendingReady===true&&prior.failureActive===false&&prior.proofSource==='idle-confirmed-replay','idle prior replay proof differs');
+ }else if(deferred){
+  const d=workerAdvance,m=d?.worker,a=m?.coreTipAdvance,b=a?.before,t=a?.after;
+  const at=Date.parse(d?.observedAt),updated=Date.parse(d?.updatedAt),start=Date.parse(m?.deferredAt),next=Date.parse(m?.nextRetryAt);
+  assert(d?.database==='proof_indexer'&&d.role==='postgres'&&d.readOnly==='on'&&d.tempFileLimit==='0'&&
+   m?.network==='livenet'&&m.state===w.phase&&m.ok===false&&m.retrying===true&&m.consecutiveFailures===0&&
+   m.lastSuccessAt===w.lastSuccessAt&&Number.isFinite(Date.parse(m.lastSuccessAt))&&Date.parse(m.lastSuccessAt)<=start&&m.error===w.error&&a?.retainedPriorTip===true&&deferredPhases.includes(a.phase)&&
+   Number.isSafeInteger(b?.height)&&b.height>0&&Number.isSafeInteger(t?.height)&&t.height===b.height+1&&
+   hash(b.blockHash)&&hash(t.blockHash)&&b.blockHash!==t.blockHash&&
+   b.height===i?.indexedThroughBlock&&b.blockHash===i.checkpointHash&&t.height===n?.tipHeight&&t.blockHash===n.bestBlockHash&&
+   m.error===`Proof index worker deferred after Core advanced from ${b.height}:${b.blockHash} to ${t.height}:${t.blockHash}.`&&
+   Number.isSafeInteger(m.retryDelayMs)&&m.retryDelayMs>=1000&&m.retryDelayMs<=300000&&
+   Number.isFinite(nowMs)&&Number.isFinite(at)&&at<=nowMs+1000&&nowMs-at<=60000&&
+   Number.isFinite(start)&&start<=updated&&updated<=at&&at-start>=0&&at-start<=w.maxAgeMs&&next-start===m.retryDelayMs&&
+   v.ok===false&&w.ok===false&&w.proofReady===false&&i.ok===false,
+   'canonical tip deferral witness differs');
+ }else assert(workerAdvance===undefined,'unexpected canonical tip deferral witness');
  assert(v?.available===true&&c?.database?.ok===true&&n?.ok===true&&i?.available===true&&i?.complete===true&&
   i?.checkpointCanonical===true&&i?.canonicalState?.ok===true&&i.canonicalState.fault?.active!==true&&
   i.canonicalState.rebuild?.active===false&&i.canonicalState.rebuild.status==='complete'&&
-  w?.error===''&&w.consecutiveFailures===0&&w.containment?.active===false&&
+  (deferred||w?.error==='')&&w.consecutiveFailures===0&&w.containment?.active===false&&
   Number.isFinite(w.ageMs)&&w.ageMs>=0&&Number.isSafeInteger(w.maxAgeMs)&&w.maxAgeMs>0&&w.maxAgeMs<=600000&&w.ageMs<=w.maxAgeMs&&w.pendingEvents?.ok===true&&w.pendingEvents.status?.ok===true,
   'production health fault or unavailable state');
  if(v.ok===true&&w.ok===true&&i.ok===true)return 'ready';
  const lag=n.tipHeight-i.indexedThroughBlock,snapshotLag=i.indexedThroughBlock-s?.indexedThroughBlock;
- assert(['running','starting','canonical-phase-complete'].includes(w.phase)&&
+ assert((deferred||idle||['running','starting','canonical-phase-complete'].includes(w.phase))&&
   Number.isSafeInteger(lag)&&lag>=0&&lag<=1&&i.lagBlocks===lag&&i.aheadBlocks===0&&
   hash(i.checkpointHash)&&i.checkpointHash===i.canonicalCheckpointHash&&
   s?.eligible===true&&hash(s.blockHash)&&Number.isSafeInteger(snapshotLag)&&snapshotLag>=0&&snapshotLag<=1&&
   (w.proofReady===false||lag===1||s.ok===false),'health state is not a bounded normal block transition');
  return 'transition';
 }
-export async function awaitSizingHealth(read,{now=()=>performance.now(),sleep=ms=>new Promise(r=>setTimeout(r,ms))}={}){
- const deadline=now()+600000;
- for(;;){assert(now()<deadline,'normal block transition exceeded documented 600s');const value=await read(deadline);
-  assert(now()<deadline,'normal block transition exceeded documented 600s');
-  if(classifySizingHealth(value.payload)==='ready')return value;
-  await sleep(Math.min(2000,Math.max(1,deadline-now())));
- }
+export function sizingHealthFailure(error){
+ const last=healthFailures.get(error),w=last?.payload?.checks?.worker,i=last?.payload?.checks?.index,n=last?.payload?.checks?.node;
+ const message=typeof error?.message==='string'?error.message:'';
+ const reason=['production health fault or unavailable state','health state is not a bounded normal block transition','canonical tip deferral witness differs','unexpected canonical tip deferral witness','idle prior checkpoint witness differs','idle prior replay proof differs','normal block transition exceeded documented 600s'].find(x=>message===x)||
+  (message.startsWith('independent local health probe refused')?'health transport refused':'health observer failed');
+ const scalar=x=>typeof x==='boolean'||(Number.isFinite(x)&&Math.abs(x)<=Number.MAX_SAFE_INTEGER)?x:null;
+ return {format:'pow-amo-sizing-health-refusal-v1',ready:false,reason,
+  errorName:['Error','AssertionError','SyntaxError','TypeError','RangeError'].includes(error?.name)?error.name:'Error',
+  errorCode:['ERR_ASSERTION','ETIMEDOUT','ENOBUFS','ERR_CHILD_PROCESS_STDIO_MAXBUFFER'].includes(error?.code)?error.code:null,
+  transport:healthTransports.get(error)??null,
+  lastObservation:last?{probeElapsedMs:scalar(last.probeElapsedMs),available:scalar(last.payload?.available),ready:scalar(last.payload?.ok),
+   phase:['running','starting','idle','canonical-phase-complete','canonical-tip-deferred','failed'].includes(w?.phase)?w.phase:'other',
+   workerErrorPresent:typeof w?.error==='string'&&w.error.length>0,failures:scalar(w?.consecutiveFailures),ageMs:scalar(w?.ageMs),maxAgeMs:scalar(w?.maxAgeMs),
+   proofReady:scalar(w?.proofReady),containment:scalar(w?.containment?.active),pending:scalar(w?.pendingEvents?.ok),pendingStatus:scalar(w?.pendingEvents?.status?.ok),
+   indexedHeight:scalar(i?.indexedThroughBlock),nodeHeight:scalar(n?.tipHeight),lag:scalar(i?.lagBlocks),canonical:scalar(i?.checkpointCanonical),
+   canonicalFault:scalar(i?.canonicalState?.fault?.active),rebuild:scalar(i?.canonicalState?.rebuild?.active),witnessPresent:last.workerAdvance!==undefined}:null,
+  publicationAuthority:false};
 }
+export async function awaitSizingHealth(read,{now=()=>performance.now(),sleep=ms=>new Promise(r=>setTimeout(r,ms))}={}){
+ const deadline=now()+600000;let value;
+ try{for(;;){assert(now()<deadline,'normal block transition exceeded documented 600s');value=await read(deadline);
+  assert(now()<deadline,'normal block transition exceeded documented 600s');
+  if(classifySizingHealth(value.payload,{workerAdvance:value.workerAdvance})==='ready')return value;
+  await sleep(Math.min(2000,Math.max(1,deadline-now())));
+ }}catch(error){if(error&&typeof error==='object')healthFailures.set(error,value);throw error;}
+}
+// Only this fixed scalar projection is read. PostgreSQL enforces read-only,
+// zero-spill, statement and idle bounds; a concurrent worker change is a refusal.
+export const SIZING_WORKER_ADVANCE_SQL=`WITH actual AS (
+ SELECT value,updated_at FROM proof_indexer.meta WHERE key='worker:lastRun'
+), selected AS (
+ SELECT updated_at,(SELECT jsonb_object_agg(key,value) FROM jsonb_each(actual.value)
+ WHERE key IN ('network','state','ok','error','consecutiveFailures','coreTipAdvance','deferredAt','nextRetryAt','retryDelayMs','retrying','lastSuccessAt')) ||
+ CASE WHEN value->>'state'='idle' THEN jsonb_build_object(
+  'noProgress',jsonb_build_object('active',value#>'{noProgress,active}'),
+  'workPrecisionRecoveryError',value->'workPrecisionRecoveryError',
+  'workPrecision',jsonb_build_object('era',value#>'{workPrecision,era}',
+   'readinessRecoveryRequired',value#>'{workPrecision,readinessRecoveryRequired}','readinessError',value#>'{workPrecision,readinessError}',
+   'replay',(SELECT jsonb_object_agg(key,CASE WHEN key='confirmed' AND jsonb_typeof(value)='object' THEN jsonb_build_object('ready',value->'ready','replayRequired',value->'replayRequired','tipHeight',value->'tipHeight','tipHash',value->'tipHash') ELSE value END) FROM jsonb_each(actual.value#>'{workPrecision,replay}')
+    WHERE key IN ('era','ready','replayRequired','tipHeight','tipHash','mempoolCount','mempoolSha256','pendingMembershipCount','pendingMembershipSha256','pendingProjectionSha256','confirmed'))),
+  'lastSuccess',jsonb_build_object('finishedAt',value#>'{lastSuccess,finishedAt}',
+   'workPrecision',jsonb_build_object('era',value#>'{lastSuccess,workPrecision,era}',
+    'replay',(SELECT jsonb_object_agg(key,CASE WHEN key='confirmed' AND jsonb_typeof(value)='object' THEN jsonb_build_object('ready',value->'ready','replayRequired',value->'replayRequired','tipHeight',value->'tipHeight','tipHash',value->'tipHash') ELSE value END) FROM jsonb_each(actual.value#>'{lastSuccess,workPrecision,replay}')
+     WHERE key IN ('era','ready','replayRequired','tipHeight','tipHash','mempoolCount','mempoolSha256','pendingMembershipCount','pendingMembershipSha256','pendingProjectionSha256','confirmed')))))
+ ELSE '{}'::jsonb END AS worker FROM actual
+) SELECT jsonb_build_object('database',current_database(),'role',current_user,
+ 'readOnly',current_setting('transaction_read_only'),'tempFileLimit',current_setting('temp_file_limit'),
+ 'observedAt',clock_timestamp(),'updatedAt',updated_at,'worker',worker)::text
+ FROM selected WHERE octet_length(worker::text)<=4096;`;
 // The fixed health transport runs outside the replay event loop. Its own
 // monotonic socket deadline and external process deadline remain independently
 // bounded even while the caller is decoding a large native frame.
-const healthProbe = `import json,sys,time,urllib.request
+const healthProbe = `import json,sys,time,urllib.request,urllib.error,subprocess
 class NoRedirect(urllib.request.HTTPRedirectHandler):
  def redirect_request(self,*args,**kwargs): raise ValueError('health redirect refused')
 started=time.monotonic()
 try:
  opener=urllib.request.build_opener(NoRedirect)
- with opener.open('http://127.0.0.1:8081/health/live',timeout=int(sys.argv[1])/1000) as response:
-  if response.status!=200: raise ValueError('health status differs')
-  raw=response.read(65537)
-  if not 0<len(raw)<=65536: raise ValueError('health byte ceiling')
-  payload=json.loads(raw)
+ def observe(fresh=False):
+  remaining=int(sys.argv[1])/1000-(time.monotonic()-started)
+  if remaining<=3: raise ValueError('health observation has no reserve')
+  url='http://127.0.0.1:8081/health' if fresh else 'http://127.0.0.1:8081/health/live'
+  try: response=opener.open(url,timeout=remaining)
+  except urllib.error.HTTPError as error:
+   if not fresh or error.code!=503: raise
+   response=error
+  with response:
+   if response.status!=200 and not (fresh and response.status==503): raise ValueError('health status differs')
+   raw=response.read(65537)
+   if not 0<len(raw)<=65536: raise ValueError('health byte ceiling')
+   value=json.loads(raw)
+   if response.status==503 and (value.get('ok') is not False or value.get('ready') is not False): raise ValueError('health unavailable status differs')
+   return value
+ def needs_witness(value):
+  checks=value.get('checks',{});worker=checks.get('worker',{});node=checks.get('node',{}).get('tipHeight');indexed=checks.get('index',{}).get('indexedThroughBlock')
+  return worker.get('phase')=='canonical-tip-deferred' or (worker.get('phase')=='idle' and worker.get('error')=='' and value.get('ok') is False and type(node) is int and type(indexed) is int and node==indexed+1)
+ payload=observe()
+ if needs_witness(payload): payload=observe(True)
+ result={'payload':payload}
+ if needs_witness(payload):
+  remaining=int(sys.argv[1])/1000-(time.monotonic()-started)
+  if remaining<=3: raise ValueError('worker metadata has no health reserve')
+  args=['/usr/sbin/runuser','-u','postgres','--','/usr/bin/env','-i','PATH=/usr/bin:/bin','LC_ALL=C','TZ=UTC','PGCONNECT_TIMEOUT=2','PGOPTIONS=-c search_path=pg_catalog -c default_transaction_read_only=on -c temp_file_limit=0 -c statement_timeout=1000 -c lock_timeout=500 -c idle_session_timeout=2000','/usr/bin/psql','-X','-w','-qAt','-v','ON_ERROR_STOP=1','-v','VERBOSITY=sqlstate','-h','/var/run/postgresql','-p','5432','-d','proof_indexer','-c',${JSON.stringify(SIZING_WORKER_ADVANCE_SQL)}]
+  row=subprocess.run(args,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=3,check=False)
+  if row.returncode!=0 or not 0<len(row.stdout)<=8192 or row.stderr: raise ValueError('worker metadata query refused')
+  result['workerAdvance']=json.loads(row.stdout)
  elapsed=int((time.monotonic()-started)*1000)
  if elapsed>int(sys.argv[1]): raise ValueError('health elapsed deadline')
- print(json.dumps({'payload':payload,'probeElapsedMs':elapsed},separators=(',',':')))
+ result['probeElapsedMs']=elapsed
+ print(json.dumps(result,separators=(',',':')))
 except Exception as error:
- print(type(error).__name__+': '+str(error)[:160],file=sys.stderr)
+ kind=type(error).__name__
+ names=['TimeoutError','TimeoutExpired','HTTPError','URLError','JSONDecodeError','ValueError','OSError']
+ reasons=['health observation has no reserve','health status differs','health byte ceiling','health unavailable status differs','worker metadata has no health reserve','worker metadata query refused','health elapsed deadline']
+ reason=str(error) if kind=='ValueError' and str(error) in reasons else 'transport error'
+ if isinstance(error,subprocess.TimeoutExpired): reason='worker metadata timeout'
+ elif isinstance(error,TimeoutError) or (isinstance(error,urllib.error.URLError) and isinstance(error.reason,TimeoutError)): reason='HTTP timeout'
+ elif isinstance(error,urllib.error.HTTPError): reason='HTTP status'
+ elif isinstance(error,json.JSONDecodeError): reason='invalid JSON'
+ print(json.dumps({'format':'pow-amo-health-transport-refusal-v1','errorType':kind if kind in names else 'Error','reason':reason,'httpStatus':error.code if isinstance(error,urllib.error.HTTPError) else None},separators=(',',':')),file=sys.stderr)
  sys.exit(1)
 `;
 export function sizingHealthProbeSpec(remaining){
@@ -171,10 +278,23 @@ export async function readSizingHealthProbe(remaining,{run=executeSizingHealthPr
  const spec=sizingHealthProbeSpec(remaining);let stdout;
  const startedAtMs=Date.now();
  try{({stdout}=await run('/usr/bin/timeout',spec.argv,{env,encoding:'utf8',maxBuffer:spec.maxBuffer,guard}));}
- catch(error){throw new Error('independent local health probe refused at '+new Date().toISOString()+' after '+(Date.now()-startedAtMs)+'ms: exit '+String(error.code??'unknown')+' '+String(error.message??'')+' '+String(error.stderr??'').trim().slice(0,200));}
+ catch(error){
+  let child;try{if(typeof error.stderr==='string'&&Buffer.byteLength(error.stderr)<=1024)child=JSON.parse(error.stderr);}catch{}
+  const kinds=['TimeoutError','TimeoutExpired','HTTPError','URLError','JSONDecodeError','ValueError','OSError','Error'];
+  const reasons=['health observation has no reserve','health status differs','health byte ceiling','health unavailable status differs','worker metadata has no health reserve','worker metadata query refused','health elapsed deadline','worker metadata timeout','HTTP timeout','HTTP status','invalid JSON','transport error'];
+  const valid=child?.format==='pow-amo-health-transport-refusal-v1'&&kinds.includes(child.errorType)&&reasons.includes(child.reason);
+  const refused=new Error('independent local health probe refused');
+  healthTransports.set(refused,{elapsedMs:Math.max(0,Date.now()-startedAtMs),exitCode:Number.isSafeInteger(error.code)&&error.code>=0&&error.code<=255?error.code:null,
+   signal:['SIGTERM','SIGKILL','SIGABRT','SIGSEGV'].includes(error.signal)?error.signal:null,
+   timedOut:error.code===124||error.code==='ETIMEDOUT'||(valid&&['worker metadata timeout','HTTP timeout'].includes(child.reason)),
+   errorType:valid?child.errorType:'Error',reason:valid?child.reason:'transport error',
+   httpStatus:valid&&Number.isSafeInteger(child.httpStatus)&&child.httpStatus>=100&&child.httpStatus<=599?child.httpStatus:null});
+  throw refused;
+ }
  assert(Buffer.byteLength(stdout)<=spec.maxBuffer,'unbounded independent health output');
  const value=JSON.parse(stdout);
- assert(value&&Object.keys(value).sort().join(',')==='payload,probeElapsedMs'&&Number.isSafeInteger(value.probeElapsedMs)&&
+ const keys=value&&Object.keys(value).sort().join(',');
+ assert(value&&(keys==='payload,probeElapsedMs'||(keys==='payload,probeElapsedMs,workerAdvance'&&['canonical-tip-deferred','idle'].includes(value.payload?.checks?.worker?.phase)))&&Number.isSafeInteger(value.probeElapsedMs)&&
   value.probeElapsedMs>=0&&value.probeElapsedMs<=spec.socketMs,'independent local health probe deadline differs');
  return value;
 }

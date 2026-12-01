@@ -262,6 +262,7 @@ export function inspectSources(baselineRoot, candidateRoot, sourceCommit, source
     "deploy/amo-expanded-liquidity-replay/native-witnesses.sql", "deploy/amo-expanded-liquidity-replay/storage.mjs", "deploy/amo-expanded-liquidity-replay/extension.sql",
     "deploy/amo-expanded-liquidity-replay/publish.sql", "deploy/work-batch-replay/catalog-after.json", ...verifierClosure.files.keys(),
     ...sourceClosure(repository, "server/work-amo-expanded-liquidity.mjs").files.keys(),
+    ...sourceClosure(repository, "server/work-amo-v8-worker-readiness.mjs").files.keys(),
     ...detachedVerifierFiles.map(name=>"deploy/amo-expanded-liquidity-replay/"+name),
     ...operationalVerifierFiles.map(name=>"deploy/amo-expanded-liquidity-replay/"+name)];
   const verifier = {};
@@ -714,14 +715,14 @@ export function admittedContinuationChanges(priorCommit) {
   if (priorCommit === "e60f04e4980de402e0b234e15716c01554ae3ec4")
     return ["limits.mjs", "limits.json", "resource-policy.mjs", "replay_policy.py", "qualification-segments.mjs",
       "preflight.mjs", "qualify.mjs", "relations.mjs", "publish.mjs", "offlock/amo-offlock-physical-admission.mjs", "offlock/custody.mjs", ...operationalVerifierFiles]
-      .map(name => "deploy/amo-expanded-liquidity-replay/" + name);
+      .map(name => "deploy/amo-expanded-liquidity-replay/" + name).concat("server/work-amo-v8-worker-readiness.mjs");
   const segmented = [...operationalVerifierFiles,"limits.mjs", "limits.json", "resource-policy.mjs", "replay_policy.py", "preflight.mjs", "qualify.mjs", "publish.mjs", "publish-cli.mjs",
     "qualification-segments.mjs", "publication-input.mjs", "relations.mjs", "offlock/custody.mjs", "offlock/amo-offlock-physical-admission.mjs"];
   if (priorCommit === "736b2c7500dc57d9d5918a1fdfb350eb4f1a348e")
     segmented.push(...detachedVerifierFiles.filter(name => name !== "offlock/custody.mjs"));
   else
     check(priorCommit === "eb1c7b45063c190b37bed1fe72f9768ad034f281", "unreviewed historical verifier transition");
-  return segmented.map(name => "deploy/amo-expanded-liquidity-replay/"+name);
+  return segmented.map(name => "deploy/amo-expanded-liquidity-replay/"+name).concat("server/work-amo-v8-worker-readiness.mjs");
 }
 function rootPinned(file,size,sha256) {
   check(process.getuid() === 0 && hash(sha256) && path.isAbsolute(file) && fs.realpathSync(file)===file, "root-pinned continued qualification required");

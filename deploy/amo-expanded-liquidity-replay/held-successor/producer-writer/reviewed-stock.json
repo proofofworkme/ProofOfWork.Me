@@ -14,7 +14,7 @@
   "offlock/session-adoption.mjs": "4dde2036b33895b6e3b84070242123ddd2de2cc5c526b3d8c256dc7cc7a5ab65",
   "physical-generation.mjs": "d5caef349b153f14e9ae2233d656525bddeda3242a0f054d022744d5be1866bd",
   "prefix-source-bridge.mjs": "d62b0c655e7253b97a851e1dc9aafcb2e84137d532234dac8dd72cec02479e0d",
-  "preflight.mjs": "849f527fc9e446dc26ae91b99efde95a8ad46620a87258cdf31bcaeb19e3cb8b",
+  "preflight.mjs": "feeb3b5732969cb85b3abb231bb77e8c121b95df7bcbf0cc6430ef64d9e298bc",
   "publication-input.mjs": "48ee947b5bc7f4fc1fd67a5c8d10d8318b082903bb7b73d6bcf7c6ed279bdfa3",
   "publish-cli.mjs": "e0ffef28c3869076524483fed4358545c51dee8c60260bd126313452a8dffde7",
   "publish.mjs": "afbbf126f36de6a80b34c5c603fc9117b7ed893be61c1590a0970835ca3a43ae",

@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { Block, Transaction, opcodes, script } from "bitcoinjs-lib";
 import { DECLARATION_PINS as anchor, verifyReplayDeclaration } from "./qualify.mjs";
 import { MAX_AMO_REPLAY_BLOCKS } from "./limits.mjs";
-import { checkComposition, coreRpc, databaseClient, installedDependencies, normalizeDependencyInventory, openSources, plannedTip, readDatabaseIdentity, replayEvidence, sourceClosure, verifyOriginalRange } from "./preflight.mjs";
+import { admittedContinuationChanges, checkComposition, coreRpc, databaseClient, installedDependencies, normalizeDependencyInventory, openSources, plannedTip, readDatabaseIdentity, replayEvidence, sourceClosure, verifyOriginalRange } from "./preflight.mjs";
 
 const hash = byte => byte.repeat(64);
 const [base, candidate, active, composed] = ["a","b","c","d"].map(hash);
@@ -368,4 +368,12 @@ test("dependency inventory ignores only the proven relocation of three exact roo
   assert.notDeepEqual(original,normalizeDependencyInventory(evidence(...b,"/opt/proofofwork-api/node_modules/pg",composed),b));
   assert.throws(()=>normalizeDependencyInventory(evidence(...a),[a[0],a[0]+"/node_modules",a[2]]),/ambiguous/);
   assert.throws(()=>normalizeDependencyInventory({packages:{"relative":base},resolutions:{}},b),/non-absolute/);
+});
+
+
+test("health observer prior-proof reader is source-bound and explicitly admitted from immutable prefixes",()=>{
+ const health=sourceClosure(root,"server/work-amo-v8-worker-readiness.mjs");
+ assert.deepEqual([...health.files.keys()].sort(),["server/work-amo-v8-worker-readiness.mjs"]);
+ for(const commit of ["e60f04e4980de402e0b234e15716c01554ae3ec4","736b2c7500dc57d9d5918a1fdfb350eb4f1a348e","eb1c7b45063c190b37bed1fe72f9768ad034f281"])
+  assert(admittedContinuationChanges(commit).includes("server/work-amo-v8-worker-readiness.mjs"));
 });
