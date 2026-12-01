@@ -8,6 +8,7 @@ import {DECLARATION_PINS} from "./qualify.mjs";
 import {normalizeExpandedLiquidityPins} from "../../server/work-amo-expanded-liquidity.mjs";
 import {verifyGovernedRelationalBindings} from "./relations.mjs";
 import {validateGeneration} from "./physical-generation.mjs";
+export {replayFailureContext} from "./qualify.mjs";
 export {prepareHistoricalNativeReplay,continueHistoricalNativeReplay} from "./sizing.mjs";
 
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");

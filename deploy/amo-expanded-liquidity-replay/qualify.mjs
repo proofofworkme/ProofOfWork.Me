@@ -25,6 +25,13 @@ export const DECLARATION_PINS = Object.freeze({
   firstEligibleBlockOffset: 1, firstEligibleTransactionIndex: 0,
 });
 
+// Diagnostic-only provenance; never serialize error payloads or alter receipt rows.
+const replayFailures = new WeakMap();
+export function replayFailureContext(error) {
+  const value = error && (typeof error === "object" || typeof error === "function") ? replayFailures.get(error) : undefined;
+  return value ? {...value} : null;
+}
+
 export const MAX_TIP_REFRESHES = 9;
 export const MAX_CATCH_UP_MILLISECONDS = 6 * 60 * 60 * 1000;
 
@@ -77,7 +84,7 @@ export function verifyReplayDeclaration(evidence) {
 // Decode the entire Core block before using the index. A transaction can have
 // several PWM carriers for a single logical record. Only governed transactions
 // need prevouts, but every transaction stays in the canonical block envelope.
-async function fullBlock(raw, height, expectedHash, previousHash, readParentTransaction, budget) {
+export async function fullBlock(raw, height, expectedHash, previousHash, readParentTransaction, budget) {
   const bytes = rawBytes(raw, "serialized block unavailable or too large");
   const block = Block.fromBuffer(bytes);
   requireEvidence(block.getId() === expectedHash && block.toHex() === raw &&
@@ -146,7 +153,7 @@ function nativeSeal(row, decoded, result, height, blockHash, empty) {
     decoded.closingSufficientState.throughBlockHash === blockHash, "native economic checkpoint differs");
 }
 
-function replayInput(old, prior, core) {
+export function replayInput(old, prior, core) {
   // Batch gates return a commitment with the authentication flags removed. Its
   // exact historical contents must be reproduced by baseline replay and match
   // the authenticated stored chain commitment before either result is usable.
@@ -260,12 +267,23 @@ export async function continueExpandedLiquidityNative(options) {
   return replayExpandedLiquidity(options, options.readHistoricalBoundary, true, true);
 }
 async function replayExpandedLiquidity({
+  onReplayProgress,
   tip, sources, readTip, refreshTip, readCanonicalHash, readRawBlock, readParentTransaction, readDeclarationEvidence, readTransition, readRelations, nativeDigest,
   // Caller must pin a successful v3 journal, parse the exact
   // matching receipt, and check every physical/relational prefix row.
   prefixReceipt, verifyPrefix, verifyPrefixSource, verifyWindow,
   nativePreparationPrefix, verifyNativePreparation,
 }, historicalBoundary, privatePreparation = false, nativePreparationAllowed = false) {
+  let operation = null;
+  const at = (name, height) => { operation = {operation:name, height}; };
+  const parents = (phase,height) => typeof readParentTransaction !== "function" ? readParentTransaction : async txid => {
+    at(phase+"-parent-read",height);
+    const raw = await readParentTransaction(txid);
+    at(phase+"-raw-verify",height);
+    return raw;
+  };
+  try {
+  requireEvidence(onReplayProgress === undefined || typeof onReplayProgress === "function", "invalid replay progress observer");
   requireEvidence(nativePreparationAllowed || (nativePreparationPrefix === undefined && verifyNativePreparation === undefined),
     "private native preparation requires the held-only entry");
   requireEvidence(DECLARATION_PINS.blockHeight === AMO_REPLAY_POLICY.anchorHeight, "resource policy declaration differs");
@@ -281,6 +299,11 @@ async function replayExpandedLiquidity({
   const deadline = performance.now() + MAX_CATCH_UP_MILLISECONDS;
   function checkDeadline() {
     requireEvidence(performance.now() <= deadline, "qualification time budget exceeded");
+  }
+  async function progress(phase, height) {
+    checkDeadline();
+    if (onReplayProgress) await onReplayProgress({phase, height});
+    checkDeadline();
   }
   const sourceBinding = structuredClone(sources.binding);
   requireEvidence(commit(sourceBinding.sourceCommit) && commit(sourceBinding.sourceTree) &&
@@ -407,8 +430,10 @@ async function replayExpandedLiquidity({
     checkDeadline();
     requireEvidence(prepared ? await verifyNativePreparation(p, sourceBinding, checkDeadline, "opening") === true :
       await verifyPrefix(p, checkDeadline) === true, "prefix native or relational binding unverified");
+    await progress("prefix-recovery-start", from-1);
     let parent = anchor.hash;
     for (const [i, b] of cachedRows.entries()) {
+      at("prefix-canonical", b.height);
       checkDeadline();
       requireEvidence(b.height === from+i && b.previousBlockHash === parent &&
         await readCanonicalHash(b.height) === b.hash, "cached block no longer canonical");
@@ -419,23 +444,34 @@ async function replayExpandedLiquidity({
       // Remeasure occupied blocks through the actual parser, not new estimates.
       const occupied = b.protocolCounts.protocolRecordCount > 0;
       let row;
-      if (occupied || i === cachedRows.length-1)
+      if (occupied || i === cachedRows.length-1) {
+        at("prefix-native-read", b.height);
         row = await readTransition(b.height,b.hash);
+      }
       if (occupied) {
-        const core = await fullBlock(await readRawBlock(b.hash),b.height,b.hash,b.previousBlockHash,readParentTransaction,budget);
+        at("prefix-raw-read", b.height);
+        const raw = await readRawBlock(b.hash);
+        at("prefix-raw-verify", b.height);
+        const core = await fullBlock(raw,b.height,b.hash,b.previousBlockHash,parents("prefix",b.height),budget);
         requireEvidence(core.bytes.length === b.rawBlockBytes && sha(core.bytes) === b.rawBlockSha256 &&
           core.records.length === b.protocolCounts.protocolRecordCount &&
           core.candidateOutputs === b.protocolCounts.rawProtocolCandidateCount &&
           core.governedTransactions === b.protocolCounts.transactionCount, "cached occupied raw evidence differs");
+        at("prefix-payload", b.height);
         requireEvidence(digest(row.decoded) === b.oldPayloadCommitment, "cached occupied original differs");
+        at("prefix-projection", b.height);
         recoverProjectionBindings(row.decoded,b.replacementFields,projectionBindings);
       }
       if (i === cachedRows.length-1) {
+        at("prefix-closing", b.height);
         const state = await restorePrefixClosingFrame(row.decoded,b,nativeDigest);
         priorOriginal = state.original;
         prior = state.corrected;
       }
+      if ((i+1)%16 === 0) await progress("prefix-recovery", b.height);
     }
+    await progress("prefix-recovery-complete", ptip.height);
+    at("prefix-boundary", ptip.height);
     checkDeadline();
     requireEvidence(!prepared || equal(p.counters, [cachedRows.length, totalOld, totalNew, totalRaw]),
       "private preparation cumulative evidence differs");
@@ -472,24 +508,32 @@ async function replayExpandedLiquidity({
     checkDeadline();
     windowStart = end;
   }
+  await progress("suffix-replay-start", firstNew-1);
   for (let height = firstNew; height <= target.height; height++) {
+    at("suffix-canonical", height);
     checkDeadline();
     const blockHash = await readCanonicalHash(height);
     requireEvidence(hash(blockHash), "canonical block unavailable");
     if (witnessed.has(height)) requireEvidence(witnessed.get(height) === blockHash, "previously observed checkpoint changed");
     const previousBlockHash = prior.blockHash;
+    at("suffix-native-read", height);
     const row = await readTransition(height, blockHash);
     const old = row.decoded;
+    at("suffix-native-seal", height);
     const oldNative = await nativeDigest(old);
     nativeSeal(row, old, oldNative, height, blockHash, row.protocol_record_count === 0);
     requireEvidence(old.previousBlockHash === previousBlockHash && equal(old.openingSufficientState, prior.closingSufficientState) &&
       equal(old.openingStateCommitment, prior.closingStateCommitment),
       "discontinuous opening state");
-    const core = await fullBlock(await readRawBlock(blockHash), height, blockHash, previousBlockHash, readParentTransaction, budget);
+    at("suffix-raw-read", height);
+    const raw = await readRawBlock(blockHash);
+    at("suffix-raw-verify", height);
+    const core = await fullBlock(raw, height, blockHash, previousBlockHash, parents("suffix",height), budget);
     requireEvidence(core.records.length === row.protocol_record_count && core.candidateOutputs === row.raw_protocol_candidate_count &&
       core.governedTransactions === row.transaction_count, "governed record counts differ from Core");
     totalRaw += core.bytes.length; totalOld += oldNative.bytes;
     requireEvidence(amoLogicalBytesFit(totalOld, totalNew, totalRaw), "suffix budget exceeded");
+    at("suffix-baseline", height);
     const input = replayInput(old, prior, core);
     // The immutable original commits the oracle as part of the raw transition.
     // Use it only when the historical sequencer requests an authenticated H-1 witness.
@@ -506,19 +550,24 @@ async function replayExpandedLiquidity({
     assertBaselineReplay(baseline, old);
     requireEvidence(equal(baseline.workBatchV1, old.workBatchV1) && equal(baseline.workMailBatchV1, old.workMailBatchV1) && equal(baseline.inceptionHMinusOneWitness, old.inceptionHMinusOneWitness),
       "historical batch context differs");
+    at("suffix-declaration", height);
     const inherited = await expandedLiquidityForReplay({
       blockHeight: height, previousBlockHash, priorTransition: { payload: prior },
       configuredPins: height === from ? DECLARATION_PINS : null, readBoundary: async () => declaration,
     });
     requireEvidence(equal(inherited, declaration), "previous corrected transition cannot confer the declaration");
     const nextInput = { ...input, expandedLiquidity: inherited };
+    at("suffix-candidate", height);
     const next = sources.candidateRaw.replayWorkAmoV5RawBlock(nextInput);
     requireEvidence(equal(next, sources.candidateRaw.replayWorkAmoV5RawBlock(nextInput)), "candidate replay is nondeterministic");
+    at("suffix-materialization", height);
     const materialized = compareReplay(baseline, next, declaration, old);
     requireEvidence(equal({ ...old.eventSetCommitment, sha256: materialized.eventSetCommitment.sha256 },
       materialized.eventSetCommitment), "event-set size, count or model differs");
+    at("suffix-relations", height);
     const relationalBindings = verifyRelationalEvidence(await readRelations(height, blockHash),
       { height, hash: blockHash, records: core.records, replayRecords: old.replayRecords });
+    at("suffix-projection", height);
     const before = sources.baselineRaw.projectWorkAmoV5RawEvents(priorOriginal.closingWorkProjection, baseline.events, baseline.workState);
     requireEvidence(equal(before, old.closingWorkProjection), "incumbent WORK projection differs");
     const after = sources.candidateRaw.projectWorkAmoV5RawEvents(prior.closingWorkProjection, next.events, next.workState);
@@ -527,11 +576,13 @@ async function replayExpandedLiquidity({
     const replacementFields = { expandedLiquidity: next.expandedLiquidity, transitionChainCommitment: next.transitionChainCommitment,
       ...(core.records.length ? materialized : {}) };
     const corrected = { ...old, ...replacementFields, ...(projectionChanged ? { closingWorkProjection: after } : {}) };
+    at("suffix-native-digest", height);
     const proposed = await nativeDigest(corrected);
     totalNew += proposed.bytes;
     requireEvidence(hash(proposed.sha256) && proposed.sha256 !== oldNative.sha256 && Number.isSafeInteger(proposed.bytes) &&
       proposed.bytes > 0 && proposed.bytes <= RESOURCE_LIMITS.maxNativePayloadBytesPerBlock &&
       amoLogicalBytesFit(totalOld, totalNew, totalRaw), "corrected native frame or suffix budget invalid");
+    at("suffix-row", height);
     appendQualificationRow(blocks, { height, hash: blockHash, previousBlockHash, currentMainRowSha256: row.current_main_row_sha256,
       oldNativeSha256: oldNative.sha256, newNativeSha256: proposed.sha256, oldNativeBytes: oldNative.bytes, newNativeBytes: proposed.bytes,
       protocolCounts: { protocolRecordCount: core.records.length, rawProtocolCandidateCount: core.candidateOutputs,
@@ -542,17 +593,22 @@ async function replayExpandedLiquidity({
       rawBlockSha256: sha(core.bytes), rawBlockBytes: core.bytes.length, replacementFields, ...(projectionChanged ? { projectionPatch } : {}) });
     priorOriginal = old;
     prior = corrected;
+    await progress("suffix-replay", height);
+    at("suffix-window", height);
     if (blocks.length - windowStart === MAX_AMO_CONTINUATION_BLOCKS || height === target.height) await closeWindow();
     if (height === target.height) {
       requireEvidence(blockHash === target.hash, "last block differs from requested tip");
+      at("suffix-boundary", height);
       target = await nextTarget();
     }
   }
   if (nativePreparationPrefix !== undefined) {
+    at("prefix-terminal", target.height);
     checkDeadline();
     requireEvidence(await verifyNativePreparation(nativePreparationPrefix, sourceBinding, checkDeadline, "closing") === true,
       "private preparation terminal or source changed at close");
   }
+  at("replay-seal", target.height);
   if (privatePreparation) return { format: "work-amo-private-native-preparation-v1", qualified: false,
     publicationAuthority: false, calibrationOnly: true, selected: target, sourceBinding,
     canonicalObservation: historicalObservation, declarationEvidence: declaration, anchorEvidence: anchor,
@@ -562,4 +618,8 @@ async function replayExpandedLiquidity({
     counters: [blocks.length, totalOld, totalNew, totalRaw] };
   return { format: "work-amo-expanded-liquidity-replay-qualification-v3", qualified: true, declaration, anchor, tip: target,
     sourceBinding, blocks: sealQualificationRows(blocks) };
+  } catch (error) {
+    if (operation && error && (typeof error === "object" || typeof error === "function")) replayFailures.set(error, Object.freeze({...operation}));
+    throw error;
+  }
 }

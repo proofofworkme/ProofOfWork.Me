@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import {createHash} from 'node:crypto';
 const sha256=b=>createHash('sha256').update(b).digest('hex');
 import assert from 'node:assert/strict';
-import {validateBinding,validatePlan,validateContinuationPlan,validateTimingPlan,preparationResult,terminalMessage,checkTerminals,selectSlice,stageTimingInput,canonical,NODE,progressMessage,refusalDiagnostic,closeOwnedSessions,readRpcConfiguration,protectedBytes} from './replay.mjs';
+import {validateBinding,validatePlan,validateContinuationPlan,validateTimingPlan,preparationResult,terminalMessage,checkTerminals,selectSlice,stageTimingInput,canonical,NODE,progressMessage,refusalDiagnostic,bindFailureDiagnostics,closeOwnedSessions,readRpcConfiguration,protectedBytes} from './replay.mjs';
 import {AMO_REPLAY_POLICY as policy} from '../../limits.mjs';
 const h=n=>n.toString(16).padStart(64,'0'), id=n=>n.toString(16).padStart(32,'0');
 const source={sourceCommit:'b'.repeat(40),sourceTree:'c'.repeat(40),baselineCommit:'2084747c3f8c2a9928b0698254641b312edf1d1d',
@@ -109,7 +109,7 @@ test('stage timing projection authenticates full row hashes without exposing a q
 
 
 test('progress journals emit only fixed scalar counters and reject arbitrary payloads',()=>{
- const value={phase:'prefix',selectedHeight:978320,verifiedThrough:978000,physicalVerifiedFrames:16,physicalVerificationBytes:1000,decodedReadBytes:2000,elapsedMilliseconds:100,publicationAuthority:false};
+ const value={phase:'prefix',selectedHeight:978320,verifiedThrough:978000,replayHeight:null,physicalVerifiedFrames:16,physicalVerificationBytes:1000,decodedReadBytes:2000,elapsedMilliseconds:100,publicationAuthority:false};
  const scope={bindingSha256:h(10),planSha256:h(11),invocationId:id(3)},out=progressMessage(value,scope);
  assert.equal(out.progressPhase,'prefix');assert.equal(out.publicationAuthority,false);assert.equal(out.invocationId,id(3));
  for(const mutate of [x=>x.sql='secret SQL',x=>x.phase='secret',x=>x.decodedReadBytes=Infinity,x=>x.verifiedThrough=978321,x=>x.elapsedMilliseconds=21600001,x=>x.publicationAuthority=true]){
@@ -191,4 +191,28 @@ test('RPC mode exception does not relax private receipt custody',()=>{
   assert.throws(()=>protectedBytes(name,sha256(body),1024**2,true),/native file custody differs/);
   assert.equal(calls.reads,0);assert.equal(calls.opens,1);assert.equal(calls.closes,1);
  });
+});
+
+
+test('authenticated retained engine frames and bounded transport causes survive without secrets',()=>{
+ const root='/var/lib/proofofwork/amo-standby/native-replay-eb1c7b45-20261129';
+ const manifest={sourceCommit:source.sourceCommit,sourceTree:source.sourceTree,baselineRoot:root+'/retained-baseline',candidateRoot:root+'/composed-candidate',
+  files:{'server/work-amo-v5-raw.mjs':{activeLoaded:true,active:h(30),composedLoaded:true,composed:h(31)},'server/unloaded.mjs':{activeLoaded:false,active:h(32)}}};
+ const bytes=canonical(manifest),binding={...source,sourceManifestSha256:sha256(bytes)};
+ const cause=Object.assign(new Error('password=hidden'),{code:'UND_ERR_SOCKET'}),error=new TypeError('secret SQL',{cause});
+ cause.stack='Error: hidden\n    at socket (node:internal/deps/undici/undici:1:2)';
+ error.stack='TypeError: hidden\n    at imported ('+manifest.baselineRoot+'/server/work-amo-v5-raw.mjs:101:2)\n    at imported ('+manifest.candidateRoot+'/server/work-amo-v5-raw.mjs:102:3)\n    at foreign ('+manifest.baselineRoot+'/server/unloaded.mjs:2:3)';
+ bindFailureDiagnostics(error,bytes,binding,{operation:'suffix-baseline',height:978205});
+ error.stack+='\n    at foreign (/foreign'+manifest.baselineRoot+'/server/work-amo-v5-raw.mjs:4:5)';
+ const d=refusalDiagnostic(error);assert.deepEqual(d.operation,{operation:'suffix-baseline',height:978205});
+ assert.deepEqual(d.locations,[{sourceRole:'baseline',file:'server/work-amo-v5-raw.mjs',line:101,column:2},{sourceRole:'candidate',file:'server/work-amo-v5-raw.mjs',line:102,column:3}]);
+ assert.deepEqual(d.causes,[{errorName:'Error',errorCode:'UND_ERR_SOCKET'}]);
+ for(const word of ['password','hidden','secret','SQL',root,'unloaded'])assert(!JSON.stringify(d).includes(word));
+ for(const change of [x=>x.sourceManifestSha256=h(99),x=>x.sourceCommit='a'.repeat(40)]){const bad={...binding};change(bad);assert.throws(()=>bindFailureDiagnostics(error,bytes,bad));}
+ cause.cause=cause;assert.equal(refusalDiagnostic(error).causes.length,1);
+ cause.code='secret';assert.equal(refusalDiagnostic(error).causes[0].errorCode,null);
+ const value={phase:'suffix-replay',selectedHeight:978220,verifiedThrough:978204,replayHeight:978205,physicalVerifiedFrames:976,physicalVerificationBytes:1000,decodedReadBytes:2000,elapsedMilliseconds:100,publicationAuthority:false};
+ const out=progressMessage(value,{bindingSha256:h(1),planSha256:h(2),invocationId:id(1)});
+ assert.equal(out.verifiedThrough,978204);assert.equal(out.replayHeight,978205);
+ assert.throws(()=>progressMessage({...value,replayHeight:978221},{bindingSha256:h(1),planSha256:h(2),invocationId:id(1)}));
 });

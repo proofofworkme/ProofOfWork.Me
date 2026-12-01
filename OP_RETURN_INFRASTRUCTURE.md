@@ -186,6 +186,33 @@ has digest `a3bd54f5fde88a1e9c266cb24831809a70daa9e204fdebf94fe40a1228473c96`;
 the separate closure receipt has digest
 `dc2705c885586825a5321fde5ee5a1456499170bc16fc3c32896033cae6793a5`.
 
+The source-dd9711 private P0 attempt selected block 978329. Its physical
+prefix check completed through 978204: 976 frames, 49,631,921,292 bytes in
+1,165.003 seconds. A TypeError followed 345.209 seconds after that progress
+record, before any suffix-window boundary. The native process exited 78;
+the supervisor recorded 1,518.292 seconds and peak memory of 1,546,407,936
+bytes, without a health refusal. Physical prefix completion precedes cached
+semantic reconstruction and suffix replay; it does not identify which of those
+operations failed. The retained diagnostic excluded separately pinned engine
+roots and nested transport causes, so the original error location and precise
+cause remain unproven. No preparation receipt was created.
+The supervisor receipt under
+`/data/amo-implementation-tests-20261201-xm9w4mzq/private-v2-plan-dd9711d9cbe9-20261201T150827Z/prepare-supervisor-20261201T151237Z.json`
+has digest `5bd8173fd1cbc9b124d59f68850f08c327adf855b15eac0774ffc75704c38519`.
+The independent `typeerror-closure-20261201T154107Z.json` in that directory,
+digest `6ff20507f50f361b96b8d61028df1699e6e05b0ada7f6b6a2061ece43e97bc32`,
+proved both recorded PostgreSQL peers gone, both cgroups empty, health-child
+closure, unchanged production identities and ready health in 178 milliseconds.
+These failed-run measurements cannot authorize reuse, physical admission or
+cutover. Production remains unchanged and the expanded-liquidity gate closed.
+The diagnostic successor records a fixed operation and height without changing
+the original thrown error. Physical verification and semantic replay use
+separate progress counters. Immutable-engine locations must name an actually
+loaded file in the independently pinned source manifest; bounded transport
+cause classes/codes are retained without raw messages, SQL or configuration.
+These observations do not alter receipt bytes, source admission, authority or
+replay limits, and do not establish a repair of the original TypeError.
+
 This source preparation changes no declaration, face, fee, registry, wallet
 signature, pending/confirmed rule, accounting rule, homepage entry, shared
 navigation, Growth assumption or renderer. The existing expanded-liquidity

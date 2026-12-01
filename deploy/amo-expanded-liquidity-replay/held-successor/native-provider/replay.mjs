@@ -25,28 +25,58 @@ function decode(raw){const value=JSON.parse(raw);assert(raw.equals(canonical(val
 // Diagnostic records contain only fixed scalar counters and source locations.
 // Error messages, SQL, configuration and arbitrary error fields never enter them.
 export function progressMessage(value,{bindingSha256,planSha256,invocationId}){
- const fields=['phase','selectedHeight','verifiedThrough','physicalVerifiedFrames','physicalVerificationBytes','decodedReadBytes','elapsedMilliseconds','publicationAuthority'];
+ const fields=['phase','selectedHeight','verifiedThrough','replayHeight','physicalVerifiedFrames','physicalVerificationBytes','decodedReadBytes','elapsedMilliseconds','publicationAuthority'];
  assert(keys(value,fields)&&value.publicationAuthority===false&&pin(bindingSha256)&&pin(planSha256)&&invocation(invocationId));
- assert(['replay','prefix','prefix-start','prefix-complete','window','window-start','window-complete','generation-capture','complete'].includes(value.phase));
- for(const name of fields.filter(n=>!['phase','publicationAuthority'].includes(n)))assert(Number.isSafeInteger(value[name])&&value[name]>=0);
+ assert(['replay','prefix','prefix-start','prefix-complete','window','window-start','window-complete','generation-capture','complete','prefix-recovery-start','prefix-recovery','prefix-recovery-complete','suffix-replay-start','suffix-replay'].includes(value.phase));
+ for(const name of fields.filter(n=>!['phase','publicationAuthority','replayHeight'].includes(n)))assert(Number.isSafeInteger(value[name])&&value[name]>=0);
+ assert(value.replayHeight===null||Number.isSafeInteger(value.replayHeight)&&value.replayHeight>=977229&&value.replayHeight<=value.selectedHeight);
  assert(value.selectedHeight>977229&&value.selectedHeight<=978381&&value.verifiedThrough>=977229&&value.verifiedThrough<=value.selectedHeight&&value.elapsedMilliseconds<=21600000);
- return {phase:'amo-current-native-preparation-progress',progressPhase:value.phase,selectedHeight:value.selectedHeight,verifiedThrough:value.verifiedThrough,
+ return {phase:'amo-current-native-preparation-progress',progressPhase:value.phase,selectedHeight:value.selectedHeight,verifiedThrough:value.verifiedThrough,replayHeight:value.replayHeight,
   physicalVerifiedFrames:value.physicalVerifiedFrames,physicalVerificationBytes:value.physicalVerificationBytes,decodedReadBytes:value.decodedReadBytes,
   elapsedMilliseconds:value.elapsedMilliseconds,bindingSha256,planSha256,invocationId,publicationAuthority:false};
 }
+const failureSources=new WeakMap();
+const safeCode=code=>typeof code==='string'&&/^(?:E(?:PIPE|IO|ACCES|PERM|NOENT|EXIST|INVAL|CONNRESET|CONNREFUSED|TIMEDOUT|CHILD|AGAIN|NOTFOUND)|ERR_[A-Z_]{1,48}|UND_ERR_(?:SOCKET|CONNECT_TIMEOUT|HEADERS_TIMEOUT|BODY_TIMEOUT|ABORTED|CLOSED|DESTROYED)|[0-9A-Z]{5})$/u.test(code)?code:null;
+const safeName=e=>['Error','AssertionError','TypeError','RangeError','SyntaxError','AbortError','TimeoutError','ReferenceError'].includes(e?.name)?e.name:'Error';
+const operationName=/^(?:prefix-(?:canonical|native-read|parent-read|raw-read|raw-verify|payload|projection|closing|boundary|terminal)|replay-seal|suffix-(?:canonical|native-read|native-seal|parent-read|raw-read|raw-verify|baseline|declaration|candidate|materialization|relations|projection|native-digest|row|window|boundary))$/u;
+// Operational callers pass only the manifest whose bytes and loaded source closure
+// open() already authenticated. Keep absolute roots private, never in journals.
+export function bindFailureDiagnostics(error,manifestBytes,binding,operation=null){
+ assert(error&&typeof error==='object'&&Buffer.isBuffer(manifestBytes)&&manifestBytes.length<=2*1024**2&&sha(manifestBytes)===binding.sourceManifestSha256);
+ const m=JSON.parse(manifestBytes);assert(m.sourceCommit===binding.sourceCommit&&m.sourceTree===binding.sourceTree);
+ const roots=[['baseline',m.baselineRoot,'activeLoaded','active'],['candidate',m.candidateRoot,'composedLoaded','composed']].map(([role,root,loaded,pinKey])=>{
+  assert(typeof root==='string'&&path.isAbsolute(root)&&path.normalize(root)===root&&root!=='/');
+  const members=new Set(Object.entries(m.files).filter(([name,v])=>v[loaded]===true&&pin(v[pinKey])&&/^[a-zA-Z0-9_./-]+$/u.test(name)&&!name.startsWith('/')&&!name.split('/').includes('..')).map(([name])=>name));
+  assert(members.size>0);return {role,root:root+'/',members};
+ });
+ assert(roots[0].root!==roots[1].root);
+ assert(operation===null||keys(operation,['operation','height'])&&operationName.test(operation.operation)&&Number.isSafeInteger(operation.height)&&operation.height>=977229&&operation.height<=978381);
+ failureSources.set(error,{roots,operation:operation&&{...operation}});
+}
 export function refusalDiagnostic(error,phase='amo-current-native-refused'){
  assert(['amo-current-native-refused','amo-current-native-cleanup-refused'].includes(phase));
- const name=['Error','AssertionError','TypeError','RangeError','SyntaxError','AbortError','ReferenceError'].includes(error?.name)?error.name:'Error';
- const code=typeof error?.code==='string'&&/^(?:E(?:PIPE|IO|ACCES|PERM|NOENT|EXIST|INVAL|CONNRESET|CONNREFUSED|TIMEDOUT|CHILD|AGAIN)|ERR_[A-Z_]{1,48}|[0-9A-Z]{5})$/u.test(error.code)?error.code:null;
- const root=fileURLToPath(new URL('../../../../',import.meta.url)),locations=[];
- for(const line of String(error?.stack??'').slice(0,32768).split('\n').slice(1,33)){
-  if(!/^\s+at /u.test(line))continue;
-  const start=line.indexOf(root);if(start<0)continue;
-  const match=/^([a-zA-Z0-9_./-]+):([1-9][0-9]{0,6}):([1-9][0-9]{0,6})(?:\)|$)/u.exec(line.slice(start+root.length));
-  if(!match||!match[1].startsWith('deploy/')&&!match[1].startsWith('server/')||match[1].split('/').includes('..'))continue;
-  locations.push({file:match[1],line:Number(match[2]),column:Number(match[3])});if(locations.length===8)break;
+ const source=error&&typeof error==='object'?failureSources.get(error):undefined;
+ const root=fileURLToPath(new URL('../../../../',import.meta.url)),locations=[],causes=[],seen=new Set([error]);
+ let current=error;
+ for(let depth=0;depth<3;depth++){
+  if(depth)causes.push({errorName:safeName(current),errorCode:safeCode(current?.code)});
+  for(const line of String(current?.stack??'').slice(0,32768).split('\n').slice(1,33)){
+   if(!/^\s+at /u.test(line)||locations.length>=8)continue;
+   for(const entry of [{root,role:null},...(source?.roots??[])]){
+    const start=line.indexOf(entry.root);if(start<0||!/[ (](?:file:\/\/)?$/u.test(line.slice(0,start)))continue;
+    const match=/^([a-zA-Z0-9_./-]+):([1-9][0-9]{0,6}):([1-9][0-9]{0,6})(?:\)|$)/u.exec(line.slice(start+entry.root.length));
+    if(!match||match[1].split('/').includes('..')||(entry.role?!entry.members.has(match[1]):!match[1].startsWith('deploy/')&&!match[1].startsWith('server/')))continue;
+    const item={...(entry.role?{sourceRole:entry.role}:{}),file:match[1],line:Number(match[2]),column:Number(match[3])};
+    if(!locations.some(value=>equal(value,item)))locations.push(item);break;
+   }
+  }
+  const next=current&&typeof current==='object'?Object.getOwnPropertyDescriptor(current,'cause')?.value:undefined;
+  if(!next||typeof next!=='object'||seen.has(next))break;seen.add(next);current=next;
  }
- return {phase,errorName:name,errorCode:code,locations,publicationAuthority:false};
+ return {phase,errorName:safeName(error),errorCode:safeCode(error?.code),causes,operation:source?.operation??null,locations,publicationAuthority:false};
+}
+function retainFailure(error,c){
+ try{bindFailureDiagnostics(error,c.manifestBytes,c.binding.sourceBinding,c.native.replayFailureContext(error));}catch{/* Diagnostics cannot replace the original refusal. */}
 }
 const reportRefusal=value=>process.stderr.write(canonical(value));
 export async function closeOwnedSessions(sessions,originalFailed,report=reportRefusal){
@@ -249,7 +279,7 @@ async function produce(c,planSha,continuation){
    preparation=await c.native.continueHistoricalNativeReplay(options);
   }else preparation=await c.native.prepareHistoricalNativeReplay({...options,nativePrefixReader:()=>prefix(c)});
  }
- catch(error){failed=true;throw error;}finally{await closeOwnedSessions(sessions,failed);}
+ catch(error){failed=true;retainFailure(error,c);throw error;}finally{await closeOwnedSessions(sessions,failed);}
  c.check();const output=c.s.root+'/runs/'+inv;directory(c.s.root+'/runs');fs.mkdirSync(output,{mode:0o700});
  const qualificationSha256=save(output+'/preparation.bin',c.native.encodeNativePreparation(preparation));
  const receipt=preparationResult(preparation,{binding:c.binding,bindingSha:c.bindingSha,plan,planSha,invocationId:inv,qualificationSha256});
@@ -323,7 +353,7 @@ async function generation(c,run){
     physicalGenerationSha256:sha(canonical(p.physicalGeneration)),hotReadWork,observedIndex,observedCore,generationVerified:true,publicationAuthority:false};
    checkDeadline();
   }finally{await sessions.client.query('ROLLBACK');}
- }catch(error){failed=true;throw error;}finally{await closeOwnedSessions(sessions,failed);}
+ }catch(error){failed=true;retainFailure(error,c);throw error;}finally{await closeOwnedSessions(sessions,failed);}
  c.check();return answer;
 }
 
@@ -372,7 +402,7 @@ async function preparationTiming(c,planSha){
  try{result=await measurePreparationTiming({...sessions,rpc:c.pf.coreRpc(parseEnv(readRpcConfiguration().toString())),
   sources:c.sources,preparationSource:{sha256:c.binding.sourceBinding.sourceManifestSha256,verify:async()=>{await guard();return c.binding.sourceBinding.sourceManifestSha256;}},
   previousReader:reader(plan.previous),currentReader:reader(plan.current),censusReader,verifyObserver:guard});}
- catch(error){failed=true;throw error;}finally{await closeOwnedSessions(sessions,failed);}
+ catch(error){failed=true;retainFailure(error,c);throw error;}finally{await closeOwnedSessions(sessions,failed);}
  await guard();const stageRelative='deploy/amo-expanded-liquidity-replay/held-successor/activation/stage_timing.py',stageEntry=c.s.stage+'/'+stageRelative;
  const manifest=JSON.parse(c.manifestBytes);protectedBytes(stageEntry,manifest.verifier[stageRelative],2*1024**2);
  const stageStarted=performance.now(),stage=JSON.parse(execFileSync('/usr/bin/python3',['-I','-B',stageEntry,c.bindingPath,c.bindingSha,planSha,inv],

@@ -195,10 +195,10 @@ async function historicalReplay({client, freshClient, readPeer, rpc, sources, se
   const databaseIdentity = await readDatabaseIdentity(client, readPeer);
   assert(equal(await readDatabaseIdentity(freshClient, readPeer), databaseIdentity), "sizing database peers differ");
   if (inspected) assert(equal((inspected.preparation??inspected.qualification).databaseIdentity, databaseIdentity), "sizing prefix database differs");
-  let physicalBytes = 0, physicalFrames = 0, decodedReadBytes = 0, lastHeader, physicalPhase = "replay";
-  const progress = async (phase, height) => {
+  let physicalBytes = 0, physicalFrames = 0, decodedReadBytes = 0, lastHeader, physicalPhase = "replay", physicalThrough = anchor;
+  const progress = async (phase, height, replayHeight = null) => {
     checkDeadline();
-    if (onProgress) await onProgress({phase, selectedHeight: stop.height, verifiedThrough: height,
+    if (onProgress) await onProgress({phase, selectedHeight: stop.height, verifiedThrough: height, replayHeight,
       physicalVerifiedFrames: physicalFrames, physicalVerificationBytes: physicalBytes, decodedReadBytes,
       elapsedMilliseconds: Math.floor(performance.now() - started), publicationAuthority: false});
     checkDeadline();
@@ -213,7 +213,7 @@ async function historicalReplay({client, freshClient, readPeer, rpc, sources, se
         "physical sizing verification failed");
       const bytes = Number(lastHeader.row.native_bytes);
       assert(Number.isSafeInteger(bytes) && bytes > 0 && bytes <= AMO_REPLAY_POLICY.maxNativeFrameBytes);
-      physicalBytes += bytes; physicalFrames++;
+      physicalBytes += bytes; physicalFrames++; physicalThrough = Math.max(physicalThrough,args[0]);
       assert(physicalBytes <= physicalBound, "physical sizing read-work exceeded bound");
       if (physicalFrames % 16 === 0) await progress(physicalPhase, args[0]);
     }
@@ -258,6 +258,7 @@ async function historicalReplay({client, freshClient, readPeer, rpc, sources, se
     }
     const replay = continuation ? continueExpandedLiquidityNative : privatePreparation ? prepareExpandedLiquidityNative : measureExpandedLiquidityReplay;
     const result = await replay({...historicalPorts, tip: stop, sources,
+      onReplayProgress: ({phase,height}) => progress(phase,physicalThrough,height),
       readTransition: async (...args) => {
         const row = await readTransition(...args); decodedReadBytes += Number(row.native_bytes);
         assert(decodedReadBytes <= MAX_AMO_NATIVE_READ_BYTES, "historical decoded read-work exceeded bound"); return row;
