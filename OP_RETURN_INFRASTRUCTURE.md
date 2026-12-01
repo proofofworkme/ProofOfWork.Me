@@ -1,5 +1,164 @@
 # ProofOfWork OP_RETURN Infrastructure
 
+## AMO bounded-continuation preparation — 2026-12-01
+
+The prepared successor uses one source-bound resource policy in
+`deploy/amo-expanded-liquidity-replay/limits.json`. JavaScript and Python
+consumers validate the same canonical bytes. Its full replay range starts at
+977230 and admits at most 1,152 frames, through 978381. Incumbent logical
+native bytes must be strictly below 56 GiB; proposed logical bytes may equal
+56 GiB. The separately measured allocated staging ceiling remains 48 GiB.
+Raw bytes, encoded/decoded receipt sizes, piece sizes, free-space floors and
+native frame limits retain their existing independent bounds. This is a
+finite candidate window, not permission to raise a limit during execution.
+
+Historical prefix receipts retain the complete physical recheck on a refreshed
+snapshot. A newly produced private v2 preparation can instead bind its actual
+full physical pass to the exact database/postmaster identity, protected catalog,
+relation identity, archive/chunk membership and tuple versions. A fresh complete
+generation census must match before reuse, and the current 128 hot frames are
+still hashed. Changed tuples, catalog/trigger state, relation identity, source,
+ancestry or incomplete coverage refuse reuse. Old receipts cannot acquire this
+proof by adding fields. The new suffix closes groups of at most sixteen frames
+with full physical, relational, canonical-branch and dual-engine checks.
+Counters accumulate across all groups; a new window never resets a logical-byte
+or decoded-read budget. Historical v3 receipts retain their original bytes,
+engine commitments and source evidence. The decoded-read ceiling charges repeated
+decodes; it is distinct from physical I/O, which still needs measured runtime
+budgets.
+
+The publisher, detached custody, held writer and restoration generators use
+the same current policy. Historical named artifacts and their hashes remain
+historical inputs. New source selections bind the exact reviewed change set,
+original ancestor tree, current source commit/tree and full verifier inventory;
+ancestry by itself grants no authority. Dirty or uncommitted source remains
+ineligible for native release admission. Qualification, native rehearsal,
+publication and gate activation remain separate transitions.
+
+`capacity-probe.mjs --read-only` is a bounded on-Node header and filesystem
+census. It uses existing PostgreSQL administration authority with an explicit
+read-only transaction and zero temporary-file allowance, without changing
+roles, grants or database defaults. It brackets the census with matching Core
+and index observations. Header bytes are not reconstructed native-byte proof:
+its output expressly leaves proposed bytes and physical capacity unverified
+and never grants publication authority. Test output, measurements and the
+measured cutover plan remain on the VPS.
+
+`sizing.mjs` uses a separate, fixed historical measurement entry in the
+stock replay engine. It authenticates the retained prefix, reconstructs its
+physical and relational evidence, then measures the remaining frames in
+bounded groups. Each boundary reports the selected replay stop separately
+from the observed Core and index heads and verifies canonical ancestry. Its
+result contains aggregate byte counts and read-work only: `qualified:false`,
+`publicationAuthority:false` and `physicalCapacityVerified:false`. It cannot
+be consumed as a native publication receipt, even with caller-added flags.
+
+`sizing-session.mjs` opens two independent PostgreSQL administrator sessions
+through the existing local OS peer identity. The Node owner retains protected
+source access; only the database client runs as `postgres`. The transport
+accepts a fixed read-query catalog and read-only transaction controls, verifies
+identity and resource settings on every response, and preserves typed database
+values. It fixes zero temporary-file allowance, 64 MiB work memory, no parallel
+workers, a 40-second statement limit and a finite owner lifetime. Heartbeats
+keep the bounded read-only sessions observable; closure verifies both owned
+processes and exact database backends have exited. No role, grant, persistent
+setting or production service changes are part of this measurement.
+
+Private physical calibration has a third hardwired entry, distinct from both
+public sizing and publication qualification. `native-preparation.mjs` reads the
+bounded `POWAMONP` wire and requires `qualified:false`,
+`publicationAuthority:false` and `calibrationOnly:true`. It names the fixed
+`selected` checkpoint and complete `nativeRows`; it has no public qualification
+`tip` or `blocks` fields. Both public and held writer readers reject this type,
+including attempts to change its format or authority flags. The private native
+provider authenticates the actual source manifest, original prefix, application
+and PID1 completion, and protected receipt bytes before exposing a bounded
+slice to the cold or hot calibration consumers. Historical producers retain
+their original identities. A calibration receipt cannot open writes or replace
+the fresh held qualification, native rehearsal and restoration evidence.
+
+The sizing health observer distinguishes exact-tip summary readiness from
+service availability. The existing production worker contract permits a roughly
+four-minute relational cycle and its thirty-second interval within a maximum
+ten-minute freshness window. Only an explicitly clean canonical transition may
+wait within that configured freshness ceiling; worker errors, containment,
+canonical faults, service identity changes and resource-floor failures refuse
+immediately. This observation budget does not extend the replay, native job,
+maintenance or publication deadlines.
+
+Prepared payloads are generated on the VPS during the authenticated corrected
+native-wire pass. The ordered chunk census records actual present-chunk versions
+and missing chunks; it also binds deterministic gzip payload bytes and their
+protected inode, allocation and time identities. A held tail must come from its
+actual physical producer. Staging then writes bounded seal/manifest metadata
+against the fresh held qualification, with an independent closing readback.
+New seals include the qualification digest in their filename so a later
+production qualification can coexist with retained rehearsal evidence around
+the same unchanged payloads. Historical fixed seal names remain readable. The
+writer independently hashes every compressed frame before native insertion.
+
+A genuine private continuation reopens the preceding producer's source, bytes,
+application and PID1 terminal before appending at most sixteen new frames. The
+continued chunk census preserves original piece and payload inodes, producer
+identities and per-span namespaces; it reads only the actual new corrected
+wires. Reusing a completed rehearsal tail also requires its original cold-job
+capsule, physical receipt and successful terminal. A new size-phase observer
+has a separate current capsule and verifies its actual capacity-process parent;
+an expired calibration capsule never grants current read authority.
+
+The first rehearsal uses measured read-only qualification, metadata staging and
+capacity probes. The metadata probe writes only distinct measurement records,
+then independently reopens those records and the original payload identities.
+It creates no held or production seals. The first drain is explicitly different:
+its existing four-minute limit is an abort deadline, not measured completion or
+a guarantee that all services stop. A distinct first-rehearsal plan type records
+that fact and binds fresh unit-control observations to the actual controller
+sources. The production parser rejects this plan type. A successful rehearsal
+must supply its actual drain and subsequent phase durations before production.
+The original drain/recovery algorithms are exercised at all four interrupted
+service-stop boundaries, including a lost stop reply; untouched or foreign
+service instances and changed original database pointers prevent restoration.
+
+Production activation has a distinct owner, wire, permit and reconciliation
+path. Preparation, rollback evidence and calibration cannot be promoted into
+publication authority. The production owner requires independently reopened
+successful same-source rehearsal evidence, including writer acknowledgement,
+original database reconciliation, restored readiness, and actual application
+and PID1 terminal records. Its phase plan binds measured durations plus explicit
+margins. Calibration reserves 46 minutes; the transaction phase retains its
+75.5-minute envelope and the restoration reserve is at least 15 minutes within
+the three-hour total. Native children verify actual resource properties and
+reserve control/termination time inside their assigned phase. An interrupted
+writer reply always requires independent reconciliation. Candidate runtime
+resumption follows a proved commit; original runtime restoration requires proved
+no-commit and original pointers. New List admission remains closed through this
+sequence and the subsequent complete release synchronization checks.
+
+The December 1 historical sizing attempt 5 did not complete. It verified
+49,631,921,292 prefix bytes in 1,140.102 seconds, then exited after 45 minutes
+9.821 seconds; a secondary EPIPE masked the initial cancellation. Its measured
+memory peak was 2,923,089,920 bytes, with no observed OOM. Both owned peer
+processes and database sessions were independently verified closed. The retained
+VPS receipt is `historical-sizing-attempt-5-failed.json` under
+`/data/amo-implementation-tests-20261201-xm9w4mzq`, digest
+`e29e71cac7f10a12f70efef1a266cd1c765fd0bf081c95c4f3d4b25fa1864187`.
+The transport now preserves the first cancellation and handles late EPIPE;
+isolated PostgreSQL fixtures cover this correction. These partial timings do
+not supply a completed logical sizing result, physical capacity admission or a
+production cutover duration. No successful complete held rehearsal has yet
+been established from retained evidence. Final approval must cover a bounded
+rehearsal gate before a separate production window; preparation alone leaves
+that gate unsatisfied.
+
+This source preparation changes no declaration, face, fee, registry, wallet
+signature, pending/confirmed rule, accounting rule, homepage entry, shared
+navigation, Growth assumption or renderer. The existing expanded-liquidity
+impact record continues to require all affected standalone and Computer
+readers, Search, Log and Growth to agree before writes open. An isolated test
+pass does not establish a successful production-scale rollback rehearsal,
+restored service health, released source provenance or release synchronization.
+
+
 
 ## 250,000-proof AMO UI tooling successor — 2026-11-27
 

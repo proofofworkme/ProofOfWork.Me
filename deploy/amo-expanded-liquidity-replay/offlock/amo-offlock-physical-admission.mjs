@@ -1,4 +1,5 @@
 /** Pure capacity guard for detached preparation and fenced adoption. Not launch authority. */
+import {MAX_AMO_ALLOCATED_STAGE_BYTES} from "../limits.mjs";
 const G=1024**3, M=1024**2;
 const sha=x=>typeof x==="string"&&/^[a-f0-9]{64}$/u.test(x);
 const valid=x=>Number.isSafeInteger(x)&&x>=0;
@@ -22,7 +23,7 @@ export function checkDetachedCapacity({volume,wal,measurement,bounds,qualificati
  check(measurement.qualificationSha256===qualificationSha256&&bounds.qualificationSha256===qualificationSha256,
    "measurements are not bound to this qualification");
  check(measurement.physical===true&&bounds.conservative===true,"samples cannot authorize storage use");
- check(measurement.allocatedStageBytes<=48*G,"stage exceeds native capacity envelope");
+ check(measurement.allocatedStageBytes<=MAX_AMO_ALLOCATED_STAGE_BYTES,"stage exceeds native capacity envelope");
  check(bounds.checkpointReserveBytes>=4*G&&bounds.tempBytes>=64*M,"unchanged reserve or scratch margin missing");
  // Available bytes already account for staged allocations. Reserving the existing
  // stage again would be incorrect; only additional transient/apply bytes go here.

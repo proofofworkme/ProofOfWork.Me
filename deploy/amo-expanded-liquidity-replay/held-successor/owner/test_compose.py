@@ -19,7 +19,7 @@ def source_fixture(dependency_override=None):
     c.exact_pin(original,c.OLD_SOURCE,2*1024**2)
     original=json.loads(original)
     files=original["files"]
-    stock={k:c.sha((review.STOCK/k).read_bytes()) for k in ("preflight.mjs","publish.mjs","storage.mjs","qualification-segments.mjs")}
+    stock={k:c.sha((review.STOCK/k).read_bytes()) for k in ("preflight.mjs","publish.mjs","storage.mjs","qualification-segments.mjs","resource-policy.mjs","limits.json")}
     manifest={"format":"work-amo-expanded-liquidity-replay-sources-v1","sourceCommit":"a"*40,"sourceTree":"b"*40,
         "baselineCommit":c.BASELINE,"dependencySha256":dependency_override or original["dependencySha256"],"activeRoot":"/opt/proofofwork-api",
         "baselineRoot":"/opt/test-original","candidateRoot":"/opt/test-candidate","files":files,
@@ -45,16 +45,28 @@ class Owner(unittest.TestCase):
         self.assertEqual(info["sourceBinding"],self.source)
         self.assertEqual(info["componentInventories"],self.pins)
         self.assertEqual(info["scope"]["nativeRoot"],"/var/lib/proofofwork/amo-standby/native-replay-aaaaaaaa-20261201")
-        self.assertEqual(len(info["stageSources"]),26)  # supervisor + stage main + 7 + 13 + 4 unique dependencies
+        self.assertEqual(len(info["stageSources"]),28)  # supervisor + stage main + 7 + 13 + 6 unique dependencies
         self.assertIsNone(info["runEntry"]);self.assertFalse(info["publicationAuthority"])
         self.assertEqual(info["historical742InventorySha256"],c.HISTORICAL)
         self.assertEqual(info["historicalQ5Sha256"],c.Q5)
+    def test_only_exact_source_bound_policy_json_enters_stage_roster(self):
+        text='const stockPins={\n"limits.json":"'+'a'*64+'"\n};'
+        self.assertEqual(c.roster(text,"stockPins"),{"limits.json":"a"*64})
+        for name in ("other.json","sub/limits.json"):
+            with self.assertRaisesRegex(ValueError,"Invalid stage roster"):
+                c.roster(text.replace("limits.json",name),"stockPins")
+        with self.assertRaisesRegex(ValueError,"Invalid stage roster"):
+            c.roster(text.replace("stockPins","localPins"),"localPins")
+        manifest=json.loads(self.manifest)
+        del manifest["verifier"]["deploy/amo-expanded-liquidity-replay/limits.json"]
+        with self.assertRaisesRegex(ValueError,"candidate manifest"):
+            c.verify_stage(E,c.scope(self.release,self.source["sourceCommit"]),self.parts,self.members,manifest)
     def test_wrong_source_old_epoch_or_changed_reviewed_child(self):
         for update in ({"sourceCommit":c.OLD_COMMIT},{"sourceTree":c.OLD_TREE},{"sourceManifestSha256":c.OLD_SOURCE},
                        {"candidateSourceSha256":"a"*64},{"dependencySha256":"e"*64}):
             with self.assertRaises(ValueError):c.checked_source(self.manifest,{**self.source,**update},self.release)
         for group,key in (("custody",c.PREFIX+"stage-main-v3.mjs"),("producer","amo-held-native-qualifier-entry-v2.mjs"),
-                          ("restoration","amo-held-postwriter-entry-1024.mjs")):
+                          ("restoration","amo-held-postwriter-entry-1152.mjs")):
             parts={k:dict(v) for k,v in self.parts.items()};parts[group][key]+=b"\n"
             with self.assertRaises(ValueError):c.build(E,**self.args,parts=parts,reviewed_parts=self.pins,stage_members=self.members)
         members=dict(self.members);name=next(iter(members));members[name]+=b"x"
@@ -113,14 +125,14 @@ class Owner(unittest.TestCase):
         first={"invocationId":env["DS105B_INV"],"planSha256":env["DS105B"],"receiptSha256":"3"*64}
         hot={"invocationId":"c"*32,"planSha256":"4"*64,"receiptSha256":"5"*64}
         req={"format":"pow-amo-private-pre-admission-request-v1","releaseId":self.release,
-             "sourceManifestSha256":self.source["sourceManifestSha256"],"tip":{"height":978253,"hash":"d"*64},
+             "sourceManifestSha256":self.source["sourceManifestSha256"],"tip":{"height":978381,"hash":"d"*64},
              "lineage":{"wal":[first],"hot":hot}}
         def inspect(r,pkg=self.basis):
             raw=c.canonical(r)
             return c.review_selection(E,pkg,raw,c.sha(raw),reviewed_package=psha)
         self.assertFalse(inspect(req)["physicalEvidenceVerified"])
         for reject in ({**req,"sourceManifestSha256":c.OLD_SOURCE},
-                       {**req,"tip":{**req["tip"],"height":978254}},{**req,"lineage":{"wal":[first],"hot":first}}):
+                       {**req,"tip":{**req["tip"],"height":978382}},{**req,"lineage":{"wal":[first],"hot":first}}):
             with self.assertRaises(ValueError):inspect(reject)
         with self.assertRaisesRegex(ValueError,"Owner package changed"):
             inspect(req,{**self.basis,"owner-historical-frame-link-v4.py":b"pass"})

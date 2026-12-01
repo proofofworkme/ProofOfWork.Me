@@ -67,7 +67,7 @@ function setup() {
       return sourceMap.has(url)?{format:"module",source:sourceMap.get(url),shortCircuit:true}:next(url,ctx);
     },
   });
-  return {fixture,writer,guard,evidence,loader};
+  return {fixture,writer,guard,evidence,loader,guardSource:ops["amo-held-writer-partner/held-guarded-publish.mjs"]};
 }
 
 test("original held producer and writer admit exact segmented rows with an independent original pointer readback",{
@@ -83,9 +83,37 @@ test("original held producer and writer admit exact segmented rows with an indep
     assert.ok(isSegmentedRows(q.blocks));
     assert.ok(q.blocks[1].protocolCounts.protocolRecordCount>0);
     assert.ok(t.reads.includes("closing:archive:"+q.tip.height));
+    const engine=await import(new URL("qualify.mjs",stage));
+    const measured=await engine.measureExpandedLiquidityReplay({...t.f.options,
+      readTip:()=>assert.fail("historical sizing used live tip equality"),
+      readHistoricalBoundary:async()=>({selected:q.tip,publicationAuthority:false})});
+    assert.equal(measured.format,"work-amo-historical-sizing-replay-v1");
+    assert.equal(measured.qualified,false);assert.equal(measured.publicationAuthority,false);
+    assert.equal(measured.counters[0],797);assert.ok(!Object.hasOwn(measured,"blocks"));
+    await assert.rejects(engine.replayHeldExpandedLiquidityRange({...t.f.options,readTip:undefined,
+      readHistoricalBoundary:async()=>({})},{assertHeld:async()=>{},checkDeadline(){}}),/distinct held boundary/);
     const legacy=encodeHeldEvidence(q,q.holdSha256);
     assert.ok(legacy.equals(Buffer.from(JSON.stringify(q)+"\n")));
     const wire=encodeSegmentedQualification(q), sha=digest(wire);
+    // Execute the capacity child's actual bounded loader block in memory. Its
+    // official reader must accept both legitimate wire encodings without ever
+    // granting the stock qualification type access to the rollback-only path.
+    const capacity=sourceOf(new URL("../native-admission/held-capacity-entry.mjs",import.meta.url));
+    const begin=capacity.indexOf(" const readerSource=protectedBytes(PROFILE.helpers.reader.path"),end=capacity.indexOf(" const q=readHeldRollbackEvidence(raw",begin);
+    assert.ok(begin>0&&end>begin);
+    const runLoader=Object.getPrototypeOf(async function(){}).constructor("PROFILE","protectedBytes","pathToFileURL","registerHooks","need",capacity.slice(begin,end)+"return readHeldRollbackEvidence;");
+    const readerPath=resolve(evidenceDir,"amo-held-writer-partner/held-guarded-publish.mjs"),readerBytes=Buffer.from(h.guardSource),readerPin=digest(readerBytes);
+    const loadReader=pin=>runLoader({replayRoot:stage.pathname.replace(/\/$/u,""),helpers:{reader:{path:readerPath,sha256:pin}}},(file,expected)=>{
+      assert.equal(file,readerPath);if(digest(readerBytes)!==expected)throw Error("actual reader source pin differs");return readerBytes;
+    },pathToFileURL,registerHooks,(ok,why)=>{if(!ok)throw Error(why);});
+    await assert.rejects(loadReader(H("0")),/source pin/);
+    const capacityReader=await loadReader(readerPin);
+    for(const raw of [legacy,wire]){
+      const opened=capacityReader(raw,digest(raw),q.holdSha256);assert.equal(opened.blocks.length,797);assert.deepEqual(opened.tip,q.tip);
+      assert.throws(()=>capacityReader(raw,H("0"),q.holdSha256),/digest/);
+    }
+    const stockWire=encodeSegmentedQualification({...q,format:"work-amo-expanded-liquidity-replay-qualification-v3",qualified:true});
+    assert.throws(()=>capacityReader(stockWire,digest(stockWire),q.holdSha256),/exact held rollback evidence/);
     const restored=openOriginal(wire,{qualificationSha256:sha,holdSha256:q.holdSha256,attempt:q.attempt,tip:q.tip},
       q.sourceBinding,guard.readHeldRollbackEvidence);
     assert.equal(restored.projection.pointers.length,798);

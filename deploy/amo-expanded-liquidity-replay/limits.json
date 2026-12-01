@@ -1,0 +1,13 @@
+{
+  "model": "work-amo-replay-resource-policy-v1",
+  "anchorHeight": 977229,
+  "maxReplayBlocks": 1152,
+  "maxContinuationBlocks": 16,
+  "maxNativeBytes": 60129542144,
+  "maxRawBytes": 4294967296,
+  "maxAllocatedStageBytes": 51539607552,
+  "maxNativeFrameBytes": 134217728,
+  "maxQualificationBytes": 134217728,
+  "maxQualificationLogicalBytes": 201326592,
+  "maxQualificationPieceBytes": 16777216
+}

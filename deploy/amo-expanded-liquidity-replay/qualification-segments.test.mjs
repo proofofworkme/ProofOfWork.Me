@@ -62,7 +62,7 @@ test("valid wire cannot confer authority by a format label and rejects malformed
   assert.doesNotThrow(()=>decodeSegmentedQualification(encodeSegmentedQualification({...q([row(1)]),qualified:false})));
   assert.throws(()=>encodeSegmentedQualification(q([row(1)],"unrecognized")),/unsupported/);
   for(const k of [0,8,13]) {const tampered=Buffer.from(bytes);tampered[k]^=1;failDecode(tampered);}
-  for(const o of [m=>{m.count=0;},m=>{m.count=1025;},m=>{m.count--;},m=>{m.logical++;},m=>{m.logical=192*MiB+1;},
+  for(const o of [m=>{m.count=0;},m=>{m.count=1153;},m=>{m.count--;},m=>{m.logical++;},m=>{m.logical=192*MiB+1;},
     m=>{m.at=99;},m=>{m.header.format="invented";},m=>{m.header.anchor.hash=hash("wrong");},m=>{m.header.tip.height++;},
     m=>{m.unexpected=1;}])failDecode(headerWith(bytes,o));
   failDecode(bytes.subarray(0,bytes.length-1));failDecode(Buffer.concat([bytes,Buffer.from([0])]));
@@ -98,9 +98,9 @@ test("strict row encoding, deflate expansion bomb, excess compressed input and s
   const recovered=decodeSegmentedQualification(wire);assert.equal(recovered.blocks[0].text,value.text);
   assert.deepEqual(encodeCompatibleQualification(recovered),Buffer.from(JSON.stringify(q(blocks))+"\n"));
 });
-test("real 134597454-row-byte logical sequence uses compact wire, exact per-frame hashes and 1024 slots",()=>{
+test("real 134597454-row-byte logical sequence uses compact wire, exact per-frame hashes and 1152 slots",()=>{
   // Shared fixture strings keep the supplied generation data small; the codec processes the actual UTF-8 of each row.
-  const blocks=createQualificationRows(),goal=134597454,count=1024;
+  const blocks=createQualificationRows(),goal=134597454,count=1152;
   const overhead=Array.from({length:count},(_,i)=>Buffer.byteLength(JSON.stringify(row(i+1,{text:""})))+1).reduce((s,v)=>s+v,0);
   const payload=goal-overhead,unit=Math.floor(payload/count),text="z".repeat(unit),one=text+"z";
   const expected=createHash("sha256");let bytes=0;
@@ -108,11 +108,11 @@ test("real 134597454-row-byte logical sequence uses compact wire, exact per-fram
     const b=row(i+1,{text:i<payload%count?one:text}),line=JSON.stringify(b)+"\n";
     expected.update(line);bytes+=Buffer.byteLength(line);appendQualificationRow(blocks,b);
   }
-  assert.equal(bytes,goal);assert.throws(()=>appendQualificationRow(blocks,row(1025)),/row count/);
+  assert.equal(bytes,goal);assert.throws(()=>appendQualificationRow(blocks,row(1153)),/row count/);
   const wire=encodeCompatibleQualification(q(blocks));assert.ok(isSegmentedQualification(wire));assert.ok(wire.length<128*MiB);
   const decoded=decodeSegmentedQualification(wire),actual=createHash("sha256");
   for(const b of decoded.blocks)actual.update(JSON.stringify(b)+"\n");
-  assert.deepEqual(expected.digest(),actual.digest());assert.equal(decoded.blocks.at(-1).height,978253);
+  assert.deepEqual(expected.digest(),actual.digest());assert.equal(decoded.blocks.at(-1).height,978381);
 });
 test("logical and wire budget refusals occur during accumulation; no oversized file is written",()=>{
   const blocks=createQualificationRows(),text="c".repeat(8*MiB);

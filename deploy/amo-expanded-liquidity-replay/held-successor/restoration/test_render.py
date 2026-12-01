@@ -29,10 +29,10 @@ def compiled(code):
 class Tests(unittest.TestCase):
     def setUp(self):
         self.m=m=compiled(render.render_gate(E,SOURCE,3))
-        self.tip={'height':978253,'hash':h('1024')}
+        self.tip={'height':978381,'hash':h('1152')}
         self.hold=h('hold')
-        self.rows=[[pp.ANCHOR_HASH if i==0 else h(str(i)),h('main'+str(i)),h('archive'+str(i))] for i in range(1025)]
-        self.base={'tip':self.tip,'rows':1025,'pointerDigestSha256':h('\n'.join('|'.join([str(977229+i),*r]) for i,r in enumerate(self.rows))),
+        self.rows=[[pp.ANCHOR_HASH if i==0 else h(str(i)),h('main'+str(i)),h('archive'+str(i))] for i in range(1153)]
+        self.base={'tip':self.tip,'rows':1153,'pointerDigestSha256':h('\n'.join('|'.join([str(977229+i),*r]) for i,r in enumerate(self.rows))),
           'catalogDigestSha256':m.CATALOG,'databaseSystemIdentifier':m.DB,'allUnambiguous':True,'supersessionsAbsent':True,
           'nativePublishers':0}
         self.auth={'tip':self.tip,'publicationAuthority':False,'holdSha256':self.hold,'qualificationSha256':h(b'opaque original packed bytes')}
@@ -70,7 +70,7 @@ class Tests(unittest.TestCase):
         self.docs[self.m.REQUEST]=raw(req)
         proof={'format':'pow-amo-held-no-native-commit-v1','requestSha256':h(self.docs[self.m.REQUEST]),
           'supervisorInvocationId':self.inv,'qualificationSha256':req['qualificationSha256'],'holdSha256':self.hold,
-          'completeHeldTip':self.tip,'checkedUnchangedPointers':1025,'baselineCatalogSha256':self.m.CATALOG,
+          'completeHeldTip':self.tip,'checkedUnchangedPointers':1153,'baselineCatalogSha256':self.m.CATALOG,
           'nativeSupersessionsAbsent':True,'exclusivePublisherAbsent':True,'noNativeCommitObserved':True,
           'publicationAuthority':False,'originalPointers':projection}
         if self.changed=='missing':del proof['originalPointers']
@@ -92,7 +92,7 @@ class Tests(unittest.TestCase):
     def test_distinct_pre_writer_bound(self):
         def observation(ahead):
             tip={'height':self.tip['height']+ahead,'hash':h('head')}
-            return {**self.base,'tip':tip,'rows':1025+ahead,'prefix':{**self.tip,'rows':1025,'pointerDigestSha256':self.base['pointerDigestSha256']}}
+            return {**self.base,'tip':tip,'rows':1153+ahead,'prefix':{**self.tip,'rows':1153,'pointerDigestSha256':self.base['pointerDigestSha256']}}
         self.gate.read_incumbent=lambda:observation(3)
         self.assertTrue(self.verify(False)['writerPermitAbsent'])
         self.gate.used=False;self.gate.read_incumbent=lambda:observation(4)
@@ -128,7 +128,7 @@ class Tests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'Original context drift'):render.sub('x','missing','')
     def test_complete_rendered_names_and_source_pins(self):
         stock={k:render.sha((render.HERE.parent.parent/k).read_bytes()) for k in ('preflight.mjs','publish-cli.mjs','storage.mjs','../../server/db/native-transition-storage.mjs',
-          'publish.mjs','qualification-segments.mjs','publication-input.mjs','limits.mjs','records.mjs','relations.mjs',
+          'publish.mjs','qualification-segments.mjs','publication-input.mjs','limits.mjs','resource-policy.mjs','limits.json','records.mjs','relations.mjs',
           'offlock/custody.mjs','offlock/session-adoption.mjs','offlock/detached-cli-plan.mjs','extension.sql','publish.sql','offlock/adopt-native-chunks.sql')}
         release=SOURCE['sourceCommit'][:12]+'-20261129T010101Z'
         private={k:render.sha(v) for k,v in render.render_private(E,release).items()}
@@ -144,38 +144,38 @@ class Tests(unittest.TestCase):
         out=render.subprocess.check_output(['node','--input-type=module','-e',command,str(E.resolve()),json.dumps(plan)],
                                            cwd=render.HERE,env={'PATH':'/usr/bin:/bin','LC_ALL':'C'},timeout=12)
         for name,digest in json.loads(out).items():self.assertEqual(h(files[name]),digest,name)
-        pairs=[('amo-held-postwriter-supervisor-1024.py','amo-held-postwriter-entry-1024.mjs'),
-          ('amo-held-postwriter-entry-1024.mjs','amo-held-postwriter-readback-1024.mjs'),
-          ('amo-held-supervisor-incumbent-1024.py','amo-held-incumbent-entry-1024.mjs'),
-          ('amo-held-incumbent-entry-1024.mjs','amo-held-incumbent-reader-1024.mjs'),
-          ('drain_restore_1024.py','restoration_proof_1024.py')]
+        pairs=[('amo-held-postwriter-supervisor-1152.py','amo-held-postwriter-entry-1152.mjs'),
+          ('amo-held-postwriter-entry-1152.mjs','amo-held-postwriter-readback-1152.mjs'),
+          ('amo-held-supervisor-incumbent-1152.py','amo-held-incumbent-entry-1152.mjs'),
+          ('amo-held-incumbent-entry-1152.mjs','amo-held-incumbent-reader-1152.mjs'),
+          ('drain_restore_1152.py','restoration_proof_1152.py')]
         for parent,child in pairs:self.assertIn(h(files[child]),files[parent])
         self.assertIn(release,files["amo-held-node-readback.mjs"])
         self.assertIn(release,files["amo-prove-stationary-index.mjs"])
-        self.assertIn(release,files["drain_restore_1024.py"])
-        self.assertIn(h(files['stock_io_1024.py']),files['drain_restore_1024.py'])
-        self.assertIn(h('fresh baseline'),files['stock_io_1024.py'])
+        self.assertIn(release,files["drain_restore_1152.py"])
+        self.assertIn(h(files['stock_io_1152.py']),files['drain_restore_1152.py'])
+        self.assertIn(h('fresh baseline'),files['stock_io_1152.py'])
         for code in files.values():
             self.assertNotIn(render.OLD_UNIT,code)
             self.assertNotIn(render.OLD_NAMESPACE,code)
         expected_unit='proofofwork-amo-held-rehearsal-'+release[:8]+'.service'
-        for name in ('amo-held-supervisor-lock.mjs','amo-held-postwriter-host-fence.mjs','stock_io_1024.py',
-          'restoration_proof_1024.py','amo-held-postwriter-entry-1024.mjs','amo-held-supervisor-incumbent-1024.py'):
+        for name in ('amo-held-supervisor-lock.mjs','amo-held-postwriter-host-fence.mjs','stock_io_1152.py',
+          'restoration_proof_1152.py','amo-held-postwriter-entry-1152.mjs','amo-held-supervisor-incumbent-1152.py'):
             self.assertIn(expected_unit,files[name],name)
         with self.assertRaises(ValueError):render.render_entries(E,SOURCE,release,stock,private,guarded,3,baseline_sha256='')
         with self.assertRaises(ValueError):render.render_private(E,'eb1c7b45aaaa-20261130T000000Z')
         for name,code in files.items():
             if name.endswith('.py'):compile(code,name,'exec')
-        m=compiled(files['amo-held-supervisor-incumbent-1024.py'])
+        m=compiled(files['amo-held-supervisor-incumbent-1152.py'])
         def terminal(n,prefix):
             t={**self.base,'tip':{'height':977229+n,'hash':h('x')},'rows':n+1,'phase':'held-incumbent-read-only-observed',
                 'mode':'held','invocation':self.inv,'publicationAuthority':False,
                 'prefix':None if prefix is None else {'height':prefix,'rows':prefix-977228,'hash':h('p'),'pointerDigestSha256':h('d')}}
             return m.verify_terminal(raw(t),0,self.inv,prefix)
-        for n in (896,897,902,1024):self.assertEqual(terminal(n,None)['rows'],n+1)
-        with self.assertRaises(ValueError):terminal(1025,None)
-        self.assertEqual(terminal(1027,978253)['rows'],1028)
-        with self.assertRaises(ValueError):terminal(1028,978253)
+        for n in (896,897,902,1152):self.assertEqual(terminal(n,None)['rows'],n+1)
+        with self.assertRaises(ValueError):terminal(1153,None)
+        self.assertEqual(terminal(1155,978381)['rows'],1156)
+        with self.assertRaises(ValueError):terminal(1156,978381)
         with self.assertRaises(ValueError):render.render_entries(E,SOURCE,release,{},private,h('guarded'),3,baseline_sha256=h('fresh baseline'))
 
 if __name__=='__main__':unittest.main()

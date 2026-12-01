@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { decodeSegmentedQualification, isSegmentedQualification } from "./qualification-segments.mjs";
 import { applyPublicationRows, publicationSqlForRows, stagePublicationInput } from "./publication-input.mjs";
 import { importDetachedChunks } from "./offlock/session-adoption.mjs";
-import { MAX_AMO_NATIVE_BYTES, MAX_AMO_RAW_BYTES, validAmoQualificationSize, validAmoReplaySpan } from "./limits.mjs";
+import { amoLogicalBytesFit, validAmoQualificationSize, validAmoReplaySpan } from "./limits.mjs";
 import { isDeepStrictEqual as equal } from "node:util";
 import {
   NATIVE_TRANSITION_STORAGE_BASELINE_SHA256, NATIVE_TRANSITION_STORAGE_EXPANDED_SHA256,
@@ -137,7 +137,7 @@ export function readQualification(bytes, expected) {
     oldTotal += b.oldNativeBytes; newTotal += b.newNativeBytes; rawTotal += b.rawBlockBytes;
     parent = b.hash;
   }
-  requireEvidence(Math.max(oldTotal,newTotal) <= MAX_AMO_NATIVE_BYTES && rawTotal <= MAX_AMO_RAW_BYTES &&
+  requireEvidence(amoLogicalBytesFit(oldTotal,newTotal,rawTotal) &&
     recordTotal <= RESOURCE_LIMITS.maxOrdinaryRecords, "suffix resource budget exceeded");
   return q;
 }

@@ -19,7 +19,7 @@ function context(){
   // Compute the actual verifier-file delta from the real historical manifest and
   // the current local candidate. This synthetic next manifest has no source or release authority.
   const next={...old,sourceCommit:H("a",40),sourceTree:H("b",40),dependencySha256:H("c"),verifier:{...old.verifier}};
-  for(const k of [...Object.keys(next.verifier),"deploy/amo-expanded-liquidity-replay/qualification-segments.mjs","deploy/amo-expanded-liquidity-replay/publication-input.mjs"])
+  for(const k of [...Object.keys(next.verifier),...["qualification-segments.mjs","publication-input.mjs","limits.json","resource-policy.mjs","replay_policy.py"].map(n=>"deploy/amo-expanded-liquidity-replay/"+n)])
     next.verifier[k]=digest(readFileSync(new URL(k,new URL("../../",stage))));
   const bytes=Buffer.from(JSON.stringify(next));
   function binding(m,raw){
@@ -172,7 +172,7 @@ test("successor held Q5 continuation uses original native-success identity, fres
   }finally{delete globalThis.heldBridgeTest;loader.deregister();}
 });
 
-test("native writer arm, terminal and verifier agree through row 1024, reject row 1025 and retain exact restoration reserve",options,()=>{
+test("native writer arm, terminal and verifier agree through row 1152, reject row 1153 and retain exact restoration reserve",options,()=>{
   const c=context();
   const py=String.raw`import sys,json
 v=json.loads(sys.argv[1])
@@ -180,8 +180,8 @@ def mod(name):
     ns={}; exec(compile(v[name],name,'exec'),ns); return ns
 a=mod("amo-held-writer-arm.py"); t=mod("amo-held-writer-terminal.py")
 h='1'*64; inv='a'*32; owner='Sentinel_'+'b'*32; now=1000; deadline=now+4500000
-for n in [796,797,896,897,1024,1025]:
-    tip={'height':977229+n,'hash':h}; ok=797<=n<=1024
+for n in [796,797,896,897,1024,1025,1152,1153]:
+    tip={'height':977229+n,'hash':h}; ok=797<=n<=1152
     try:
         permit=a["build_permit"](receipts=dict.fromkeys(a['PINS'],h),tip=tip,invocation=inv,
           owner_message_id=owner,now_ms=now,writer_not_after_ms=deadline,restoration_by_ms=deadline+900000)
@@ -193,8 +193,8 @@ for n in [796,797,896,897,1024,1025]:
     try: verified=t['read_ack'](raw,0,ack,h)
     except ValueError: assert not ok
     else: assert ok and verified['independentRollbackProofRequired'] and not verified['publicationAuthority']
-print('six exact frame boundaries verified')`;
+print('eight exact frame boundaries verified')`;
   const fixture=Object.fromEntries(["amo-held-writer-arm.py","amo-held-writer-terminal.py"].map(k=>[k,c.outputs[k]]));
   const run=spawnSync("/usr/bin/python3",["-IB","-c",py,JSON.stringify(fixture)],{stdio:["ignore","pipe","pipe"],timeout:10000,encoding:"utf8"});
-  assert.equal(run.status,0,run.stderr);assert.match(run.stdout,/six exact frame boundaries/);
+  assert.equal(run.status,0,run.stderr);assert.match(run.stdout,/eight exact frame boundaries/);
 });

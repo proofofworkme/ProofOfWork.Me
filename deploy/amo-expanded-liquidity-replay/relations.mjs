@@ -52,7 +52,7 @@ const storedAmount = "COALESCE(doc#>>'{payload,amountSats}',doc#>>'{payload,paid
   "doc#>>'{payload,mintPriceSats}',doc#>>'{payload,creationFeeSats}',doc#>>'{payload,mutationFeeSats}',doc#>>'{payload,feeSats}','0')";
 const storedBytes = "COALESCE(doc#>>'{payload,dataBytes}',doc#>>'{payload,protocolBytes}',doc#>>'{payload,sizeBytes}','0')";
 
-const projectionSql = `${relationRows}, physical AS MATERIALIZED (
+export const projectionSql = `${relationRows}, physical AS MATERIALIZED (
   SELECT jsonb_build_object('txid',txid,'blockIndex',block_index,
   'vout',doc->'vout','outputIndex',doc->'output_index','protocol',doc->'protocol',
   'payloadHex',doc->'payload_hex','payloadText',doc->'payload_text','dataBytes',doc->'data_bytes') AS item

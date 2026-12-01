@@ -8,6 +8,7 @@ import { isDeepStrictEqual as equal } from "node:util";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Transaction } from "bitcoinjs-lib";
 import pg from "pg";
+export {captureGeneration} from "./physical-generation.mjs";
 import { exactTip, hydrateRawTransaction } from "../work-batch-activation/probe.mjs";
 import { boundedJsonResponse, readDatabaseIdentity as bindPeerSession, RESOURCE_LIMITS } from "../work-batch-replay/preflight.mjs";
 import { nativeTransitionStorageContractReady, nativeTransitionStorageContractSql } from "../../server/db/native-transition-storage.mjs";
@@ -15,7 +16,7 @@ import { MAX_GOVERNED_ROWS_PER_BLOCK, GOVERNED_RELATIONAL_BINDINGS_SQL, readRela
 import { DECLARATION_PINS, qualifyExpandedLiquidityReplay, verifyReplayDeclaration } from "./qualify.mjs";
 import { readQualification } from "./publish.mjs";
 import { verifyPrefixSourceBridge } from "./prefix-source-bridge.mjs";
-import { encodeAmoQualification, MAX_AMO_NATIVE_BYTES, MAX_AMO_QUALIFICATION_BYTES, validAmoReplaySpan } from "./limits.mjs";
+import { encodeAmoQualification, MAX_AMO_REPLAY_BLOCKS, MAX_AMO_NATIVE_BYTES, MAX_AMO_NATIVE_READ_BYTES, MAX_AMO_QUALIFICATION_BYTES, validAmoReplaySpan } from "./limits.mjs";
 
 const repository = fileURLToPath(new URL("../../", import.meta.url)).replace(/\/$/, "");
 const baselineCommit = "2084747c3f8c2a9928b0698254641b312edf1d1d";
@@ -247,6 +248,9 @@ export function inspectSources(baselineRoot, candidateRoot, sourceCommit, source
   }
   // Bind the committed qualifier and its SQL/storage/validation helpers as well.
   const verifierFiles = [ "deploy/amo-expanded-liquidity-replay/limits.mjs",
+    "deploy/amo-expanded-liquidity-replay/limits.json",
+    "deploy/amo-expanded-liquidity-replay/resource-policy.mjs",
+    "deploy/amo-expanded-liquidity-replay/replay_policy.py",
     "deploy/amo-expanded-liquidity-replay/qualification-segments.mjs",
     "deploy/amo-expanded-liquidity-replay/publication-input.mjs",
     "deploy/amo-expanded-liquidity-replay/preflight.mjs", "deploy/amo-expanded-liquidity-replay/qualify.mjs",
@@ -258,7 +262,8 @@ export function inspectSources(baselineRoot, candidateRoot, sourceCommit, source
     "deploy/amo-expanded-liquidity-replay/native-witnesses.sql", "deploy/amo-expanded-liquidity-replay/storage.mjs", "deploy/amo-expanded-liquidity-replay/extension.sql",
     "deploy/amo-expanded-liquidity-replay/publish.sql", "deploy/work-batch-replay/catalog-after.json", ...verifierClosure.files.keys(),
     ...sourceClosure(repository, "server/work-amo-expanded-liquidity.mjs").files.keys(),
-    ...detachedVerifierFiles.map(name=>"deploy/amo-expanded-liquidity-replay/"+name)];
+    ...detachedVerifierFiles.map(name=>"deploy/amo-expanded-liquidity-replay/"+name),
+    ...operationalVerifierFiles.map(name=>"deploy/amo-expanded-liquidity-replay/"+name)];
   const verifier = {};
   for (const name of new Set(verifierFiles)) {
     verifier[name] = sha(regularBytes(path.join(repository, name), 4 * 1024 * 1024));
@@ -320,7 +325,7 @@ const scalarColumns = ["network", "block_height", "block_hash", "previous_block_
   "opening_state_payload_bytes", "closing_state_payload_bytes", "protocol_record_count", "raw_protocol_candidate_count",
   "transaction_count", "event_count", "event_set_model", "event_set_sha256", "event_set_payload_bytes",
   "block_atomic", "fee_once", "invalid_zero", "complete"];
-const HEADER = "SELECT " + scalarColumns.map(name => "t." + name).join(",") +
+export const HEADER = "SELECT " + scalarColumns.map(name => "t." + name).join(",") +
   ",jsonb_build_object('__powNativeStorage',jsonb_build_object('model',t.payload#>>'{__powNativeStorage,model}'," +
   "'sha256',t.payload#>>'{__powNativeStorage,sha256}')) AS payload," +
   " encode(sha256(jsonb_send(to_jsonb(t))),'hex') AS current_main_row_sha256," +
@@ -335,7 +340,7 @@ const one = async (client, sql, values = []) => {
 };
 // The API role supplies its own backend stamp. A local postgres peer must see
 // that exact live connection before its cluster identifier can be trusted.
-const peerIdentitySql = api => {
+export const peerIdentitySql = api => {
   check(Number.isSafeInteger(api.backend_pid) && api.backend_pid > 0, "invalid backend PID");
   return "SELECT json_build_object('databaseName',current_database(),'port',current_setting('port')::int," +
     "'unixSocketDirectories',current_setting('unix_socket_directories'),'systemIdentifier',(SELECT system_identifier::text FROM pg_control_system())," +
@@ -369,16 +374,23 @@ export async function readDatabaseIdentity(client, readPeer = localPostgresPeer)
   return { databaseName: bound.databaseName, systemIdentifier: peer.systemIdentifier, port: bound.databaseEndpoint.port,
     unixSocketDirectories: bound.databaseEndpoint.unixSocketDirectories, postmasterStartedUs: bound.databaseIdentityEvidence.postmasterStartedUs };
 }
-export async function readIndexTip(client) {
-  const row = await one(client, "SELECT r.value AS rebuild,b.height,b.block_hash FROM proof_indexer.meta r JOIN proof_indexer.blocks b" +
+export const INDEX_TIP_SQL = "SELECT r.value AS rebuild,b.height,b.block_hash FROM proof_indexer.meta r JOIN proof_indexer.blocks b" +
     " ON b.network='livenet' AND b.canonical AND b.height=(r.value->>'indexedThroughBlock')::int AND b.block_hash=r.value->>'indexedThroughBlockHash'" +
     " WHERE r.key='canonical:rebuild' AND b.height=(SELECT max(height) FROM proof_indexer.blocks WHERE network='livenet' AND canonical)" +
-    " AND b.height=(SELECT max(block_height) FROM proof_indexer.work_amo_block_transitions WHERE network='livenet') AND NOT EXISTS(SELECT 1 FROM proof_indexer.meta WHERE key='canonical:fault' AND value IS DISTINCT FROM 'null'::jsonb)");
+    " AND b.height=(SELECT max(block_height) FROM proof_indexer.work_amo_block_transitions WHERE network='livenet') AND NOT EXISTS(SELECT 1 FROM proof_indexer.meta WHERE key='canonical:fault' AND value IS DISTINCT FROM 'null'::jsonb)";
+export async function readIndexTip(client) {
+  const row = await one(client, INDEX_TIP_SQL);
   check(row.rebuild?.complete === true && row.rebuild.status === "complete" && row.rebuild.active === false && row.rebuild.network === "livenet" &&
     Number.isSafeInteger(row.height) && row.height === row.rebuild.indexedThroughBlock && row.block_hash === row.rebuild.indexedThroughBlockHash && hash(row.block_hash), "index checkpoint incomplete");
   return { height: row.height, hash: row.block_hash };
 }
 
+export const DECLARATION_POSITION_SQL = "SELECT t.txid,t.block_index AS \"blockIndex\",t.block_height AS \"blockHeight\",t.block_hash AS \"blockHash\"" +
+      " FROM proof_indexer.transactions t JOIN proof_indexer.blocks b ON b.network=t.network AND b.height=t.block_height AND b.block_hash=t.block_hash AND b.canonical" +
+      " WHERE t.network='livenet' AND t.txid=$1 AND t.status='confirmed'";
+export const DECODED_FRAME_SQL = "SELECT proof_indexer.read_work_transition_payload_v1(t.network,t.block_height,t.block_hash,t.payload) AS decoded" +
+      " FROM proof_indexer.work_amo_block_transitions t WHERE t.network='livenet' AND t.block_height=$1 AND t.block_hash=$2";
+export const NATIVE_DIGEST_SQL = "SELECT encode(sha256(jsonb_send($1::jsonb)),'hex') AS sha256,octet_length(jsonb_send($1::jsonb)) AS bytes";
 export function replayEvidence({ client, freshClient, rpc }) {
   const readCanonicalHash = async height => {
     const result = await rpc("getblockhash", [height]);
@@ -398,9 +410,7 @@ export function replayEvidence({ client, freshClient, rpc }) {
     transaction.status.block_height = p.blockHeight;
     const parentId = transaction.vin[0].txid;
     const parent = hydrateRawTransaction(await rpc("getrawtransaction", [parentId, true]), parentId, Transaction);
-    const indexedPosition = await one(client, "SELECT t.txid,t.block_index AS \"blockIndex\",t.block_height AS \"blockHeight\",t.block_hash AS \"blockHash\"" +
-      " FROM proof_indexer.transactions t JOIN proof_indexer.blocks b ON b.network=t.network AND b.height=t.block_height AND b.block_hash=t.block_hash AND b.canonical" +
-      " WHERE t.network='livenet' AND t.txid=$1 AND t.status='confirmed'", [p.txid]);
+    const indexedPosition = await one(client, DECLARATION_POSITION_SQL, [p.txid]);
     return { transaction, prevoutTransactionHex: parent.hex, indexedPosition, canonicalHash: await readCanonicalHash(p.blockHeight),
       canonicalBlock: await rpc("getblock", [p.blockHash, 1]) };
   }
@@ -416,15 +426,14 @@ export function replayEvidence({ client, freshClient, rpc }) {
       records <= RESOURCE_LIMITS.maxOrdinaryRecords && transactions <= records && records <= candidates && records <= events &&
       (records === 0 ? candidates === 0 && events === 0 : transactions > 0), "governed record counts incomplete or outside replay bounds");
     totalBytes += bytes;
-    check(totalBytes <= MAX_AMO_NATIVE_BYTES, "native suffix exceeds bound");
-    const { decoded } = await one(client, "SELECT proof_indexer.read_work_transition_payload_v1(t.network,t.block_height,t.block_hash,t.payload) AS decoded" +
-      " FROM proof_indexer.work_amo_block_transitions t WHERE t.network='livenet' AND t.block_height=$1 AND t.block_hash=$2", [height, blockHash]);
+    check(totalBytes <= MAX_AMO_NATIVE_READ_BYTES, "native read-work exceeds bound");
+    const { decoded } = await one(client, DECODED_FRAME_SQL, [height, blockHash]);
     return { ...row, decoded };
   }
   return { readTip, readCanonicalHash, readDeclarationEvidence, readRawBlock: blockHash => rpc("getblock", [blockHash, 0]), readTransition,
     readParentTransaction: txid => rpc("getrawtransaction", [txid, false]),
     readRelations: (height, blockHash) => readRelationalEvidence(client, height, blockHash),
-    nativeDigest: value => one(client, "SELECT encode(sha256(jsonb_send($1::jsonb)),'hex') AS sha256,octet_length(jsonb_send($1::jsonb)) AS bytes", [JSON.stringify(value)]) };
+    nativeDigest: value => one(client, NATIVE_DIGEST_SQL, [JSON.stringify(value)]) };
 }
 
 export function coreRpc(env) {
@@ -460,16 +469,18 @@ export function nativeSuffixCensusReady(census, blocks) {
   const maximum = Number(census?.largest_frame_bytes);
   return validAmoReplaySpan(blocks) && census?.frame_count === blocks &&
     Number.isSafeInteger(total) && total >= blocks && total < MAX_AMO_NATIVE_BYTES &&
-    Number.isSafeInteger(maximum) && maximum >= 1 && maximum <= RESOURCE_LIMITS.maxNativePayloadBytesPerBlock;
+    Number.isSafeInteger(maximum) && maximum >= 1 && maximum <= RESOURCE_LIMITS.maxNativePayloadBytesPerBlock &&
+    maximum <= total && total <= blocks * maximum;
 }
 
-async function requireNativeSuffixCensus(client, tip) {
-  const row = await one(client, `SELECT count(*)::int AS frame_count,
+export const SUFFIX_CENSUS_SQL = `SELECT count(*)::int AS frame_count,
     COALESCE(sum((a.payload->>'bytes')::bigint),0)::text AS native_bytes,
     COALESCE(max((a.payload->>'bytes')::bigint),0)::text AS largest_frame_bytes
     FROM proof_indexer.work_transition_archive_v1 a
     JOIN proof_indexer.blocks b ON b.network=a.network AND b.height=a.block_height AND b.block_hash=a.block_hash AND b.canonical
-    WHERE a.network='livenet' AND a.block_height > $1 AND a.block_height <= $2`,
+    WHERE a.network='livenet' AND a.block_height > $1 AND a.block_height <= $2`;
+async function requireNativeSuffixCensus(client, tip) {
+  const row = await one(client, SUFFIX_CENSUS_SQL,
   [DECLARATION_PINS.blockHeight,tip.height]);
   check(nativeSuffixCensusReady(row,tip.height-DECLARATION_PINS.blockHeight), "canonical native suffix exceeds the reviewed input census");
 }
@@ -482,7 +493,7 @@ export function plannedTip(height, blockHash) {
 }
 
 // Check the immutable archive even when the native reader can serve a hot copy.
-const physicalFrame = `SELECT
+export const physicalFrame = `SELECT
   a.payload->>'sha256' = $3
   AND proof_indexer.reconstruct_work_transition_payload_v1(a.payload) IS NOT NULL
   AND NOT EXISTS (
@@ -495,8 +506,12 @@ const physicalFrame = `SELECT
   WHERE a.network='livenet' AND a.block_height=$1 AND a.block_hash=$2`;
 
 export async function verifyOriginalRange(client, qualification, checkDeadline = () => {}) {
-  for (let index = -1; index < qualification.blocks.length; index++) {
-    const bound = index < 0 ? qualification.anchor : qualification.blocks[index];
+  check(qualification?.anchor && qualification.blocks && typeof qualification.blocks[Symbol.iterator] === "function",
+    "bounded original native range required");
+  function* bounds() { yield qualification.anchor; yield* qualification.blocks; }
+  let count = 0;
+  for (const bound of bounds()) {
+    check(++count <= MAX_AMO_REPLAY_BLOCKS + 1, "original native range exceeds frame bound");
     checkDeadline();
     const args = [bound.height, bound.hash];
     const row = await one(client, HEADER, args);
@@ -558,7 +573,14 @@ export async function runReadOnlyQualification({ client, freshClient, rpc, sourc
         check(equal(await readDatabaseIdentity(freshClient, readPeer),databaseIdentity), "prefix final database identity differs");
         return true;
       };
-      const qualification = await qualifyExpandedLiquidityReplay({ tip, sources, ...adapter, refreshTip, prefixReceipt, verifyPrefix, verifyPrefixSource });
+      const verifyWindow = async (window, checkDeadline) => {
+        check(equal(await readDatabaseIdentity(client, readPeer), databaseIdentity), "continuation window database identity differs");
+        await verifyOriginalRange(client, window, checkDeadline);
+        check(equal(await readDatabaseIdentity(freshClient, readPeer), databaseIdentity), "continuation window peer identity differs");
+        return true;
+      };
+      const qualification = await qualifyExpandedLiquidityReplay({ tip, sources, ...adapter, refreshTip,
+        prefixReceipt, verifyPrefix, verifyPrefixSource, verifyWindow });
       await client.query("ROLLBACK");
       return { ...qualification, databaseIdentity };
     } finally { await freshClient.end(); }
@@ -575,11 +597,126 @@ const detachedVerifierFiles = [
   "offlock/detached-cli-plan.mjs",
   "offlock/session-adoption.mjs",
 ];
+export const operationalVerifierFiles = Object.freeze([
+  "held-successor/native-admission/render.py",
+  "held-successor/activation/rehearsal_child_render.py",
+  "held-successor/activation/size_witness_render.py",
+  "held-successor/activation/stage_timing.py",
+  "held-successor/native-admission/bundle.py",
+  "held-successor/native-admission/drain_control.py",
+  "held-successor/native-admission/held-capacity-entry.mjs",
+  "held-successor/native-admission/rehearsal_calibration.py",
+  "held-successor/native-cold/held_tail_inspect.py",
+  "held-successor/native-cold/held_tail_readback.py",
+  "held-successor/native-cold/rehearsal_tail_render.py",
+  "held-successor/producer-writer/current-custody.mjs",
+  "preparation-timing.mjs",
+  "held-successor/activation/absence.mjs",
+  "held-successor/activation/authority.mjs",
+  "held-successor/activation/candidate-generation.mjs",
+  "held-successor/activation/census-native.mjs",
+  "held-successor/activation/children.py",
+  "held-successor/activation/chunk-proof.mjs",
+  "held-successor/activation/contracts.mjs",
+  "held-successor/activation/control_render.py",
+  "held-successor/activation/cycle.py",
+  "held-successor/activation/effects_render.py",
+  "held-successor/activation/entry.py",
+  "held-successor/activation/incumbent_render.py",
+  "held-successor/activation/inspect-native.mjs",
+  "held-successor/activation/native.mjs",
+  "held-successor/activation/no-commit.mjs",
+  "held-successor/activation/owner-guard.mjs",
+  "held-successor/activation/owner.py",
+  "held-successor/activation/owner_render.py",
+  "held-successor/activation/physical-capacity-sql.mjs",
+  "held-successor/activation/physical-capacity.mjs",
+  "held-successor/activation/prepared_stage.py",
+  "held-successor/activation/production-custody.mjs",
+  "held-successor/activation/rehearsal.py",
+  "held-successor/activation/rehearsal_stage_render.py",
+  "held-successor/activation/render.mjs",
+  "held-successor/activation/resume.py",
+  "held-successor/activation/runtime.py",
+  "held-successor/activation/runtime_ports.py",
+  "held-successor/activation/terminal.mjs",
+  "held-successor/activation/wire.py",
+  "held-successor/activation/writer_absence.py",
+  "held-successor/custody/held_wire.py",
+  "held-successor/custody/historical_measurement.py",
+  "held-successor/custody/native_dependency.py",
+  "held-successor/custody/predecessors.json",
+  "held-successor/custody/render.py",
+  "held-successor/native-admission/calibration.py",
+  "held-successor/native-admission/chunk-catalog.sql",
+  "held-successor/native-admission/chunk_census.py",
+  "held-successor/native-admission/chunk_entry.py",
+  "held-successor/native-admission/chunk_render.py",
+  "held-successor/native-admission/current_chain.py",
+  "held-successor/native-admission/historical_reader.py",
+  "held-successor/native-admission/package_loader.py",
+  "held-successor/native-admission/production_bundle.py",
+  "held-successor/native-admission/production_render.py",
+  "held-successor/native-admission/resource_guard.py",
+  "held-successor/native-cold/chunk_observer.py",
+  "held-successor/native-cold/chunk_source.py",
+  "held-successor/native-cold/held_cold_client.py",
+  "held-successor/native-cold/held_context.py",
+  "held-successor/native-cold/held_entry.py",
+  "held-successor/native-cold/held_launch.py",
+  "held-successor/native-cold/held_plan.py",
+  "held-successor/native-cold/held_render.py",
+  "held-successor/native-cold/held_selection.py",
+  "held-successor/native-cold/held_source_adapter.py",
+  "held-successor/native-cold/plan.py",
+  "held-successor/native-cold/production_readback.py",
+  "held-successor/native-cold/production_render.py",
+  "held-successor/native-cold/production_tail.py",
+  "held-successor/native-cold/render.py",
+  "held-successor/native-cold/source_slice.py",
+  "held-successor/native-cold/split.py",
+  "held-successor/native-hot/held_context.py",
+  "held-successor/native-hot/held_launch.py",
+  "held-successor/native-hot/held_render.py",
+  "held-successor/native-hot/plan.py",
+  "held-successor/native-hot/production_render.py",
+  "held-successor/native-hot/render.py",
+  "held-successor/native-provider/disk_source.py",
+  "held-successor/native-provider/held_source.py",
+  "held-successor/native-provider/production_disk_source.py",
+  "held-successor/native-provider/production_source.py",
+  "held-successor/native-provider/render.py",
+  "held-successor/native-provider/replay.mjs",
+  "held-successor/native-provider/sessions.mjs",
+  "held-successor/owner/checkout_review.py",
+  "held-successor/owner/compose.py",
+  "held-successor/owner/held_child.py",
+  "held-successor/owner/local_review.py",
+  "held-successor/owner/native_render.py",
+  "held-successor/owner/phases.py",
+  "held-successor/producer-writer/held-wire.mjs",
+  "held-successor/producer-writer/native-prefix.mjs",
+  "held-successor/producer-writer/q5-continuation.mjs",
+  "held-successor/producer-writer/render.mjs",
+  "held-successor/producer-writer/reviewed-stock.json",
+  "held-successor/restoration/original-pointers.mjs",
+  "held-successor/restoration/pointer_readback.py",
+  "held-successor/restoration/render.py",
+  "native-preparation.mjs",
+  "physical-generation.mjs",
+  "sizing-native.mjs",
+  "sizing-session.mjs",
+  "sizing.mjs",
+]);
 // A continued prefix has its own protected manifest and successful native journal. Require
 // the exact reviewed verifier delta for the release which produced that historical receipt.
-function admittedContinuationChanges(priorCommit) {
-  const segmented = ["limits.mjs", "preflight.mjs", "qualify.mjs", "publish.mjs", "publish-cli.mjs",
-    "qualification-segments.mjs", "publication-input.mjs", "offlock/custody.mjs"];
+export function admittedContinuationChanges(priorCommit) {
+  if (priorCommit === "e60f04e4980de402e0b234e15716c01554ae3ec4")
+    return ["limits.mjs", "limits.json", "resource-policy.mjs", "replay_policy.py", "qualification-segments.mjs",
+      "preflight.mjs", "qualify.mjs", "relations.mjs", "publish.mjs", "offlock/amo-offlock-physical-admission.mjs", "offlock/custody.mjs", ...operationalVerifierFiles]
+      .map(name => "deploy/amo-expanded-liquidity-replay/" + name);
+  const segmented = [...operationalVerifierFiles,"limits.mjs", "limits.json", "resource-policy.mjs", "replay_policy.py", "preflight.mjs", "qualify.mjs", "publish.mjs", "publish-cli.mjs",
+    "qualification-segments.mjs", "publication-input.mjs", "relations.mjs", "offlock/custody.mjs", "offlock/amo-offlock-physical-admission.mjs"];
   if (priorCommit === "736b2c7500dc57d9d5918a1fdfb350eb4f1a348e")
     segmented.push(...detachedVerifierFiles.filter(name => name !== "offlock/custody.mjs"));
   else

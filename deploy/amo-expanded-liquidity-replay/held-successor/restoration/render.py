@@ -4,8 +4,13 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import runpy
 
 HERE=Path(__file__).resolve().parent
+RESOURCE=runpy.run_path(str(HERE.parent.parent/'replay_policy.py'))
+MAX_BLOCKS,LAST_HEIGHT=(RESOURCE[k] for k in ('MAX_BLOCKS','LAST_HEIGHT'))
+def current_geometry(text):
+    return text.replace('978253',str(LAST_HEIGHT)).replace('-1024','-'+str(MAX_BLOCKS)).replace('_1024','_'+str(MAX_BLOCKS)).replace('<=1024','<='+str(MAX_BLOCKS))
 PINS={
  "readback":("amo-held-postwriter-readback.mjs","99218d834fd39dc0277068ee343c1d948d6fd975fdefb657a86806e75a202b3e"),
  "entry":("amo-held-postwriter-entry-v2.mjs","91172a0447fae11d452826fea3978428b7e24b5080fe34a660fcc37e3eb970f3"),
@@ -25,7 +30,7 @@ def original(e,name):
     return b.decode()
 def sub(s,a,b,count=1):
     require(s.count(a)==count,'Original context drift: '+a[:60])
-    return s.replace(a,b)
+    return s.replace(a,current_geometry(b))
 def binding(s):
     require(type(s) is dict and set(s)=={'sourceCommit','sourceTree','baselineCommit','sourceManifestSha256',
        'baselineSourceSha256','candidateSourceSha256','dependencySha256'} and all(isinstance(v,str) and re.fullmatch(
@@ -70,7 +75,9 @@ def render_gate(e,source,advance):
     s=sub(s,"pointer_digest(q, original) == original['pointerDigestSha256']",
           "original_digest(p.get('originalPointers'), r, original, SOURCE) == original['pointerDigestSha256']")
     # Inline the exact reviewed stdlib helper rather than import a private module by an ambient Python path.
-    return s+'\n'+(HERE/'pointer_readback.py').read_text()
+    helper=(HERE/'pointer_readback.py').read_text()
+    helper=helper.replace("runpy.run_path(str(Path(__file__).resolve().parents[2] / 'replay_policy.py'))['LAST_HEIGHT']",str(LAST_HEIGHT))
+    return s+'\n'+helper
 
 def render_incumbent(e,advance):
     advance=bounded(advance)
@@ -108,6 +115,8 @@ def render_inc_parent(e,entry_pin,advance):
 def render_drain(e,gate_sha):
     s=original(e,'drain')
     s=sub(s,'height <= 978125','height <= 978253')
+    s=sub(s,"KEEP = ('bitcoind.service', 'postgresql@16-main.service')",
+            "KEEP = ('bitcoind.service', 'electrs.service', 'postgresql@16-main.service')")
     s=sub(s,"'restoration_proof_v3.py'", "'restoration_proof_1024.py'")
     return sub(s,PINS['gate'][1],gate_sha)
 
@@ -163,6 +172,9 @@ def derived_guarded(e):
     require(0<len(run.stdout)<2*1024**2,'Missing guarded writer source')
     return run.stdout.decode()
 
+def render_pointers():
+    return (HERE/'original-pointers.mjs').read_text().replace('import {MAX_AMO_REPLAY_BLOCKS} from "../../limits.mjs";', 'const MAX_AMO_REPLAY_BLOCKS='+str(MAX_BLOCKS)+';')
+
 def render_entries(e,source,release,stock_pins,private_pins,guarded_pin,advance,*,baseline_sha256):
     require(type(baseline_sha256) is str and re.fullmatch('[a-f0-9]{64}',baseline_sha256),
             'Independent current Node cutover baseline digest required')
@@ -172,7 +184,7 @@ def render_entries(e,source,release,stock_pins,private_pins,guarded_pin,advance,
     require(all(type(v) is str and re.fullmatch('[a-f0-9]{64}',v) for v in
       [guarded_pin,*stock_pins.values(),*private_pins.values()]),'Missing digest in dependency roster')
     old_stock={'preflight.mjs','publish-cli.mjs','storage.mjs','../../server/db/native-transition-storage.mjs'}
-    required=old_stock|{'publish.mjs','qualification-segments.mjs','publication-input.mjs','limits.mjs','records.mjs',
+    required=old_stock|{'publish.mjs','qualification-segments.mjs','publication-input.mjs','limits.mjs','resource-policy.mjs','limits.json','records.mjs',
       'relations.mjs','offlock/custody.mjs','offlock/session-adoption.mjs','offlock/detached-cli-plan.mjs',
       'extension.sql','publish.sql','offlock/adopt-native-chunks.sql'}
     private={'amo-held-postwriter-host-fence.mjs','amo-held-node-readback.mjs','amo-held-supervisor-lock.mjs','amo-prove-stationary-index.mjs'}
@@ -190,7 +202,8 @@ def render_entries(e,source,release,stock_pins,private_pins,guarded_pin,advance,
     entry=original(e,'entry')
     entry=sub(entry,'/opt/proofofwork-api-stage-eb1c7b45063c-20261129T002239Z/deploy/amo-expanded-liquidity-replay',stage)
     local={**private_pins,'amo-held-postwriter-readback-1024.mjs':sha(module),
-      'original-pointers.mjs':sha((HERE/'original-pointers.mjs').read_bytes()),'held-guarded-publish.mjs':guarded_pin}
+      'original-pointers.mjs':sha(render_pointers()),'held-guarded-publish.mjs':guarded_pin}
+    local={current_geometry(k):v for k,v in local.items()}
     a=entry.index('const LS={');b=entry.index('async function main(){',a)
     entry=entry[:a]+'const LS='+jsonmap(local)+';\nconst SS='+jsonmap(stock_pins)+';\n'+entry[b:]
     entry=sub(entry,'const q=JSON.parse(pinned(scope+"/held-rollback-evidence.json",req.qualificationSha256,128*1024**2,true));',
@@ -233,8 +246,8 @@ def render_entries(e,source,release,stock_pins,private_pins,guarded_pin,advance,
     drain=sub(drain,"'stock_io_v2.py'","'stock_io_1024.py'")
     drain=sub(drain,sha(orig),sha(stock_io))
 
-    return {**fences,'original-pointers.mjs':(HERE/'original-pointers.mjs').read_text(),
+    return {current_geometry(k):v for k,v in {**fences,'original-pointers.mjs':render_pointers(),
       'held-guarded-publish.mjs':guarded,'amo-held-postwriter-entry-1024.mjs':entry,'amo-held-postwriter-readback-1024.mjs':module,
       'amo-held-postwriter-supervisor-1024.py':parent,'restoration_proof_1024.py':gate,
       'drain_restore_1024.py':drain,'stock_io_1024.py':stock_io,'amo-held-incumbent-reader-1024.mjs':inc,
-      'amo-held-incumbent-entry-1024.mjs':inc_entry,'amo-held-supervisor-incumbent-1024.py':inc_parent}
+      'amo-held-incumbent-entry-1024.mjs':inc_entry,'amo-held-supervisor-incumbent-1024.py':inc_parent}.items()}

@@ -4,6 +4,12 @@ import hashlib
 import json
 from pathlib import Path, PurePosixPath
 import re
+import runpy
+
+RESOURCE = runpy.run_path(str(Path(__file__).resolve().parents[2] / 'replay_policy.py'))
+MAX_BLOCKS, LAST_HEIGHT = (RESOURCE[k] for k in ('MAX_BLOCKS', 'LAST_HEIGHT'))
+def current_name(value):
+    return value.replace('-1024','-'+str(MAX_BLOCKS)).replace('_1024','_'+str(MAX_BLOCKS))
 
 OLD_COMMIT = "eb1c7b45063c190b37bed1fe72f9768ad034f281"
 OLD_TREE = "d77abaad8dd7558b6a66c9b8151859c1fe4dc16e"
@@ -40,6 +46,7 @@ REQUIRED = {
                    "amo-held-incumbent-entry-1024.mjs","amo-held-supervisor-incumbent-1024.py",
                    "restoration_proof_1024.py","drain_restore_1024.py"},
 }
+REQUIRED['restoration'] = {current_name(x) for x in REQUIRED['restoration']}
 Q5 = "fdf300c0990f1944371c27cf7e85dbd704681c2fb20d629027ce170bf69a3bfa"
 HISTORICAL = "57146ebcaeaaf503ff0bb739f70960e36512f648230143ac50272b48b8175f0c"
 STAGE_MAIN = "amo-held-suffix-producer-partner/stage-main-v3.mjs"
@@ -127,7 +134,7 @@ def phase_library(e,identity,source):
     return ("\n".join(lines)+"\n").encode()
 
 def dry_selector(evidence,identity,source):
-    """Candidate-bound original request and selector validators, with the full 1024-row geometry."""
+    """Candidate-bound original request and selector validators, with the shared finite replay geometry."""
     dry=original(evidence,"dry")
     mixed=original(evidence,"selectors")
     read=function(dry,"read_request")
@@ -137,7 +144,7 @@ def dry_selector(evidence,identity,source):
             function(dry,"digest"),function(dry,"require"),function(dry,"canonical"),
             "SOURCE="+repr(source["sourceManifestSha256"]),"RELEASE="+repr(identity["releaseId"]),
             assignment(mixed,"DS105B"),assignment(mixed,"DS105B_INV"),function(mixed,"need"),
-            selectors.replace("<=21","<=(978253-978104)"),read.replace("<= 978125","<= 978253")]
+            selectors.replace("<=21","<=("+str(LAST_HEIGHT)+"-978104)"),read.replace("<= 978125","<= "+str(LAST_HEIGHT))]
     return ("\n".join(pieces)+"\n").encode()
 
 
@@ -211,7 +218,7 @@ def roster(text,name):
     groups=re.findall(r"^const "+name+r"=(\{\n[^}]{1,8192}\n\});$",text,re.M)
     need(len(groups)==1,"Missing or ambiguous stage roster "+name)
     rows=json.loads(groups[0],object_pairs_hook=pairs)
-    need(all(safe_name(k) and re.fullmatch(r"[a-f0-9]{64}",v) for k,v in rows.items()),"Invalid stage roster member")
+    need(all((safe_name(k) or (name=="stockPins" and k=="limits.json")) and re.fullmatch(r"[a-f0-9]{64}",v) for k,v in rows.items()),"Invalid stage roster member")
     return rows
 
 def verify_stage(e,identity,parts,provided,stock_manifest):
@@ -235,7 +242,7 @@ def verify_stage(e,identity,parts,provided,stock_manifest):
     for group,root in (("localPins",writer/STAGE_DIR),("sharedPins",writer),("stockPins",stock)):
         rows=roster(main,group)
         expected=set(roster(source,group))
-        if group=="stockPins":expected.add("qualification-segments.mjs")
+        if group=="stockPins":expected.update({"qualification-segments.mjs","resource-policy.mjs","limits.json"})
         need(set(rows)==expected,"Stage dependency roster differs: "+group)
         for name,pin in rows.items():
             member=str(root/name);raw=provided[member];exact_pin(raw,pin,2*1024**2)
@@ -273,10 +280,10 @@ def build(evidence,*,source,release,source_manifest,parts,reviewed_parts,stage_m
          "Qualifier, writer or direct child targets another release")
     for name,parent in (("amo-held-postwriter-entry-1024.mjs","amo-held-postwriter-supervisor-1024.py"),
                         ("amo-held-incumbent-entry-1024.mjs","amo-held-supervisor-incumbent-1024.py")):
-        child=restored[name]
+        child=restored[current_name(name)]
         need(all(v.encode() in child for v in (identity["stockRoot"],identity["nativeRoot"],identity["heldUnit"])) and
-             sha(child).encode() in restored[parent],"Restoration parent/entry targets another release")
-    need(sha(restored["stock_io_1024.py"]).encode() in restored["drain_restore_1024.py"],
+             sha(child).encode() in restored[current_name(parent)],"Restoration parent/entry targets another release")
+    need(sha(restored[current_name("stock_io_1024.py")]).encode() in restored[current_name("drain_restore_1024.py")],
          "Independent restoration baseline reader differs")
     proof=parts["producer"]["amo-held-qualification-partner/held-qualification.mjs"].decode()
     need(Q5 in proof and "proofofwork-amo-native-replay-eb1c7b45-q5.service" in proof and

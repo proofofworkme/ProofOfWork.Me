@@ -1,12 +1,13 @@
 /** Compact native pointer evidence added to the existing independently verified readback. */
 import {createHash} from "node:crypto";
 import {isDeepStrictEqual as equal} from "node:util";
+import {MAX_AMO_REPLAY_BLOCKS} from "../../limits.mjs";
 
 const hex=(x,n)=>typeof x==="string"&&x.length===n&&/^[a-f0-9]+$/u.test(x);
 function need(ok,reason){if(!ok)throw Error(reason);}
 const anchorHeight=977229;
 const anchorHash="0000000000000000000113f979011a14bdcecdb509671b763fc60a02ebaccbc9";
-const maximum=1024;
+const maximum=MAX_AMO_REPLAY_BLOCKS;
 
 export function checkSource(actual,expected){
  const fields=["sourceCommit","sourceTree","baselineCommit","sourceManifestSha256",

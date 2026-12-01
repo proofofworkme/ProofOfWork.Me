@@ -13,7 +13,7 @@ import {
 } from "../../server/work-amo-v5.mjs";
 import { WORK_AMO_V8_BLOCK_SEQUENCER_MODEL, WORK_AMO_V8_TOKEN_STATE_PREIMAGE_MODEL } from "../../server/work-amo-v8.mjs";
 import { assertBaselineReplay, assertScalarSeal, RESOURCE_LIMITS } from "../work-batch-replay/preflight.mjs";
-import { MAX_AMO_NATIVE_BYTES, MAX_AMO_RAW_BYTES, validAmoReplaySpan } from "./limits.mjs";
+import { AMO_REPLAY_POLICY, MAX_AMO_RAW_BYTES, MAX_AMO_CONTINUATION_BLOCKS, amoLogicalBytesFit, validAmoReplaySpan } from "./limits.mjs";
 
 import { createQualificationRows, appendQualificationRow, sealQualificationRows } from "./qualification-segments.mjs";
 
@@ -238,12 +238,37 @@ function originalWitness(row) {
 // decoded frame. nativeDigest uses PostgreSQL jsonb_send on this same database.
 // sources.readBinding must fence the actually loaded historical and candidate
 // import/dependency closures at the beginning and end of the read-only snapshot.
-export async function qualifyExpandedLiquidityReplay({
+// Authority is fixed by the entry point, never by a caller-controlled option.
+export async function qualifyExpandedLiquidityReplay(options) {
+  return replayExpandedLiquidity(options, null);
+}
+export async function measureExpandedLiquidityReplay(options) {
+  requireEvidence(typeof options?.readHistoricalBoundary === "function" && options.refreshTip === undefined,
+    "fixed historical sizing boundary required");
+  return replayExpandedLiquidity(options, options.readHistoricalBoundary);
+}
+export async function prepareExpandedLiquidityNative(options) {
+  requireEvidence(typeof options?.readHistoricalBoundary === "function" && options.refreshTip === undefined,
+    "fixed private native preparation boundary required");
+  return replayExpandedLiquidity(options, options.readHistoricalBoundary, true);
+}
+export async function continueExpandedLiquidityNative(options) {
+  requireEvidence(typeof options?.readHistoricalBoundary === "function" && options.refreshTip === undefined &&
+    options.prefixReceipt === undefined && options.nativePreparationPrefix?.format === "work-amo-private-native-preparation-v2" &&
+    options.tip?.height > options.nativePreparationPrefix.selected?.height && typeof options.verifyNativePreparation === "function",
+    "fixed private generation continuation required");
+  return replayExpandedLiquidity(options, options.readHistoricalBoundary, true, true);
+}
+async function replayExpandedLiquidity({
   tip, sources, readTip, refreshTip, readCanonicalHash, readRawBlock, readParentTransaction, readDeclarationEvidence, readTransition, readRelations, nativeDigest,
   // Caller must pin a successful v3 journal, parse the exact
   // matching receipt, and check every physical/relational prefix row.
-  prefixReceipt, verifyPrefix, verifyPrefixSource,
-}) {
+  prefixReceipt, verifyPrefix, verifyPrefixSource, verifyWindow,
+  nativePreparationPrefix, verifyNativePreparation,
+}, historicalBoundary, privatePreparation = false, nativePreparationAllowed = false) {
+  requireEvidence(nativePreparationAllowed || (nativePreparationPrefix === undefined && verifyNativePreparation === undefined),
+    "private native preparation requires the held-only entry");
+  requireEvidence(DECLARATION_PINS.blockHeight === AMO_REPLAY_POLICY.anchorHeight, "resource policy declaration differs");
   const from = DECLARATION_PINS.blockHeight + 1;
   function checkedTip(value) {
     requireEvidence(value && Number.isSafeInteger(value.height) && value.height >= from &&
@@ -252,16 +277,25 @@ export async function qualifyExpandedLiquidityReplay({
   }
   let target = checkedTip(tip);
   requireEvidence(refreshTip === undefined || typeof refreshTip === "function", "invalid snapshot refresher");
+  requireEvidence(verifyWindow === undefined || typeof verifyWindow === "function", "invalid window verifier");
   const deadline = performance.now() + MAX_CATCH_UP_MILLISECONDS;
   function checkDeadline() {
-    requireEvidence(!refreshTip || performance.now() <= deadline, "qualification time budget exceeded");
+    requireEvidence(performance.now() <= deadline, "qualification time budget exceeded");
   }
   const sourceBinding = structuredClone(sources.binding);
   requireEvidence(commit(sourceBinding.sourceCommit) && commit(sourceBinding.sourceTree) &&
     hash(sourceBinding.baselineSourceSha256) && hash(sourceBinding.candidateSourceSha256) &&
     sourceBinding.baselineSourceSha256 !== sourceBinding.candidateSourceSha256 && hash(sourceBinding.dependencySha256) &&
     equal(await sources.readBinding(), sourceBinding), "source/dependency bindings unavailable");
-  requireEvidence(equal(await readTip(), target), "initial Core/index tip differs");
+  let historicalObservation;
+  async function observeHistorical(rows) {
+    const observed = await historicalBoundary(rows.map(row => ({height: row.height, hash: row.hash})));
+    requireEvidence(observed && equal(observed.selected, target) && observed.publicationAuthority === false,
+      "historical sizing boundary differs");
+    historicalObservation = structuredClone(observed);
+  }
+  if (historicalBoundary) await observeHistorical([target]);
+  else requireEvidence(equal(await readTip(), target), "initial Core/index tip differs");
   const declaration = verifyReplayDeclaration(await readDeclarationEvidence());
   requireEvidence(await readCanonicalHash(DECLARATION_PINS.blockHeight) === DECLARATION_PINS.blockHash, "declaration reorg");
   const anchorRow = await readTransition(DECLARATION_PINS.blockHeight, DECLARATION_PINS.blockHash);
@@ -327,6 +361,11 @@ export async function qualifyExpandedLiquidityReplay({
       }
       requireEvidence(equal(verifyReplayDeclaration(await readDeclarationEvidence()), declaration) &&
         equal(await sources.readBinding(), sourceBinding), "final declaration, source or tip changed");
+      if (historicalBoundary) {
+        await observeHistorical([target]);
+        checkDeadline();
+        return target;
+      }
       const latest = await readTip();
       checkDeadline();
       if (!refreshTip) {
@@ -340,38 +379,47 @@ export async function qualifyExpandedLiquidityReplay({
     }
   }
   let firstNew = from;
-  if (prefixReceipt !== undefined) {
-    const { blocks: prefixBlocks, ...header } = prefixReceipt;
-    const p = structuredClone(header), ptip = checkedTip(p.tip);
-    requireEvidence(typeof verifyPrefix === "function" && p.qualified === true &&
-      p.format === "work-amo-expanded-liquidity-replay-qualification-v3" && ptip.height < target.height &&
-      equal(p.declaration, declaration) && equal(p.anchor, anchor) && Array.isArray(prefixBlocks) &&
+  if (prefixReceipt !== undefined || nativePreparationPrefix !== undefined) {
+    const prepared = nativePreparationPrefix !== undefined;
+    requireEvidence(!prepared || (nativePreparationAllowed && prefixReceipt === undefined && ((!historicalBoundary && !privatePreparation) ||
+      (historicalBoundary && privatePreparation && nativePreparationPrefix.format === "work-amo-private-native-preparation-v2")) && typeof verifyNativePreparation === "function"), "mixed private preparation cache authority");
+    const cached = prepared ? nativePreparationPrefix : prefixReceipt;
+    const { [prepared ? "nativeRows" : "blocks"]: prefixBlocks, ...header } = cached;
+    const p = structuredClone(header), ptip = checkedTip(prepared ? p.selected : p.tip);
+    requireEvidence((prepared ? p.qualified === false && p.publicationAuthority === false && p.calibrationOnly === true &&
+        ["work-amo-private-native-preparation-v1", "work-amo-private-native-preparation-v2"].includes(p.format) && ptip.height <= target.height &&
+        target.height - ptip.height <= MAX_AMO_CONTINUATION_BLOCKS && equal(p.sourceBinding, sourceBinding) :
+        typeof verifyPrefix === "function" && p.qualified === true &&
+        p.format === "work-amo-expanded-liquidity-replay-qualification-v3" && ptip.height < target.height) &&
+      equal(prepared ? p.declarationEvidence : p.declaration, declaration) &&
+      equal(prepared ? p.anchorEvidence : p.anchor, anchor) && Array.isArray(prefixBlocks) &&
       prefixBlocks.length === ptip.height - from + 1 && prefixBlocks.at(-1)?.hash === ptip.hash,
       "completed prefix source, anchor or span differs");
     for (const row of prefixBlocks) {
       checkDeadline();
       appendQualificationRow(blocks, row);
     }
-    Object.defineProperty(p, "blocks", { value: snapshotRows(blocks, row => row), enumerable: true });
+    const cachedRows = snapshotRows(blocks, row => row);
+    Object.defineProperty(p, prepared ? "nativeRows" : "blocks", { value: cachedRows, enumerable: true });
     requireEvidence(equal(p.sourceBinding, sourceBinding) ||
-      (typeof verifyPrefixSource === "function" && await verifyPrefixSource(p, sourceBinding) === true),
+      (!prepared && typeof verifyPrefixSource === "function" && await verifyPrefixSource(p, sourceBinding) === true),
       "completed prefix source, anchor or span differs");
     checkDeadline();
-    requireEvidence(await verifyPrefix(p, checkDeadline) === true, "prefix native or relational binding unverified");
+    requireEvidence(prepared ? await verifyNativePreparation(p, sourceBinding, checkDeadline, "opening") === true :
+      await verifyPrefix(p, checkDeadline) === true, "prefix native or relational binding unverified");
     let parent = anchor.hash;
-    for (const [i, b] of p.blocks.entries()) {
+    for (const [i, b] of cachedRows.entries()) {
       checkDeadline();
       requireEvidence(b.height === from+i && b.previousBlockHash === parent &&
         await readCanonicalHash(b.height) === b.hash, "cached block no longer canonical");
       parent = b.hash;
       totalOld += b.oldNativeBytes; totalNew += b.newNativeBytes; totalRaw += b.rawBlockBytes;
-      requireEvidence(totalOld <= MAX_AMO_NATIVE_BYTES && totalNew <= MAX_AMO_NATIVE_BYTES &&
-        totalRaw <= MAX_AMO_RAW_BYTES, "cached prefix exceeds byte budget");
+      requireEvidence(amoLogicalBytesFit(totalOld, totalNew, totalRaw), "cached prefix exceeds byte budget");
       // A durable v3 receipt deliberately has no cumulative prevout bytes.
       // Remeasure occupied blocks through the actual parser, not new estimates.
       const occupied = b.protocolCounts.protocolRecordCount > 0;
       let row;
-      if (occupied || i === p.blocks.length-1)
+      if (occupied || i === cachedRows.length-1)
         row = await readTransition(b.height,b.hash);
       if (occupied) {
         const core = await fullBlock(await readRawBlock(b.hash),b.height,b.hash,b.previousBlockHash,readParentTransaction,budget);
@@ -382,15 +430,47 @@ export async function qualifyExpandedLiquidityReplay({
         requireEvidence(digest(row.decoded) === b.oldPayloadCommitment, "cached occupied original differs");
         recoverProjectionBindings(row.decoded,b.replacementFields,projectionBindings);
       }
-      if (i === p.blocks.length-1) {
+      if (i === cachedRows.length-1) {
         const state = await restorePrefixClosingFrame(row.decoded,b,nativeDigest);
         priorOriginal = state.original;
         prior = state.corrected;
       }
     }
     checkDeadline();
+    requireEvidence(!prepared || equal(p.counters, [cachedRows.length, totalOld, totalNew, totalRaw]),
+      "private preparation cumulative evidence differs");
     remember(ptip);
+    if (historicalBoundary) await observeHistorical([ptip]);
     firstNew = ptip.height + 1;
+  }
+  // Keep a completed prefix in this snapshot. Each subsequent group is bounded,
+  // physically rechecked by the database adapter, and fenced before the next group.
+  // A refreshed snapshot still authenticates the entire prefix in nextTarget().
+  let windowStart = blocks.length;
+  async function closeWindow() {
+    const end = blocks.length;
+    requireEvidence(end > windowStart && end - windowStart <= MAX_AMO_CONTINUATION_BLOCKS,
+      "continuation window exceeds bound");
+    const entries = [];
+    for (let i = windowStart; i < end; i++) entries.push(originalWitness(blocks[i]));
+    const opening = windowStart ? originalWitness(blocks[windowStart - 1]) :
+      { ...anchor, oldNativeBytes: anchorDigest.bytes };
+    if (verifyWindow) {
+      checkDeadline();
+      requireEvidence(await verifyWindow(structuredClone({ anchor: opening, blocks: entries,
+        tip: { height: entries.at(-1).height, hash: entries.at(-1).hash } }), checkDeadline) === true,
+      "continuation window native or relational binding unverified");
+    }
+    // The source and canonical branch remain independently bound even for callers
+    // whose native readers already supply complete physical/relational evidence.
+    for (const row of entries) {
+      checkDeadline();
+      requireEvidence(await readCanonicalHash(row.height) === row.hash, "continuation window changed canonical branch");
+    }
+    requireEvidence(equal(await sources.readBinding(), sourceBinding), "continuation window source changed");
+    if (historicalBoundary) await observeHistorical([opening, ...entries]);
+    checkDeadline();
+    windowStart = end;
   }
   for (let height = firstNew; height <= target.height; height++) {
     checkDeadline();
@@ -409,7 +489,7 @@ export async function qualifyExpandedLiquidityReplay({
     requireEvidence(core.records.length === row.protocol_record_count && core.candidateOutputs === row.raw_protocol_candidate_count &&
       core.governedTransactions === row.transaction_count, "governed record counts differ from Core");
     totalRaw += core.bytes.length; totalOld += oldNative.bytes;
-    requireEvidence(totalRaw <= MAX_AMO_RAW_BYTES && totalOld <= MAX_AMO_NATIVE_BYTES, "suffix budget exceeded");
+    requireEvidence(amoLogicalBytesFit(totalOld, totalNew, totalRaw), "suffix budget exceeded");
     const input = replayInput(old, prior, core);
     // The immutable original commits the oracle as part of the raw transition.
     // Use it only when the historical sequencer requests an authenticated H-1 witness.
@@ -451,7 +531,7 @@ export async function qualifyExpandedLiquidityReplay({
     totalNew += proposed.bytes;
     requireEvidence(hash(proposed.sha256) && proposed.sha256 !== oldNative.sha256 && Number.isSafeInteger(proposed.bytes) &&
       proposed.bytes > 0 && proposed.bytes <= RESOURCE_LIMITS.maxNativePayloadBytesPerBlock &&
-      totalNew <= MAX_AMO_NATIVE_BYTES, "corrected native frame or suffix budget invalid");
+      amoLogicalBytesFit(totalOld, totalNew, totalRaw), "corrected native frame or suffix budget invalid");
     appendQualificationRow(blocks, { height, hash: blockHash, previousBlockHash, currentMainRowSha256: row.current_main_row_sha256,
       oldNativeSha256: oldNative.sha256, newNativeSha256: proposed.sha256, oldNativeBytes: oldNative.bytes, newNativeBytes: proposed.bytes,
       protocolCounts: { protocolRecordCount: core.records.length, rawProtocolCandidateCount: core.candidateOutputs,
@@ -462,11 +542,24 @@ export async function qualifyExpandedLiquidityReplay({
       rawBlockSha256: sha(core.bytes), rawBlockBytes: core.bytes.length, replacementFields, ...(projectionChanged ? { projectionPatch } : {}) });
     priorOriginal = old;
     prior = corrected;
+    if (blocks.length - windowStart === MAX_AMO_CONTINUATION_BLOCKS || height === target.height) await closeWindow();
     if (height === target.height) {
       requireEvidence(blockHash === target.hash, "last block differs from requested tip");
       target = await nextTarget();
     }
   }
+  if (nativePreparationPrefix !== undefined) {
+    checkDeadline();
+    requireEvidence(await verifyNativePreparation(nativePreparationPrefix, sourceBinding, checkDeadline, "closing") === true,
+      "private preparation terminal or source changed at close");
+  }
+  if (privatePreparation) return { format: "work-amo-private-native-preparation-v1", qualified: false,
+    publicationAuthority: false, calibrationOnly: true, selected: target, sourceBinding,
+    canonicalObservation: historicalObservation, declarationEvidence: declaration, anchorEvidence: anchor,
+    nativeRows: sealQualificationRows(blocks), counters: [blocks.length, totalOld, totalNew, totalRaw] };
+  if (historicalBoundary) return { format: "work-amo-historical-sizing-replay-v1", qualified: false,
+    publicationAuthority: false, tip: target, sourceBinding, observation: historicalObservation,
+    counters: [blocks.length, totalOld, totalNew, totalRaw] };
   return { format: "work-amo-expanded-liquidity-replay-qualification-v3", qualified: true, declaration, anchor, tip: target,
     sourceBinding, blocks: sealQualificationRows(blocks) };
 }

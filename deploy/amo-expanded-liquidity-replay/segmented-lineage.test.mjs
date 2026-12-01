@@ -28,8 +28,8 @@ function fixtureSource(revision) {
   return {bytes,binding};
 }
 
-test("a verified legacy 742-frame prefix continues to the 1024th governed block and reopens in the publisher", async () => {
-  const fixture = scenario({blockCount:1024,occupied:true,occupiedHeights:new Set([978253])});
+test("a verified legacy 742-frame prefix continues to the 1152nd governed block and reopens in the publisher", async () => {
+  const fixture = scenario({blockCount:1152,occupied:true,occupiedHeights:new Set([978381])});
   const {options,rows,hashes} = fixture;
   const old = fixtureSource("1"), current = fixtureSource("2");
   Object.assign(options.sources.binding,old.binding);
@@ -68,8 +68,8 @@ test("a verified legacy 742-frame prefix continues to the 1024th governed block 
     sourceManifestSha256:old.binding.sourceManifestSha256,sourceCommit:old.binding.sourceCommit,tip,invocationId:invocation}};
   const wire=encodeSegmentedQualification(qualified), reopened=readQualification(wire,sha(wire));
   assert.ok(isSegmentedRows(reopened.blocks));
-  assert.equal(reopened.tip.height,978253);
-  assert.equal(reopened.blocks.length,1024);
+  assert.equal(reopened.tip.height,978381);
+  assert.equal(reopened.blocks.length,1152);
   assert.deepEqual(reopened.blocks[741],original.blocks.at(-1));
   assert.equal(reopened.blocks[742].previousBlockHash,original.tip.hash);
   assert.ok(reopened.blocks.at(-1).protocolCounts.protocolRecordCount>0);

@@ -3,13 +3,16 @@ import fs from "node:fs";
 import path from "node:path";
 import {createHash} from "node:crypto";
 import {isDeepStrictEqual as equal} from "node:util";
-import {MAX_AMO_NATIVE_BYTES,validAmoReplaySpan} from "../limits.mjs";
+import {MAX_AMO_NATIVE_BYTES,MAX_AMO_REPLAY_BLOCKS,MAX_AMO_CONTINUATION_BLOCKS,validAmoReplaySpan} from "../limits.mjs";
 import {isSegmentedRows} from "../qualification-segments.mjs";
 const H=/^[a-f0-9]{64}$/u;
 const hash=v=>typeof v==="string"&&H.test(v);
 const digest=v=>createHash("sha256").update(v).digest("hex");
 const MAX_INPUT=2*1024**2, MAX_BLOB=129*1024**2;
-const segment=/^detached-spool-(prefix-16|segment-[0-9]{3}|release-[a-f0-9]{12}-segment-(?:[0-9]{3}|1014))-[0-9]{8}$/u;
+const freshOffsets=Array.from({length:Math.ceil((MAX_AMO_REPLAY_BLOCKS-742)/MAX_AMO_CONTINUATION_BLOCKS)},
+ (_,i)=>742+i*MAX_AMO_CONTINUATION_BLOCKS).filter(n=>n>=1000);
+const segment=new RegExp("^detached-spool-(prefix-16|segment-[0-9]{3}|release-[a-f0-9]{12}-segment-(?:[0-9]{3}|"+
+ freshOffsets.join("|")+"))-[0-9]{8}$","u");
 function need(v,msg){if(!v)throw new Error("detached custody: "+msg);}
 function rootDir(d,uid){
  const r=fs.lstatSync(d);
@@ -46,6 +49,7 @@ export function openStageCustody({root,manifestSha256,source,authorizationEviden
    m.authorizationEvidenceSha256===authorizationEvidenceSha256&&
    m.publicationAuthority===false&&m.complete===true&&Array.isArray(m.frames)&&validAmoReplaySpan(m.frames.length),
    "wrong detached manifest scope");
+ need(m.sealNamespace===undefined||m.sealNamespace==="qualification-sha256-v1","unknown detached seal namespace");
  const rows=new Map();
  const parents=new Map();
  let aggregate=0,tail;
@@ -55,6 +59,7 @@ export function openStageCustody({root,manifestSha256,source,authorizationEviden
     typeof v.segment==="string"&&segment.test(v.segment)&&hash(v.sealSha256)&&hash(v.compressedSha256)&&
     exactSource(v.frameSource)&&!rows.has(v.height),"malformed detached frame manifest entry");
   if(tail)need(v.height===tail.height+1&&v.previousBlockHash===tail.blockHash,"frames are not one canonical contiguous prefix");
+  need(m.sealNamespace===undefined||equal(v.frameSource,source),"qualified seal namespace requires current exact source");
   const k=v.frameSource.qualificationSha256;
   need(!parents.has(k)||equal(parents.get(k),v.frameSource),"same parent with conflicting provenance");
   parents.set(k,v.frameSource);rows.set(v.height,v);tail=v;
@@ -94,7 +99,7 @@ export function openStageCustody({root,manifestSha256,source,authorizationEviden
   const d=rows.get(b.height),folder=path.join(root,d.segment);
   rootDir(folder,uid);
   const stem=path.join(folder,`${d.height}-${d.blockHash}`);
-  const frameReceipt=JSON.parse(pinned(stem+".seal.json",d.sealSha256,8192,uid));
+  const frameReceipt=JSON.parse(pinned(stem+(m.sealNamespace==="qualification-sha256-v1"?"."+source.qualificationSha256:"")+".seal.json",d.sealSha256,8192,uid));
   need(frameReceipt.publicationAuthority===false&&frameReceipt.format==="pow-amo-detached-compressed-frame-v1"&&
    frameReceipt.height===b.height&&frameReceipt.blockHash===b.hash&&frameReceipt.nativeSha256===b.newNativeSha256&&
    frameReceipt.nativeBytes===b.newNativeBytes&&frameReceipt.compressedSha256===d.compressedSha256&&

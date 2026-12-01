@@ -27,3 +27,10 @@ test("a bounded preparation reservation is not adoption approval",()=>{
  assert.equal(checkDetachedCapacity(q).publicationAuthority,false);
  q.mode="adopt";assert.throws(()=>checkDetachedCapacity(q),/data free-space/);
 });
+
+test("larger logical replay never raises the physical stage reservation",()=>{
+ const x=f();x.measurement.allocatedStageBytes=48*g;
+ assert.equal(checkDetachedCapacity(x).publicationAuthority,false);
+ x.measurement.allocatedStageBytes++;
+ assert.throws(()=>checkDetachedCapacity(x),/stage exceeds native capacity envelope/);
+});

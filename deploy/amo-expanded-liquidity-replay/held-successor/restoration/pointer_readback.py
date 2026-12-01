@@ -3,9 +3,11 @@ import hashlib
 import os
 import re
 import stat
+from pathlib import Path
+import runpy
 
 ANCHOR = 977229
-MAX_TARGET = ANCHOR + 1024
+MAX_TARGET = runpy.run_path(str(Path(__file__).resolve().parents[2] / 'replay_policy.py'))['LAST_HEIGHT']
 MAX_APPEND = 16
 MAX_PROOF_BYTES = 256 * 1024
 ANCHOR_HASH = '0000000000000000000113f979011a14bdcecdb509671b763fc60a02ebaccbc9'

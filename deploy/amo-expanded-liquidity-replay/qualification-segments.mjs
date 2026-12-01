@@ -1,13 +1,15 @@
+import { AMO_REPLAY_POLICY as policy } from "./resource-policy.mjs";
 import { createHash } from "node:crypto";
 import { isUtf8 } from "node:buffer";
 import { deflateRawSync, inflateRawSync } from "node:zlib";
 
 const MiB = 1024 ** 2;
-const maxFile = 128 * MiB, maxRow = 128 * MiB, maxLogical = 192 * MiB;
-const maxPiece = 16 * MiB, maxPackedPiece = maxPiece + 65536, maxHeader = MiB;
-const maxFrames = 1024, anchorHeight = 977229;
+const maxFile = policy.maxQualificationBytes, maxRow = policy.maxQualificationBytes, maxLogical = policy.maxQualificationLogicalBytes;
+const maxPiece = policy.maxQualificationPieceBytes, maxPackedPiece = maxPiece + 65536, maxHeader = MiB;
+const maxFrames = policy.maxReplayBlocks, anchorHeight = policy.anchorHeight;
 const stock = "work-amo-expanded-liquidity-replay-qualification-v3", held = "work-amo-held-rollback-evidence-v1";
-const magic = Buffer.from("POWAMOQS", "ascii"), version = 1;
+const magic = Buffer.from("POWAMOQS", "ascii"), privateMagic = Buffer.from("POWAMONP", "ascii"), version = 1;
+const privateFormats = new Set(["work-amo-private-native-preparation-v1", "work-amo-private-native-preparation-v2"]);
 const prefixBytes = magic.length + 1 + 4 + 32;
 const states = new WeakMap();
 const digest = data => createHash("sha256").update(data).digest();
@@ -142,25 +144,28 @@ function rowsFor(blocks) {
   for (let i = 0; i < blocks.length; i++) appendQualificationRow(accumulated, blocks[i]);
   return accumulated;
 }
-function boundary(header, state) {
-  need(plain(header) && (header.format === stock || header.format === held), "unsupported receipt format");
+function boundary(header, state, privatePreparation = false) {
+  need(plain(header) && (privatePreparation ? privateFormats.has(header.format) && header.qualified === false &&
+    header.publicationAuthority === false && header.calibrationOnly === true : header.format === stock || header.format === held), "unsupported receipt format");
+  if (privatePreparation) header = {...header, anchor: header.anchorEvidence, tip: header.selected};
   need(state.rows.length >= 1 && plain(header.anchor) && header.anchor.height === anchorHeight &&
     header.anchor.hash === state.firstParent && plain(header.tip) && header.tip.height === anchorHeight + state.rows.length &&
     header.tip.hash === state.lastHash, "header, anchor or closing row differs");
 }
-function framing(header, at) {
+function framing(header, at, field = "blocks") {
   const keys = Object.keys(header);
-  need(Number.isSafeInteger(at) && at >= 0 && at <= keys.length && !Object.hasOwn(header, "blocks"), "invalid header position");
+  need(Number.isSafeInteger(at) && at >= 0 && at <= keys.length && !Object.hasOwn(header, field), "invalid header position");
   const fields = keys.map(k => JSON.stringify(k) + ":" + JSON.stringify(header[k]));
   const first = fields.slice(0, at), last = fields.slice(at);
-  return {before: "{" + (first.length ? first.join(",") + "," : "") + '"blocks":[',
+  return {before: "{" + (first.length ? first.join(",") + "," : "") + JSON.stringify(field) + ':[',
     after: "]" + (last.length ? "," + last.join(",") : "") + "}\n"};
 }
-function metadata(q, headerLimit) {
-  need(plain(q) && (q.format === stock || q.format === held) && Object.hasOwn(q, "blocks") &&
-    Array.isArray(q.blocks), "unsupported receipt type");
-  const keys = Object.keys(q), at = keys.indexOf("blocks");
-  const header = Object.fromEntries(keys.filter(k => k !== "blocks").map(k => [k, q[k]]));
+function metadata(q, headerLimit, privatePreparation = false) {
+  const field = privatePreparation ? "nativeRows" : "blocks";
+  need(plain(q) && (privatePreparation ? privateFormats.has(q.format) : q.format === stock || q.format === held) && Object.hasOwn(q, field) &&
+    Array.isArray(q[field]), "unsupported receipt type");
+  const keys = Object.keys(q), at = keys.indexOf(field);
+  const header = Object.fromEntries(keys.filter(k => k !== field).map(k => [k, q[k]]));
   // Drop non-wire properties exactly as ordinary JSON does, and refuse a reordered top-level key.
   const originalKeys = Object.keys(header);
   const text = boundedJson(header, headerLimit, "header");
@@ -170,21 +175,22 @@ function metadata(q, headerLimit) {
     Object.keys(parsed).every((k,i)=>k===originalKeys[i]), "header is not a plain JSON object");
   return {at, header: parsed};
 }
-function plans(q, headerLimit = maxHeader) {
-  const meta = metadata(q, headerLimit), blocks = rowsFor(q.blocks), state = stateFor(blocks);
-  boundary(meta.header, state);
-  const {before, after} = framing(meta.header, meta.at);
+function plans(q, headerLimit = maxHeader, privatePreparation = false) {
+  const field = privatePreparation ? "nativeRows" : "blocks";
+  const meta = metadata(q, headerLimit, privatePreparation), blocks = rowsFor(q[field]), state = stateFor(blocks);
+  boundary(meta.header, state, privatePreparation);
+  const {before, after} = framing(meta.header, meta.at, field);
   const logical = Buffer.byteLength(before) + state.logical - 1 + Buffer.byteLength(after);
   need(logical <= maxLogical, "logical envelope exceeds budget");
   return {meta,state,before,after,logical};
 }
-function segmented({meta,state,logical}, wireLimit = maxFile) {
+function segmented({meta,state,logical}, wireLimit = maxFile, signature = magic) {
   const headerBytes = Buffer.from(JSON.stringify({...meta, count: state.rows.length, logical}), "utf8");
   need(headerBytes.length > 0 && headerBytes.length <= maxHeader, "header exceeds metadata budget");
   const size = state.wire + headerBytes.length;
   need(size <= wireLimit, "segmented qualification exceeds wire budget");
   const out = Buffer.allocUnsafe(size);
-  magic.copy(out); out[magic.length] = version;
+  signature.copy(out); out[magic.length] = version;
   out.writeUInt32BE(headerBytes.length, magic.length + 1);
   digest(headerBytes).copy(out, magic.length + 5);
   headerBytes.copy(out, prefixBytes);
@@ -218,8 +224,12 @@ export function encodeCompatibleQualification(q, {strictWireLimit = false} = {})
   return out;
 }
 
-export function decodeSegmentedQualification(input) {
-  need(isSegmentedQualification(input) && input.byteLength > prefixBytes && input.byteLength <= maxFile,
+export function decodeSegmentedQualification(input) { return decode(input, false); }
+export function encodePrivateNativePreparation(q) { return segmented(plans(q, maxHeader, true), maxFile, privateMagic); }
+export function decodePrivateNativePreparation(input) { return decode(input, true); }
+function decode(input, privatePreparation) {
+  const signature = privatePreparation ? privateMagic : magic, field = privatePreparation ? "nativeRows" : "blocks";
+  need(isBytes(input) && input.byteLength >= signature.length && signature.every((v,i)=>input[i]===v) && input.byteLength > prefixBytes && input.byteLength <= maxFile,
     "wrong magic or wire size");
   // Keep a single private compressed backing store. The caller retains no reference to it.
   const wire = Buffer.from(input);
@@ -230,10 +240,10 @@ export function decodeSegmentedQualification(input) {
   need(digest(metaBytes).equals(wire.subarray(magic.length + 5, prefixBytes)), "metadata digest differs");
   const meta = parseCanonical(metaBytes);
   need(plain(meta) && Object.keys(meta).join(",") === "at,header,count,logical" && plain(meta.header) &&
-    (meta.header.format === stock || meta.header.format === held) && Number.isSafeInteger(meta.count) && meta.count > 0 &&
+    (privatePreparation ? privateFormats.has(meta.header.format) : meta.header.format === stock || meta.header.format === held) && Number.isSafeInteger(meta.count) && meta.count > 0 &&
     meta.count <= maxFrames && Number.isSafeInteger(meta.logical) && meta.logical > 0 && meta.logical <= maxLogical,
     "invalid metadata schema or budget");
-  const {before,after} = framing(meta.header, meta.at);
+  const {before,after} = framing(meta.header, meta.at, field);
   const blocks = freshArray(), state = states.get(blocks);
   let pos = prefixBytes + metaLength;
   for (let i = 0; i < meta.count; i++) {
@@ -253,12 +263,12 @@ export function decodeSegmentedQualification(input) {
   }
   need(pos === wire.length && state.wire + metaLength === wire.length &&
     Buffer.byteLength(before) + state.logical - 1 + Buffer.byteLength(after) === meta.logical, "trailing data or mismatched totals");
-  boundary(meta.header, state);
+  boundary(meta.header, state, privatePreparation);
   sealQualificationRows(blocks);
   const pairs = Object.entries(meta.header);
-  pairs.splice(meta.at, 0, ["blocks",blocks]);
+  pairs.splice(meta.at, 0, [field,blocks]);
   const q = Object.fromEntries(pairs);
   // Integer-like keys move before ordinary keys in JavaScript, so a manufactured insertion point must fail.
-  need(Object.keys(q).indexOf("blocks") === meta.at, "header key order differs");
+  need(Object.keys(q).indexOf(field) === meta.at, "header key order differs");
   return q;
 }

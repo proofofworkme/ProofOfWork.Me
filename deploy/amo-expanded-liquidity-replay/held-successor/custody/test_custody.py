@@ -37,22 +37,22 @@ class Wire(unittest.TestCase):
         cmd="""import {encodeSegmentedQualification as encode} from './qualification-segments.mjs';
         import {createHash} from 'node:crypto';
         const hash=i=>createHash('sha256').update(String(i)).digest('hex');
-        const blocks=Array.from({length:1024},(_,i)=>({height:977230+i,hash:hash(i+1),previousBlockHash:hash(i),
+        const blocks=Array.from({length:1152},(_,i)=>({height:977230+i,hash:hash(i+1),previousBlockHash:hash(i),
           future:{amount:'100000000000000000000',nonAscii:'\\u2603',i},replacementFields:i===0?{large:'q'.repeat(8192)}:{},
           relationalBindings:{}}));
         process.stdout.write(encode({format:'work-amo-held-rollback-evidence-v1',anchor:{height:977229,hash:hash(0)},
-          tip:{height:978253,hash:hash(1024)},blocks,rollbackOnly:true,qualified:false,publishAdmission:false,publicationAuthority:false}));"""
+          tip:{height:978381,hash:hash(1152)},blocks,rollbackOnly:true,qualified:false,publishAdmission:false,publicationAuthority:false}));"""
         cls.raw=subprocess.check_output([NODE,'--input-type=module','-e',cmd],cwd=STOCK)
 
-    def decode(self, raw, pin=None, source=CODEC_PIN, deadline=None):
+    def decode(self, raw, pin=None, source=CODEC_PIN, deadline=None, policy_source=None, policy_bytes=None):
         return held_wire.read_held(raw,pin or sha(raw),json.loads,node=NODE,codec=CODEC,
-                                   codec_sha256=source,deadline=deadline or time.monotonic()+30)
+                                   codec_sha256=source,policy_source_sha256=policy_source or sha((STOCK/'resource-policy.mjs').read_bytes()),policy_bytes_sha256=policy_bytes or sha((STOCK/'limits.json').read_bytes()),deadline=deadline or time.monotonic()+30)
 
     def test_all_rows_exact_and_scoped(self):
         q=self.decode(self.raw)
         rows=q['blocks']
         self.assertIsInstance(rows,held_wire.Rows)
-        self.assertEqual(len(rows),1024)
+        self.assertEqual(len(rows),1152)
         self.assertGreater(rows.logical_bytes,len(self.raw))
         self.assertEqual(rows[0]['replacementFields'],{'large':'q'*8192})
         for i,b in enumerate(rows):
@@ -60,11 +60,16 @@ class Wire(unittest.TestCase):
             self.assertEqual(b['future'],{'amount':'100000000000000000000','nonAscii':'\u2603','i':i})
         self.assertIsInstance(rows[-128:],held_wire.Rows)
         with self.assertRaises(IndexError):
-            rows[1024]
-        self.assertEqual(json.loads(json.dumps(rows[1014])),q['blocks'][1014])
-        rows[1014]['future']['amount']='changed'
-        self.assertNotEqual(rows[1014]['future']['amount'],'changed')
+            rows[1152]
+        self.assertEqual(json.loads(json.dumps(rows[1142])),q['blocks'][1142])
+        rows[1142]['future']['amount']='changed'
+        self.assertNotEqual(rows[1142]['future']['amount'],'changed')
         self.assertFalse(q['publicationAuthority'])
+
+    def test_policy_dependency_pins(self):
+        for kwargs in ({'policy_source':'0'*64},{'policy_bytes':'f'*64}):
+            with self.subTest(**kwargs),self.assertRaises(ValueError):
+                self.decode(self.raw,**kwargs)
 
     def test_wrong_pins_wire_trailing_deadline_legacy(self):
         self.assertEqual(self.decode(b'{"verified":false}'),{'verified':False})
@@ -87,9 +92,9 @@ class Custody(unittest.TestCase):
         exec(compile(self.edits[name][1],obj.__file__,'exec'),obj.__dict__)
         return obj
 
-    def test_physical_worker_seals_all_groups_and_reopens_1014(self):
+    def test_physical_worker_seals_all_groups_and_reopens_1142(self):
         n='amo-held-suffix-producer-partner/segment_worker.py'
-        with tempfile.TemporaryDirectory() as temp:
+        with tempfile.TemporaryDirectory(dir='/tmp' if os.getuid()==0 else None,prefix='amo-implementation-custody-worker-') as temp:
             root=Path(temp)
             for rel,pin in {'amo-offlock-frame-spool.py':'3c6c55ae34a33a020f44cc4a9356366b98d208576bcca5380861d176c62a72f5',
                     'amo-held-suffix-producer-partner/private_scratch.py':'01780cc5836a54387931a744d2d0c230960d865f614df27334beba8aea956696'}.items():
@@ -103,10 +108,10 @@ class Custody(unittest.TestCase):
             hsh=lambda h:sha(str(h).encode())
             rows=[dict(height=h,hash=hsh(h),previousBlockHash=hsh(h-1),oldNativeBytes=64,newNativeBytes=len(wire(h)),
                 oldNativeSha256=hsh(-h),newNativeSha256=sha(wire(h)),currentMainRowSha256=hsh(h+900000))
-                for h in range(977972,978254)]
+                for h in range(977972,978382)]
             pins=dict(supervisorInvocationId='a'*32,qualifierInvocationId='b'*32,stageInvocation='a'*32,bootId='c'*32,
                 holdSha256='1'*64,qualificationSha256='2'*64,databaseIdentitySha256='3'*64,stageUnit=w.SUPERVISOR,
-                sourceManifestSha256=w.MANIFEST,tip={'height':978253,'hash':rows[-1]['hash']})
+                sourceManifestSha256=w.MANIFEST,tip={'height':978381,'hash':rows[-1]['hash']})
             reads=[]
             def source(row,*,check_guard):
                 self.assertTrue(check_guard(row));reads.append(row['height']);return wire(row['height'])
@@ -114,20 +119,20 @@ class Custody(unittest.TestCase):
             for start in range(0,len(rows),16):
                 part=rows[start:start+16];out=w.stage_segment(spool,pins,742+start,part,lambda r:True,source)
                 self.assertEqual(list(out['seals']),[str(r['height']) for r in part]);lengths.append(len(part))
-            self.assertEqual(lengths,[16]*17+[10])
-            self.assertEqual(reads,list(range(977972,978254)))
-            self.assertEqual(out,w.stage_segment(spool,pins,1014,part,lambda r:True,lambda *a,**k:self.fail('unexpected reread')))
+            self.assertEqual(lengths,[16]*25+[10])
+            self.assertEqual(reads,list(range(977972,978382)))
+            self.assertEqual(out,w.stage_segment(spool,pins,1142,part,lambda r:True,lambda *a,**k:self.fail('unexpected reread')))
             with self.assertRaisesRegex(ValueError,'Wrong held segment interval'):
-                w.validate(pins|{'tip':pins['tip']|{'height':978254}},1014,part)
+                w.validate(pins|{'tip':pins['tip']|{'height':978382}},1142,part)
 
     def test_actual_closure_and_stock_reader(self):
         js={str(E/n):new for n,(old,new) in self.edits.items() if n.endswith('.mjs')}
         spec={'overlay':js,'fixture':str(E/'amo-held-custody-closure-partner/closure.test.mjs'),'codec':str(CODEC),'stock':str(STOCK),'release':RELEASE,'source':SOURCE}
-        with tempfile.TemporaryDirectory(dir='/tmp',prefix='amo-custody1024-') as tmp:
+        with tempfile.TemporaryDirectory(prefix='amo-custody-fixture-') as tmp:
             rr=subprocess.run([NODE,str(HERE/'fixture.mjs')],input=json.dumps(spec),text=True,capture_output=True,
                 timeout=120,env={'PATH':'/usr/bin:/bin','LC_ALL':'C','TMPDIR':tmp})
             self.assertEqual(rr.returncode,0,rr.stdout+rr.stderr)
-            self.assertIn('"stockFrames":1024',rr.stdout)
+            self.assertIn('"stockFrames":1152',rr.stdout)
             self.assertIn('# pass 2',rr.stdout)
 
     def test_historical_native_measurement_uses_original_source_and_all_row_fields(self):
@@ -162,7 +167,7 @@ class Custody(unittest.TestCase):
         lab={'sourceManifestSha256':render.OLD_MANIFEST}
         authority=types.SimpleNamespace(job=lambda:(lab,h._HIST_PRODUCERS[kind],'receipt','journal','manager'))
         current=object()
-        root=E/'amo-held-wal-suffix-partner'
+        root=h._HIST_NATIVE if os.uname().nodename.split('.')[0]=='pow-bitcoin-01' else E/'amo-held-wal-suffix-partner'
         actual=root/'wal_suffix.py'
         for raw in (b'changed inventory',):
             with self.assertRaisesRegex(ValueError,'inventory'):
@@ -249,10 +254,10 @@ class Custody(unittest.TestCase):
     def test_exact_reservations_and_physical_floors(self):
         d=self.module('amo-private-pre-admission-review-partner/review_spool.py')
         fs=types.SimpleNamespace(f_bsize=4096,f_frsize=4096,f_blocks=1<<28,f_bavail=1<<26,f_favail=10000)
-        rows=[(h,4096,4096 if h<=d.LAST_PRIVATE else None) for h in range(d.FIRST,978254)]
+        rows=[(h,4096,4096 if h<=d.LAST_PRIVATE else None) for h in range(d.FIRST,978382)]
         dry=d.forecast_stage(rows,5*d.GIB,fs)
-        self.assertEqual(dry['forecastSegmentCount'],18)
-        with self.assertRaisesRegex(ValueError,'moving suffix'): d.forecast_stage(rows+[(978254,2096,None)],5*d.GIB,fs)
+        self.assertEqual(dry['forecastSegmentCount'],26)
+        with self.assertRaisesRegex(ValueError,'moving suffix'): d.forecast_stage(rows+[(978382,2096,None)],5*d.GIB,fs)
         with self.assertRaisesRegex(ValueError,'6 GiB'): d.forecast_stage(rows,6*d.GIB,fs)
         noisy=list(rows);noisy[-26:-10]=[(h,d.FRAME_MAX,None) for h,_,_ in noisy[-26:-10]]
         with self.assertRaisesRegex(ValueError,'144 MiB'):d.forecast_stage(noisy,5*d.GIB,fs)
@@ -261,16 +266,16 @@ class Custody(unittest.TestCase):
         p=self.module('amo-held-stage-owner-v3-partner/precheck.py')
         high={k:2**50 for k in ('stageDataBytes','transactionDataBytes','walBytes','walInodes','stageInodes','transactionDataInodes')}
         entry=types.SimpleNamespace(headroom=lambda *_:dict(high))
-        inp=dict(frames=1024,spool=dry|{'retainedSpoolBytes':5*d.GIB},dataReservationUpperBoundBytes=6*d.GIB,
+        inp=dict(frames=1152,spool=dry|{'retainedSpoolBytes':5*d.GIB},dataReservationUpperBoundBytes=6*d.GIB,
                  requiredDataInodes=16384,requiredWalInodes=256)
         for dev in (p.DATA_DEVICE,p.WAL_DEVICE):
-            r=p.reserve(entry,inp,1024,{},dev)
-            self.assertEqual(r['ownerControlInodes'],50);self.assertEqual(r['ownerControlDevice'],dev)
+            r=p.reserve(entry,inp,1152,{},dev)
+            self.assertEqual(r['ownerControlInodes'],58);self.assertEqual(r['ownerControlDevice'],dev)
             self.assertGreater(r['additionalStageEnvelopeBytes'],d.GIB)
-            for bad in (inp|{'frames':1025},inp|{'spool':inp['spool']|{'forecastSegmentCount':17}}):
-                with self.assertRaisesRegex(ValueError,'Charged spool'):p.reserve(entry,bad,1024,{},dev)
+            for bad in (inp|{'frames':1153},inp|{'spool':inp['spool']|{'forecastSegmentCount':17}}):
+                with self.assertRaisesRegex(ValueError,'Charged spool'):p.reserve(entry,bad,1152,{},dev)
         with self.assertRaisesRegex(ValueError,'headroom exhausted'):
-            p.reserve(types.SimpleNamespace(headroom=lambda *_:{k:0 for k in high}),inp,1024,{},p.WAL_DEVICE)
+            p.reserve(types.SimpleNamespace(headroom=lambda *_:{k:0 for k in high}),inp,1152,{},p.WAL_DEVICE)
         self.assertIn('384*model.M + 4*model.G',self.edits['amo-private-pre-admission-review-partner/dry_readback.py'][1])
         import ast
         source=self.edits['amo-held-wal-suffix-partner/wal_suffix.py'][1]

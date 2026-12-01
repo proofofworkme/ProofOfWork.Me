@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { AMO_REPLAY_POLICY, MAX_AMO_REPLAY_BLOCKS } from "../../limits.mjs";
+const lastHeight=AMO_REPLAY_POLICY.anchorHeight+MAX_AMO_REPLAY_BLOCKS;
 
 // A local, side-effect-free review compiler. It reads only the named original files.
 // The caller separately authenticates and installs an exact release-bound package.
@@ -54,18 +56,24 @@ function stock(name) {
 // Apply the old private boundary over the same candidate qualifier and preflight
 // used by stock. Preserve the new stock row builder and every dual-engine check.
 function heldEngine(source, patch) {
-  const body = between(patch, "+export async function qualifyExpandedLiquidityReplay(options)", "+async function replayRange({")
+  let held = between(patch, "+export async function replayHeldExpandedLiquidityRange(options, boundary)", "+async function replayRange({")
     .split("\n").filter(line => line.startsWith("+")).map(line => line.slice(1)).join("\n");
-  let s = once(source, "export async function qualifyExpandedLiquidityReplay({", body + "\nasync function replayRange({");
-  s = once(s, "  prefixReceipt, verifyPrefix, verifyPrefixSource,\n}) {", "  prefixReceipt, verifyPrefix, verifyPrefixSource,\n}, held) {");
-  s = once(s, "    requireEvidence(!refreshTip || performance.now() <= deadline,",
-    "    if (held) held.checkDeadline();\n    requireEvidence((!refreshTip && !held) || performance.now() <= deadline,");
-  s = once(s, '  requireEvidence(equal(await readTip(), target), "initial Core/index tip differs");',
-    '  if (held) { checkDeadline(); await held.assertHeld(target); }\n  else requireEvidence(equal(await readTip(), target), "initial Core/index tip differs");');
+  held = once(held, "return replayRange(options, boundary);", "return replayExpandedLiquidity(options, null, false, true, boundary);");
+  held = once(held, 'options.readTip === undefined && options.refreshTip === undefined,',
+    'options.readTip === undefined && options.refreshTip === undefined && options.readHistoricalBoundary === undefined,');
+  let s = once(source, "export async function qualifyExpandedLiquidityReplay(options) {", held+"\nexport async function qualifyExpandedLiquidityReplay(options) {");
+  s = once(s, "  prefixReceipt, verifyPrefix, verifyPrefixSource, verifyWindow,\n  nativePreparationPrefix, verifyNativePreparation,\n}, historicalBoundary, privatePreparation = false, nativePreparationAllowed = false) {",
+    "  prefixReceipt, verifyPrefix, verifyPrefixSource, verifyWindow,\n  nativePreparationPrefix, verifyNativePreparation,\n}, historicalBoundary, privatePreparation = false, nativePreparationAllowed = false, held) {");
+  s = once(s, "    requireEvidence(performance.now() <= deadline,",
+    "    if (held) held.checkDeadline();\n    requireEvidence(performance.now() <= deadline,");
+  s = once(s, '  else requireEvidence(equal(await readTip(), target), "initial Core/index tip differs");',
+    '  else if (held) { checkDeadline(); await held.assertHeld(target); }\n  else requireEvidence(equal(await readTip(), target), "initial Core/index tip differs");');
   s = once(s, "      const latest = await readTip();",
     "      if (held) { await held.assertHeld(target); checkDeadline(); return target; }\n      const latest = await readTip();");
+  // Keep public stock, counters-only sizing, and distinct private preparation returns intact.
+  // Only the distinct held adapter receives replay rows without qualification authority.
   return once(s, '  return { format: "work-amo-expanded-liquidity-replay-qualification-v3", qualified: true, declaration, anchor, tip: target,',
-    "  return { declaration, anchor, tip: target,");
+    '  return { ...(held ? {} : { format: "work-amo-expanded-liquidity-replay-qualification-v3", qualified: true }), declaration, anchor, tip: target,');
 }
 function heldPreflight(source, patch) {
   const lines = between(patch,"+// Caller owns a distinct", "\n }\n \n export function plannedTip")
@@ -106,7 +114,13 @@ function checkedReview(review) {
       custodyNormalizerSha256===historicalNormalizer || !/^[a-f0-9]{12}-[0-9]{8}T[0-9]{6}Z$/u.test(releaseId) ||
       releaseId.slice(0,12)!==s.sourceCommit.slice(0,12))
     throw Error("Independently reviewed successor release, full source binding and custody pins required");
-  return {releaseId,sourceBinding:s,custodyNormalizerSha256};
+  const {preparedRoot,privateReplayInvocationId}=review;
+  if(preparedRoot!==undefined||privateReplayInvocationId!==undefined){
+    if(!/^[a-f0-9]{32}$/u.test(privateReplayInvocationId)||/^0+$/u.test(privateReplayInvocationId)||
+      preparedRoot!=="/data/amo-implementation-tests-20261201-xm9w4mzq/prepared-stage-"+s.sourceCommit.slice(0,12)+"-"+privateReplayInvocationId)
+      throw Error("Independently reviewed exact current preparation root required");
+  }
+  return {releaseId,sourceBinding:s,custodyNormalizerSha256,preparedRoot,privateReplayInvocationId};
 }
 function bindCurrent(text,plan) {
   if(!plan) return text;
@@ -198,16 +212,16 @@ export function renderOperations(evidenceDir, releaseReview) {
   out[producer]=once(src[producer],"result.blocks.slice(prefixReceipt.blocks.length)",
     "(function* () { for (let i = prefixReceipt.blocks.length; i < result.blocks.length; ++i) yield result.blocks[i]; })()");
   for (const name of ["amo-held-writer-arm.py","amo-held-writer-terminal.py","amo-prove-stationary-index.mjs","amo-held-writer-permit.mjs"]) {
-    out[name]=once(src[name],"978125","978253");
+    out[name]=once(src[name],"978125",String(lastHeight));
   }
   for (const name of ["amo-held-supervisor-qualifier-v2.py","amo-read-held-qualifier-terminal.mjs"]) {
-    out[name]=once(src[name],"<=896","<=1024");
+    out[name]=once(src[name],"<=896","<="+MAX_AMO_REPLAY_BLOCKS);
   }
   // This input is owned by the custody renderer, which verifies the 742-frame inventory.
   const custodyNormalizer = plan?.custodyNormalizerSha256 ?? historicalNormalizer;
   delete out["amo-normalize-held-spool-evidence.mjs"];
   const wire="held-successor/producer-writer/held-wire.mjs";
-  const deps=["qualification-segments.mjs","limits.mjs","prefix-source-bridge.mjs","held-successor/producer-writer/q5-continuation.mjs",wire];
+  const deps=["qualification-segments.mjs","limits.mjs","resource-policy.mjs","limits.json","prefix-source-bridge.mjs","held-successor/producer-writer/q5-continuation.mjs","held-successor/producer-writer/native-prefix.mjs","held-successor/native-provider/replay.mjs","native-preparation.mjs","physical-generation.mjs","held-successor/native-provider/sessions.mjs","sizing-session.mjs",wire];
   for(const name of Object.keys(out)) if (!["qualify.mjs","preflight.mjs",guarded].includes(name)) out[name]=bindCurrent(out[name],plan);
   out[producer]=bridgeCollector(out[producer]);
   if(plan) out[producer]+='\nexport async function observeOriginalQ5Source(bytes,readQualification,verifySource,current) {\n'+
@@ -216,6 +230,35 @@ export function renderOperations(evidenceDir, releaseReview) {
     '   await verifySource(original.q,current,original)===true,"Original Q5 source proof failed");\n'+
     ' return {priorSource:original.q.sourceBinding,currentSource:current,q5Sha256:q5Sha};\n}\n';
   if(plan) out[producer]=once(out[producer],"binding.sourceCommit === commit && binding.sourceTree === tree &&", "equal(binding,"+JSON.stringify(plan.sourceBinding)+") && binding.sourceCommit === commit && binding.sourceTree === tree &&");
+  if(plan) {
+    let c=out[producer];
+    c=once(c,"observe, q5Bytes }) {","observe, q5Bytes, nativePreparation, readPeer, onPhysicalGeneration }) {");
+    c=once(c,"preflight.readDatabaseIdentity(client)","preflight.readDatabaseIdentity(client,readPeer)");
+    c=once(c,"preflight.readDatabaseIdentity(session)","preflight.readDatabaseIdentity(session,readPeer)");
+    c=once(c,"const original = verifiedQ5(q5Bytes, readQualification), prefixReceipt = original?.q;",
+      "const original = nativePreparation ? undefined : verifiedQ5(q5Bytes, readQualification), prefixReceipt = original?.q;\n  const nativePreparationPrefix = nativePreparation?.preparation;");
+    c=once(c,"sources, prefixReceipt, verifyPrefixSource,","sources, prefixReceipt, verifyPrefixSource, nativePreparationPrefix,\n        verifyNativePreparation: async (prefix,current,deadline,phase) => {\n          requireEvidence(nativePreparation && await nativePreparation.verify(prefix,current,deadline,phase)===true, \"Current private preparation source differs\");\n          requireEvidence(equal(prefix.databaseIdentity,databaseIdentity), \"Private preparation database differs\");\n          if(phase===\"opening\") requireEvidence(await nativePreparation.verifyGeneration(client,prefix,current,databaseIdentity,deadline)===true, \"Actual physical generation changed\");\n          return true;\n        },");
+    c=once(c,"const openingTail = prefixReceipt ?", "const openingTail = nativePreparationPrefix ? {anchor:result.anchor,blocks:(function*(){for(let i=nativePreparationPrefix.nativeRows.length;i<result.blocks.length;++i)yield result.blocks[i];})()} : prefixReceipt ?");
+    c=once(c,"      await preflight.verifyOriginalRange(freshClient, range, checkDeadline);",
+      '      if(nativePreparationPrefix) {\n'+
+      '        requireEvidence(await nativePreparation.verify(nativePreparationPrefix,binding,checkDeadline,"closing")===true,"Closing private source changed");\n'+
+      '        requireEvidence(await nativePreparation.verifyGeneration(freshClient,nativePreparationPrefix,binding,databaseIdentity,checkDeadline)===true,"Closing physical generation changed");\n'+
+      '        await preflight.verifyOriginalRange(freshClient,{anchor:range.anchor,blocks:(function*(){for(let i=nativePreparationPrefix.nativeRows.length;i<range.blocks.length;++i)yield range.blocks[i];})()},checkDeadline);\n'+
+      '      } else await preflight.verifyOriginalRange(freshClient, range, checkDeadline);');
+    c=once(c,"endMonotonicNs, q5Bytes }) {","endMonotonicNs, q5Bytes, nativePreparation, openSessions, onPhysicalGeneration }) {");
+    c=once(c,"  return collectHeldEvidence({ preflight, qualifier, readQualification, client: preflight.databaseClient(env),\n    freshClient: preflight.databaseClient(env),",
+      '  requireEvidence(typeof openSessions==="function","Owned current read-only qualifier sessions required");\n'+
+      '  const owned=await openSessions();\n  try { return await collectHeldEvidence({ preflight, qualifier, readQualification, client:owned.client,\n    freshClient:owned.freshClient,readPeer:owned.readPeer,');
+    c=once(c,"checkDeadline, q5Bytes,", "checkDeadline, q5Bytes, nativePreparation, onPhysicalGeneration,");
+    c=once(c,"observe: heldObserver({ tip: target, holdSha256, readback, rpc, checkDeadline }) });",
+      "observe: heldObserver({ tip: target, holdSha256, readback, rpc, checkDeadline }) }); } finally { await owned.close(); }");
+    c=once(c,'        "held declaration changed in independent snapshot");',
+      '        "held declaration changed in independent snapshot");\n'+
+      '      if(onPhysicalGeneration!==undefined) { requireEvidence(typeof onPhysicalGeneration==="function","Exact held generation sink required");\n'+
+      '        onPhysicalGeneration(await preflight.captureGeneration(freshClient,{rows:range.blocks,anchor:range.anchor,sourceBinding:binding,databaseIdentity,checkDeadline})); }');
+    out[producer]=c;
+  }
+
   const replacePins=(source,pins)=>Object.entries(pins).reduce((s,[k,v])=>once(s,k,digest(v)),source);
   // The old host/permission/manifest identities remain visible. Never convert a
   // historical source receipt into a future build's identity or grant.
@@ -235,11 +278,40 @@ export function renderOperations(evidenceDir, releaseReview) {
   const privateQualifier={"008cec91dbcfd47b8a4e2cce284af7abc9d867af59703c7f91446e7cca9e6bde":out["qualify.mjs"],
     "ba109c2eecb84a026ed16a75b5a186bd82ca2de2eff122da3baab3710440b1e8":out["preflight.mjs"],
     [original[producer]]:out[producer],[original["amo-held-node-readback.mjs"]]:out["amo-held-node-readback.mjs"],[original["amo-prove-stationary-index.mjs"]]:out["amo-prove-stationary-index.mjs"]};
-  if(plan) n=sourceOnlyMode(n,plan);
+  if(plan) {
+    n=sourceOnlyMode(n,plan);
+    n=once(n,'  const result=await mod.qualifyHeldNode(',
+      '  const {openHeldNativePreparation}=await import(pathToFileURL(S+"/held-successor/producer-writer/native-prefix.mjs").href);\n'+
+      '  const nativePreparation=openHeldNativePreparation({scope,nativeRoot:N,stage:S,sourceBinding:'+JSON.stringify(plan.sourceBinding)+',endMonotonicNs:end});\n'+
+      '  const {openQualificationSessions}=await import(pathToFileURL(S+"/held-successor/native-provider/sessions.mjs").href);\n'+
+      '  const result=await mod.qualifyHeldNode(');
+    n=once(n,'endMonotonicNs:end,q5Bytes:q5','endMonotonicNs:end,nativePreparation,openSessions:openQualificationSessions,onPhysicalGeneration:proof=>{need(physicalGeneration===undefined,"Repeated held generation");physicalGeneration=proof;}');
+    n=once(n,'  const result=await mod.qualifyHeldNode(','  let physicalGeneration;\n  const result=await mod.qualifyHeldNode(');
+    n=once(n,'  console.log(JSON.stringify({phase:"held-readonly-rollback-evidence-complete",format:result.format,',
+      '  const {canonical:canonicalGeneration}=await import(pathToFileURL(S+"/held-successor/native-provider/replay.mjs").href);\n'+
+      '  need(physicalGeneration&&physicalGeneration.sourceBinding.sourceManifestSha256===scope.sourceManifestSha256,"New held generation producer missing");\n'+
+      '  const generationBytes=canonicalGeneration({format:"pow-amo-held-original-generation-v1",sourceBinding:result.sourceBinding,holdSha256:scope.holdSha256,tip:result.tip,qualificationSha256:sha(bytes),qualifierInvocationId:childInv,supervisorInvocationId:inv,physicalGeneration,publicationAuthority:false});\n'+
+      '  const generationFd=fs.openSync(scopeDir+"/held-original-generation.json",fs.constants.O_WRONLY|fs.constants.O_CREAT|fs.constants.O_EXCL|fs.constants.O_NOFOLLOW,0o600);\n'+
+      '  try{fs.writeFileSync(generationFd,generationBytes);fs.fsyncSync(generationFd);}finally{fs.closeSync(generationFd); }\n'+
+      '  const generationDir=fs.openSync(scopeDir,fs.constants.O_RDONLY|fs.constants.O_DIRECTORY|fs.constants.O_NOFOLLOW);try{fs.fsyncSync(generationDir);}finally{fs.closeSync(generationDir);}\n'+
+      '  console.log(JSON.stringify({phase:"held-readonly-rollback-evidence-complete",generationSha256:sha(generationBytes),format:result.format,');
+  }
   if(!plan) n=once(n,"async function main(){","async function main(){\n throw Error(\"Unbound review preview\");");
   out[native]=replacePins(n,privateQualifier);
 
-  let w=once(out[main],"const stockPins={","const stockPins={\n"+extraPins(["qualification-segments.mjs","publication-input.mjs"]));
+  if(plan?.preparedRoot){
+    const helper=readFileSync(new URL("./current-custody.mjs",import.meta.url),"utf8").replace('"../../limits.mjs"',JSON.stringify("/opt/proofofwork-api-stage-"+plan.releaseId+"/deploy/amo-expanded-liquidity-replay/limits.mjs"))
+      .replace("'../../limits.mjs'",JSON.stringify("/opt/proofofwork-api-stage-"+plan.releaseId+"/deploy/amo-expanded-liquidity-replay/limits.mjs"));
+    out["amo-held-current-custody.mjs"]=helper;
+    let hostSource='import {openHeldCurrentCustody} from "../amo-held-current-custody.mjs";\n'+out[host];
+    const begin=hostSource.indexOf('    custody(q, source) {'),end=hostSource.indexOf('\n  };\n}',begin);
+    if(begin<0||end<0||hostSource.indexOf('    custody(q, source) {',begin+1)>=0)throw Error("Ambiguous current held custody host");
+    hostSource=hostSource.slice(0,begin)+'    custody(q,source) { return openHeldCurrentCustody({q,source,request:req,pinned,profile:'+JSON.stringify({preparedRoot:plan.preparedRoot,sourceBinding:plan.sourceBinding,releaseId:plan.releaseId})+'}); }'+hostSource.slice(end);
+    out[host]=hostSource;
+  }
+
+  let w=once(out[main],"const stockPins={","const stockPins={\n"+extraPins(["qualification-segments.mjs","resource-policy.mjs","limits.json","publication-input.mjs"]));
+  if(plan?.preparedRoot)w=once(w,"const localPins={","const localPins={\n  "+JSON.stringify("../amo-held-current-custody.mjs")+":"+JSON.stringify(digest(out["amo-held-current-custody.mjs"]))+",\n");
   const stockPins=JSON.parse(between(src[main],"const stockPins=",";\nconst sha=").slice("const stockPins=".length));
   for(const [name,old] of Object.entries(stockPins)) w=once(w,old,digest(stock(name)));
   w=once(w,original["amo-normalize-held-spool-evidence.mjs"],custodyNormalizer);

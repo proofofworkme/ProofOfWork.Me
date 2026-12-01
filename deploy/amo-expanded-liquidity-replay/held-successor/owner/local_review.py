@@ -14,8 +14,9 @@ def module(path,name):
     return obj
 
 core=module(HERE/"compose.py","core")
+checkout_admission=module(HERE/"checkout_review.py","checkout")
 
-def prepare(evidence,*,source,source_manifest,release,advance,baseline_sha256):
+def prepare(evidence,*,source,source_manifest,release,advance,baseline_sha256,prepared_root=None,private_invocation=None):
     """Build review artifacts from the current local checkout and original inputs, without using supplied program bytes."""
     core.checked_source(source_manifest,source,release)
     e=Path(evidence).resolve(strict=True)
@@ -28,6 +29,8 @@ def prepare(evidence,*,source,source_manifest,release,advance,baseline_sha256):
                            source=source,release=release,stock_pins=pins)
     current={k:new.encode() for k,(_,new) in changed.items()}
     profile={"sourceBinding":source,"releaseId":release,"custodyNormalizerSha256":core.sha(current["amo-normalize-held-spool-evidence.mjs"])}
+    core.need((prepared_root is None)==(private_invocation is None),"Both original prepared root and seed replay invocation are required")
+    if prepared_root is not None:profile.update(preparedRoot=prepared_root,privateReplayInvocationId=private_invocation)
     script='import {renderOperations} from "../producer-writer/render.mjs";process.stdout.write(JSON.stringify(renderOperations(process.argv[1],JSON.parse(process.argv[2]))));'
     result=subprocess.run(["/usr/bin/node","--input-type=module","-e",script,str(e),json.dumps(profile)],cwd=HERE,
                           env={"PATH":"/usr/bin:/bin","LC_ALL":"C"},stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,timeout=20,check=True)
@@ -35,7 +38,7 @@ def prepare(evidence,*,source,source_manifest,release,advance,baseline_sha256):
     producer={k:v.encode() for k,v in json.loads(result.stdout,object_pairs_hook=core.pairs).items()}
     fences=restoration.render_private(e,release)
     names={"preflight.mjs","publish-cli.mjs","storage.mjs","../../server/db/native-transition-storage.mjs",
-           "publish.mjs","qualification-segments.mjs","publication-input.mjs","limits.mjs","records.mjs","relations.mjs",
+           "publish.mjs","qualification-segments.mjs","publication-input.mjs","limits.mjs","resource-policy.mjs","limits.json","records.mjs","relations.mjs",
            "offlock/custody.mjs","offlock/session-adoption.mjs","offlock/detached-cli-plan.mjs",
            "extension.sql","publish.sql","offlock/adopt-native-chunks.sql"}
     restored=restoration.render_entries(e,source,release,stock_pins(names),{k:core.sha(v.encode()) for k,v in fences.items()},
@@ -79,18 +82,20 @@ def verify_local(evidence,manifest_path,selection_path,selection_sha,*,dry_reque
     raw=read_local(selection_path,64*1024)
     core.exact_pin(raw,selection_sha,64*1024)
     doc=json.loads(raw,object_pairs_hook=core.pairs)
-    core.need(set(doc)=={"format","sourceBinding","releaseId","advance","baselineSha256","componentInventories"} and
-              doc["format"]=="pow-amo-held-owner-package-review-selection-v4","Unexpected owner review selection")
+    version=doc.get("format")
+    fields={"format","sourceBinding","releaseId","advance","baselineSha256","componentInventories"}
+    core.need((version=="pow-amo-held-owner-package-review-selection-v4" and set(doc)==fields) or
+              (version=="pow-amo-held-owner-package-review-selection-v5" and set(doc)==fields|{"sourceReview"}),
+              "Unexpected owner review selection")
     source=doc["sourceBinding"]
     manifest=read_local(manifest_path,2*1024*1024)
-    core.checked_source(manifest,source,doc["releaseId"])
+    source_manifest=core.checked_source(manifest,source,doc["releaseId"])
     def git(*args):
         proc=subprocess.run(["/usr/bin/git","--no-optional-locks","--no-replace-objects","-C",str(STOCK),*args],
               stdout=subprocess.PIPE,stdin=subprocess.DEVNULL,check=True,timeout=15,env={"PATH":"/usr/bin:/bin","LC_ALL":"C"})
-        return proc.stdout.decode().strip()
+        return proc.stdout
     def checkout():
-        core.need(git("rev-parse","HEAD","HEAD^{tree}","HEAD^@").splitlines()==[source["sourceCommit"],source["sourceTree"],core.OLD_COMMIT]
-                  and not git("status","--porcelain","--untracked-files=all"),"Clean exact successor of the retained checkout required")
+        checkout_admission.verify_checkout(git,source,source_manifest,doc.get("sourceReview"))
     checkout()
     out=build(evidence,source=source,source_manifest=manifest,release=doc["releaseId"],advance=doc["advance"],
               baseline_sha256=doc["baselineSha256"],reviewed_parts=doc["componentInventories"])

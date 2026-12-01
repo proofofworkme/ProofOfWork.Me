@@ -51,10 +51,10 @@ test("tampered or incomplete artifact and wrong custody cannot be admitted",()=>
  assert.throws(()=>extend(q,{bytes:broken,sha256:prior.sha256}),/receipt digest/);
  assert.throws(()=>extend({...q,prepared:q.prepared.slice(0,2)},prior),/no prepared suffix/);
 });
-test("explicit segment bounds and the unchanged native global cap fail closed",()=>{
+test("explicit segment bounds and the finite logical native cap fail closed",()=>{
  const q=fixture(33);assert.throws(()=>nextDetachedSegment(q),/bounded segment/);
  assert.throws(()=>nextDetachedSegment(fixture(MAX_AMO_REPLAY_BLOCKS+1)),/bounded qualification/);
  assert.throws(()=>nextDetachedSegment({...q,segmentLimit:33}),/suffix limit/);
- const huge=fixture(390);huge.qualification.blocks.forEach(b=>{b.newNativeBytes=128*1024**2;});
+ const huge=fixture(449);huge.qualification.blocks.forEach(b=>{b.newNativeBytes=128*1024**2;});
  assert.throws(()=>nextDetachedSegment(huge),/native byte budget/);
 });

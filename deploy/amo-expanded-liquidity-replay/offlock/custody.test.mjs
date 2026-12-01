@@ -8,7 +8,7 @@ import os from "node:os";
 import {openStageCustody} from "./custody.mjs";
 import {encodeSegmentedQualification,decodeSegmentedQualification} from "../qualification-segments.mjs";
 const sha=x=>createHash("sha256").update(x).digest("hex");
-function mk(t,{historical=false,segment="detached-spool-segment-016-20261128"}={}){
+function mk(t,{historical=false,sealNamespace,segment="detached-spool-segment-016-20261128"}={}){
  const root=fs.mkdtempSync(path.join(os.tmpdir(),"synthetic-detached-custody-")); t.after(()=>fs.rmSync(root,{recursive:true}));
  const uid=process.getuid();
  assert.equal(process.getgid(),uid);
@@ -23,9 +23,9 @@ function mk(t,{historical=false,segment="detached-spool-segment-016-20261128"}={
    databaseIdentitySha256:frameSource.databaseIdentitySha256,format:"pow-amo-detached-compressed-frame-v1",publicationAuthority:false,
    height,blockHash:hash,nativeSha256:b.newNativeSha256,nativeBytes:wire.length,compressedSha256,compressedBytes:compressed.length};
  const seal=Buffer.from(JSON.stringify(receipt));
- fs.writeFileSync(stem+".seal.json",seal,{mode:0o600});fs.writeFileSync(stem+".jsonb.gz",compressed,{mode:0o600});
+ fs.writeFileSync(stem+(sealNamespace?"."+d.qualificationSha256:"")+".seal.json",seal,{mode:0o600});fs.writeFileSync(stem+".jsonb.gz",compressed,{mode:0o600});
  const tip={height,hash}, authorizationEvidenceSha256=sha("external-approval");
- const data=Buffer.from(JSON.stringify({format:"pow-amo-verified-detached-custody-v1",source:d,authorizationEvidenceSha256,
+ const data=Buffer.from(JSON.stringify({format:"pow-amo-verified-detached-custody-v1",sealNamespace,source:d,authorizationEvidenceSha256,
    publicationAuthority:false,complete:true,tip,frames:[{height,blockHash:hash,previousBlockHash:b.previousBlockHash,
     oldRowSha256:b.currentMainRowSha256,nativeSha256:b.newNativeSha256,nativeBytes:b.newNativeBytes,segment,sealSha256:sha(seal),compressedSha256,frameSource}]}));
  fs.writeFileSync(path.join(root,`verified-detached-custody-${d.qualificationSha256}.json`),data,{mode:0o600});
@@ -68,4 +68,18 @@ test("segmented custody reads only the exact admitted row and admits the final 1
   const other=mk(t,{segment});
   assert.throws(()=>openStageCustody(other.args),/malformed detached frame/u);
  }
+});
+
+test("qualified seals preserve prior rehearsal metadata on the same unchanged payload",async t=>{
+ const f=mk(t,{sealNamespace:"qualification-sha256-v1"});
+ const old=Buffer.from("retained prior rehearsal seal");
+ fs.writeFileSync(f.stem+"."+sha("old-rehearsal")+".seal.json",old,{mode:0o600});
+ const before=fs.statSync(f.stem+".jsonb.gz",{bigint:true});
+ const custody=openStageCustody(f.args);await custody.preflight(f.q);
+ assert.deepEqual((await custody.readFrame(f.b)).compressed,f.compressed);
+ assert.deepEqual(fs.readFileSync(f.stem+"."+sha("old-rehearsal")+".seal.json"),old);
+ const after=fs.statSync(f.stem+".jsonb.gz",{bigint:true});
+ assert.equal(before.ino,after.ino);assert.equal(before.ctimeNs,after.ctimeNs);
+ assert.throws(()=>openStageCustody(mk(t,{historical:true,sealNamespace:"qualification-sha256-v1"}).args),/current exact source/u);
+ assert.throws(()=>openStageCustody(mk(t,{sealNamespace:"anything"}).args),/unknown detached seal namespace/u);
 });

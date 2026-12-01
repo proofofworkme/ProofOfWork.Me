@@ -1,12 +1,9 @@
 import { encodeCompatibleQualification } from "./qualification-segments.mjs";
 
-// These budgets are AMO-only; other replay families retain their bounds.
-// Native frames are streamed and never assembled as a multi-gigabyte buffer.
-// The receipt carries replacement witnesses and projections, not raw frames.
-export const MAX_AMO_REPLAY_BLOCKS = 1024;
-export const MAX_AMO_NATIVE_BYTES = 48 * 1024 ** 3;
-export const MAX_AMO_RAW_BYTES = 4 * 1024 ** 3;
-export const MAX_AMO_QUALIFICATION_BYTES = 128 * 1024 ** 2;
+import { MAX_AMO_QUALIFICATION_BYTES, MAX_AMO_REPLAY_BLOCKS } from "./resource-policy.mjs";
+export { AMO_REPLAY_POLICY, MAX_AMO_REPLAY_BLOCKS, MAX_AMO_CONTINUATION_BLOCKS, MAX_AMO_NATIVE_BYTES,
+  MAX_AMO_NATIVE_READ_BYTES, MAX_AMO_RAW_BYTES, MAX_AMO_ALLOCATED_STAGE_BYTES, MAX_AMO_QUALIFICATION_BYTES,
+  amoLogicalBytesFit } from "./resource-policy.mjs";
 
 export function validAmoQualificationSize(bytes) {
   return Number.isSafeInteger(bytes) && bytes >= 1 && bytes <= MAX_AMO_QUALIFICATION_BYTES;

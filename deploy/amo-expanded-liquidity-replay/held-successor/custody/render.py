@@ -5,9 +5,13 @@ import hashlib
 import json
 import re
 import subprocess
+import runpy
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+RESOURCE = runpy.run_path(str(HERE.parent.parent / 'replay_policy.py'))
+MAX_BLOCKS, LAST_HEIGHT, FRESH_GROUPS = (RESOURCE[k] for k in ('MAX_BLOCKS', 'LAST_HEIGHT', 'FRESH_GROUPS'))
+OFFSETS = '|'.join(map(str, RESOURCE['FOUR_DIGIT_OFFSETS']))
 PINS = json.loads((HERE / 'predecessors.json').read_bytes())
 HISTORY_LOG = 'amo-offlock-verify-historical-stage-742-v2.log'
 HISTORY_LOG_SHA = '02bb71ef956eacc0d6b96071d70ee64d6cbb25da0f860d377567bff7fceb8d60'
@@ -22,13 +26,13 @@ def read_pinned(path, pin):
     return raw.decode('utf-8')
 
 # Whole-file pins protect all surrounding historical, authority, physical and time guards.
-# The sole four-digit group begins at offset 1014. Three-digit historical names keep their grammar.
-RX = ('release-[0-9a-f]{12}-segment-[0-9]{3}', 'release-[0-9a-f]{12}-segment-(?:[0-9]{3}|1014)')
+# Current bounded offsets derive from the policy. Historical three-digit names keep their grammar.
+RX = ('release-[0-9a-f]{12}-segment-[0-9]{3}', 'release-[0-9a-f]{12}-segment-(?:[0-9]{3}|'+OFFSETS+')')
 D = r'\d{3}'
 EDITS = {
     'spool-files.mjs': [
-        (f'release-[a-f0-9]{{12}}-segment-{D}', f'release-[a-f0-9]{{12}}-segment-(?:{D}|1014)'),
-        (f'release-[0-9a-f]{{12}}-segment-{D}', f'release-[0-9a-f]{{12}}-segment-(?:{D}|1014)')],
+        (f'release-[a-f0-9]{{12}}-segment-{D}', f'release-[a-f0-9]{{12}}-segment-(?:{D}|{OFFSETS})'),
+        (f'release-[0-9a-f]{{12}}-segment-{D}', f'release-[0-9a-f]{{12}}-segment-(?:{D}|{OFFSETS})')],
     'held-host.mjs': [
         ('const [{readMatchedReplayJournal},{readQualification},{stableJson}]',
          'const [{readMatchedReplayJournal},{readQualification},{stableJson},codec]'),
@@ -64,7 +68,7 @@ EDITS = {
         ('rows:q.blocks.slice(offset,offset+16)','rows:q.blocks.slice(offset,offset+16).map(({height,hash})=>({height,hash}))')],
     'amo-held-stage-journal.py':[('<=978125','<=978253')],
     'amo-held-custody-reopen.py':[('frames<=896','frames<=1024')],
-    'dry_spool.py':[('len(rows)<=896','len(rows)<=1024'),RX],
+    'dry_spool.py':[("folder=self.io.N/'private-held-writer-tools-v1'","folder=Path('/var/lib/proofofwork/amo-standby/native-replay-eb1c7b45-20261129/private-held-writer-tools-v1')"),('len(rows)<=896','len(rows)<=1024'),('total<=48*G','total<='+str(RESOURCE['POLICY']['maxNativeBytes'])),RX],
     'review_spool.py':[('LAST_SUPPORTED = 978125','LAST_SUPPORTED = 978253')],
     'amo-held-supervisor-stage-v3.py':[('blocks<=896','blocks<=1024')],
     'precheck.py':[
@@ -76,15 +80,17 @@ EDITS = {
 # Materialize the original physical verifier with only bounded reader/geometry and
 # measured supplemental-allocation operations. Never replace its native/PG checks.
 EXTRA = {
-    'capacity_model.py':[(r'release-[a-f0-9]{12}-segment-\d{3}',r'release-[a-f0-9]{12}-segment-(?:\d{3}|1014)')],
-    'dry_readback.py':[('256*model.M + 4*model.G','384*model.M + 4*model.G'),('128 MiB held file','192 MiB expanded held envelope')],
+    'capacity_model.py':[('wire_total<=48*G','wire_total<='+str(RESOURCE['POLICY']['maxNativeBytes'])),(r'release-[a-f0-9]{12}-segment-\d{3}',r'release-[a-f0-9]{12}-segment-(?:\d{3}|'+OFFSETS+')')],
+    'dry_readback.py':[('self.wire_bytes <= 48*self.model.G','self.wire_bytes <= '+str(RESOURCE['POLICY']['maxNativeBytes'])),('256*model.M + 4*model.G','384*model.M + 4*model.G'),('128 MiB held file','192 MiB expanded held envelope')],
     'physical_scope.py':[
+        ('wire_total<=48*model.G','wire_total<='+str(RESOURCE['POLICY']['maxNativeBytes'])),
         ('2*len(qualification_bytes)',"2*max(len(qualification_bytes),getattr(q['blocks'],'logical_bytes',0))"),
         ('frame.ANCHOR + 896','frame.ANCHOR + 1024'),('bounded 876..896-frame','bounded 876..1024-frame'),
         ('q,manifest=map(protected_io.document,(qualification_bytes,custody_bytes))',
          """q=decode_current_held(qualification_bytes,pins['qualificationSha256'],protected_io.document,deadline)
     manifest=protected_io.document(custody_bytes)"""),
         ("enumerate([q['anchor'],*q['blocks']])","enumerate(itertools.chain((q['anchor'],),q['blocks']))")],
+    'frame_link.py':[('sum(wire) <= 48 * 1024**3',"sum(wire) <= "+str(RESOURCE['POLICY']['maxNativeBytes'])+" and sum(b['oldNativeBytes'] for b in held['blocks']) < "+str(RESOURCE['POLICY']['maxNativeBytes']))],
     'incremental_capacity.py':[
         ('MAX = 896','MAX = 1024'),
         ("    hist, digests, wires = fixed_prefix(q, manifest, replays, jobs)"+chr(10)+"    fence()"+chr(10)+
@@ -106,12 +112,13 @@ EXTRA = {
         ("canon(result.pop('blocks'))==canon(held['blocks'][start:end])","all(canon(a)==canon(b) for a,b in zip(result.pop('blocks'),held['blocks'][start:end],strict=True))")],
 }
 EDITS.update(EXTRA)
+EDITS = {name: [(old, new.replace('978253', str(LAST_HEIGHT)).replace('1024', str(MAX_BLOCKS)).replace('count <= 18', 'count <= '+str(FRESH_GROUPS))) for old, new in edits] for name, edits in EDITS.items()}
 def physical_source(codec_sha,release):
     node='/opt/node-v24.18.0-linux-x64/bin/node'
     codec='/opt/proofofwork-api-stage-'+release+'/deploy/amo-expanded-liquidity-replay/qualification-segments.mjs'
-    return '\n'.join([(HERE/'held_wire.py').read_text(),'import itertools',
+    return '\n'.join([(HERE/'held_wire.py').read_text().replace("runpy.run_path(str(Path(__file__).resolve().parents[2] / 'replay_policy.py'))['MAX_BLOCKS']",str(MAX_BLOCKS)),'import itertools',
         'def decode_current_held(raw,pin,fallback,deadline):',
-        f'    return read_held(raw,pin,fallback,node={node!r},codec={codec!r},codec_sha256={codec_sha!r},deadline=deadline)',''])
+        f'    return read_held(raw,pin,fallback,node={node!r},codec={codec!r},codec_sha256={codec_sha!r},policy_source_sha256={digest((HERE.parent.parent/'resource-policy.mjs').read_bytes())!r},policy_bytes_sha256={digest((HERE.parent.parent/'limits.json').read_bytes())!r},deadline=deadline)',''])
 
 def once(text, old, new, name):
     if text.count(old) != 1:
@@ -122,7 +129,7 @@ OLD_RELEASE='eb1c7b45063c-20261129T002239Z'
 OLD_COMMIT='eb1c7b45063c190b37bed1fe72f9768ad034f281'
 OLD_MANIFEST='4425fc647e6dd46804262d23d16f8fbd188a7eed4fd9d49768279cd38f7f5cd0'
 OLD_TREE='d77abaad8dd7558b6a66c9b8151859c1fe4dc16e'
-STOCK_FILES=('preflight.mjs','publish.mjs','storage.mjs','qualification-segments.mjs')
+STOCK_FILES=('preflight.mjs','publish.mjs','storage.mjs','qualification-segments.mjs','resource-policy.mjs','limits.json')
 def verify_profile(source,release,codec_path,stock_pins):
     expected={'sourceCommit','sourceTree','baselineCommit','sourceManifestSha256','candidateSourceSha256',
               'baselineSourceSha256','dependencySha256'}
@@ -233,13 +240,13 @@ def render(evidence_root, codec_path, codec_sha256, *, source, release, stock_pi
         for a,b in EDITS.get(leaf, ()):
             new = once(new,a,b,name)
         if leaf in ('stage-main-v3.mjs','amo-held-custody-close-entry-v2.mjs'):
-            new = once(new,'const stockPins={','const stockPins={\n  "qualification-segments.mjs":"'+codec_sha256+'",',name)
+            new = once(new,'const stockPins={','const stockPins={\n'+''.join('  '+json.dumps(k)+':'+json.dumps(stock_pins[k])+',\n' for k in ('qualification-segments.mjs','resource-policy.mjs','limits.json')),name)
         entry_pin=None
         if leaf=='frame_link.py':
             entry_pin=native_entry_sha(evidence_root,source,release,changes[PINS['amo-normalize-held-spool-evidence.mjs']])
         new=current_bind(new,name,source,release,entry_pin)
         if leaf in ('stage-main-v3.mjs','amo-held-custody-close-entry-v2.mjs'):
-            for mod in STOCK_FILES[:-1]:
+            for mod in ('preflight.mjs','publish.mjs','storage.mjs'):
                 new, matches=re.subn(r'(\"'+re.escape(mod)+r'"\s*:\s*")[0-9a-f]{64}(\")',lambda m:m[1]+stock_pins[mod]+m[2],new)
                 if matches!=1: raise ValueError('Expected original stock member '+mod)
         if leaf == 'incremental_capacity.py':

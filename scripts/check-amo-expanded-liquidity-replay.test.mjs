@@ -1,5 +1,24 @@
+import "../deploy/amo-expanded-liquidity-replay/held-successor/producer-writer/current-custody.test.mjs";
+import "../deploy/amo-expanded-liquidity-replay/preparation-timing.test.mjs";
+import "../deploy/amo-expanded-liquidity-replay/held-successor/activation/chunk-proof.test.mjs";
+import "../deploy/amo-expanded-liquidity-replay/held-successor/activation/candidate-generation.test.mjs";
+import "../deploy/amo-expanded-liquidity-replay/held-successor/activation/physical-capacity.test.mjs";
+import "../deploy/amo-expanded-liquidity-replay/held-successor/activation/no-commit.test.mjs";
+import "../deploy/amo-expanded-liquidity-replay/held-successor/producer-writer/private-prefix.test.mjs";
+import "../deploy/amo-expanded-liquidity-replay/held-successor/activation/contracts.test.mjs";
+import "../deploy/amo-expanded-liquidity-replay/held-successor/activation/render.test.mjs";
 import assert from "node:assert/strict";
 // Keep the detailed native preflight regressions in the release-impact CI entry.
+import "../deploy/amo-expanded-liquidity-replay/resource-policy.test.mjs";
+import "../deploy/amo-expanded-liquidity-replay/replay-policy.test.mjs";
+import "../deploy/amo-expanded-liquidity-replay/capacity-probe.test.mjs";
+import "../deploy/amo-expanded-liquidity-replay/sizing.test.mjs";
+import "../deploy/amo-expanded-liquidity-replay/native-preparation.test.mjs";
+import "../deploy/amo-expanded-liquidity-replay/original-range.test.mjs";
+import "../deploy/amo-expanded-liquidity-replay/sizing-session.test.mjs";
+import "../deploy/amo-expanded-liquidity-replay/sizing-native.test.mjs";
+import "../deploy/amo-expanded-liquidity-replay/held-successor/native-provider/replay.test.mjs";
+import "../deploy/amo-expanded-liquidity-replay/continuation-windows.test.mjs";
 import "../deploy/amo-expanded-liquidity-replay/preflight.test.mjs";
 import "../deploy/amo-expanded-liquidity-replay/qualification-segments.test.mjs";
 import "../deploy/amo-expanded-liquidity-replay/qualification-producer.test.mjs";
@@ -155,7 +174,7 @@ test("occupied evidence must match the parent output, every carrier, each event,
       payload.traces.at(-1).transactionMinerFeeSats = "201";
       rows.set(977230, nativeRow(payload));
     }],
-    ["reorg after the occupied block was verified", /canonical range changed during replay/, ({options}) => {
+    ["reorg after the occupied block was verified", /continuation window changed canonical branch/, ({options}) => {
       const read = options.readCanonicalHash;
       let seen = false;
       options.readCanonicalHash = async height => {
@@ -537,11 +556,11 @@ test("AMO-only cumulative bounds cover the measured multisnapshot suffix without
     await import("../deploy/amo-expanded-liquidity-replay/limits.mjs");
   const { MAX_SUFFIX_BLOCKS, RESOURCE_LIMITS } = await import("../deploy/work-batch-replay/preflight.mjs");
   assert.equal(MAX_SUFFIX_BLOCKS, 512);
-  assert.equal(MAX_AMO_REPLAY_BLOCKS, 1024);
+  assert.equal(MAX_AMO_REPLAY_BLOCKS, 1152);
   assert.equal(RESOURCE_LIMITS.maxRawBlockBytes, 2 * 1024 ** 3);
   assert.equal(RESOURCE_LIMITS.maxNativePayloadBytes, 8 * 1024 ** 3);
   assert.equal(RESOURCE_LIMITS.maxNativePayloadBytesPerBlock, 128 * 1024 ** 2);
-  assert.equal(MAX_AMO_NATIVE_BYTES, 48 * 1024 ** 3);
+  assert.equal(MAX_AMO_NATIVE_BYTES, 56 * 1024 ** 3);
   assert.equal(MAX_AMO_RAW_BYTES, 4 * 1024 ** 3);
   const { nativeSuffixCensusReady } = await import("../deploy/amo-expanded-liquidity-replay/preflight.mjs");
   const measured = {frame_count:590, native_bytes:"29402978238", largest_frame_bytes:"51050535"};
@@ -550,8 +569,8 @@ test("AMO-only cumulative bounds cover the measured multisnapshot suffix without
   assert.equal(nativeSuffixCensusReady({...measured, largest_frame_bytes:String(128 * 1024 ** 2 + 1)}, 590), false);
   assert.equal(nativeSuffixCensusReady({...measured, native_bytes:String(MAX_AMO_NATIVE_BYTES)}, 590), false);
   assert.equal(nativeSuffixCensusReady({...measured, native_bytes:"not bytes"}, 590), false);
-  for (const count of [1, 512, 588, 768, 769, 896, 897, 902, 903, 1024]) assert.equal(validAmoReplaySpan(count), true);
-  for (const count of [0, 1.5, 1025, -1, "588"]) assert.equal(validAmoReplaySpan(count), false);
+  for (const count of [1, 512, 588, 768, 769, 896, 897, 902, 903, 1024, 1056, 1152]) assert.equal(validAmoReplaySpan(count), true);
+  for (const count of [0, 1.5, 1153, -1, "588"]) assert.equal(validAmoReplaySpan(count), false);
 });
 
 test("native publication computes the typed replacement row once without skipping stock checks",()=>{
