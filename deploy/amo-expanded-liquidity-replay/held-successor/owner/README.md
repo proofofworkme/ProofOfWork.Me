@@ -20,6 +20,21 @@ The current native provider binding requires the exact protected successor repla
 The historical v4 selection still requires its original direct successor. A new v5 selection adds `sourceReview` with format `pow-amo-reviewed-source-delta-v1`, the exact original `ancestorCommit` and `ancestorTree`, and a `changes` map of each path to `oldSha256` and `newSha256` (a new file has null old digest). The independently pinned selection must cover the complete Git delta, within the AMO verifier and named documentation/test scope. The reviewer reopens the original ancestor tree, every old/new byte digest, the exact current commit/tree and complete stock verifier inventory. An unrelated or dirty checkout, missing delta, runtime path, altered ancestor or source mismatch refuses. Ancestry alone supplies no authority. This source review never authorizes staging, services, rehearsal, publication or protocol writes.
 
 
+A v6 selection requires `pow-amo-reviewed-source-delta-v2` and an exact
+`maintenancePackage`: the canonical 4,277-byte, 30-file cdae91b3 UI retention
+manifest, SHA-256 `c037e7509f8829e87ac1bd5e479286aead109fb663ed5818783960575f082815`.
+The reader pins that source commit/tree, reopens all thirty package blobs at
+both the maintenance anchor and current AMO commit, and admits only the ten
+named maintenance code/test paths in `checkout_review.py`. Those ten paths
+must remain byte-identical to cdae91b3 and appear in the complete reviewed
+original-to-current delta. Other paths still require the existing AMO scope.
+The current checkout, original ancestor, every old/new byte and stock source
+closure remain exact; v4 and v5 retain their original restrictions. The final
+AMO source may descend from cdae91b3, but the maintenance manifest and installed
+receipts keep their actual cdae91b3 identity. No new package, runtime exception,
+staging or publication authority follows from this source admission.
+
+
 The first private attempt under source `8d46d330` stopped before database
 sessions or native-frame reads because the generic private-control reader
 rejected the deployed RPC configuration's protected 0640 mode. The fixed-path

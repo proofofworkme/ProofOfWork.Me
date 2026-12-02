@@ -62,6 +62,23 @@ ancestry by itself grants no authority. Dirty or uncommitted source remains
 ineligible for native release admission. Qualification, native rehearsal,
 publication and gate activation remain separate transitions.
 
+The explicit v6 owner selection pairs only with source-review v2. It admits
+exactly the ten reviewed UI maintenance code/test paths named in
+`held-successor/owner/checkout_review.py`, while preserving the v4/v5 historical
+scope. Its canonical 4,277-byte maintenance manifest remains bound to commit
+`cdae91b3fbdf4c32966fa4c5049fac549418166b`, tree
+`103e49fd7566efdeeade7179f3a313c28d738a23`, and package SHA-256
+`c037e7509f8829e87ac1bd5e479286aead109fb663ed5818783960575f082815`.
+All thirty package files and ten exception files must match those actual Git
+objects at the current AMO descendant. The complete original-to-current delta,
+every old/new digest, clean checkout and full native verifier manifest still
+must agree. Other UI/runtime paths remain inadmissible. The stage helper selects
+this version only through the paired protected manifest path and exact hash;
+it never falls back automatically. This admission does not relabel the frozen
+maintenance package or its native receipts, install it, or authorize retirement.
+The focused CI regression exercises real committed Git objects as well as
+changed-package, extra-path, dirty-checkout and historical-version refusals.
+
 `capacity-probe.mjs --read-only` is a bounded on-Node header and filesystem
 census. It uses existing PostgreSQL administration authority with an explicit
 read-only transaction and zero temporary-file allowance, without changing

@@ -580,3 +580,17 @@ test("native publication computes the typed replacement row once without skippin
   assert.match(sql,/Qualified original native transition differs/u);
   assert.match(sql,/Qualified corrected native transition differs/u);
 });
+
+// Exercise actual Git/source review and strict legacy/maintenance refusal in CI.
+test("owner source admission preserves legacy scope and exact maintenance provenance", async t => {
+  const {spawnSync} = await import("node:child_process");
+  const result = spawnSync("python3", ["-I", "-B", "deploy/amo-expanded-liquidity-replay/held-successor/owner/test_checkout.py"], {
+    cwd: new URL("..", import.meta.url), encoding: "utf8", timeout: 110_000, maxBuffer: 4 * 1024 * 1024,
+  });
+  const output = (result.stdout ?? "") + (result.stderr ?? "");
+  assert.equal(result.error, undefined, result.error?.message);
+  assert.equal(result.status, 0, output);
+  assert.match(output, /Ran [1-9][0-9]* tests? in /u);
+  assert.doesNotMatch(output, /OK \(skipped=/u);
+  t.diagnostic(output.trim().split("\n").slice(-4).join("\n"));
+});

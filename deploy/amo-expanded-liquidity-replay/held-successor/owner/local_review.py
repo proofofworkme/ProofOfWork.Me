@@ -82,11 +82,7 @@ def verify_local(evidence,manifest_path,selection_path,selection_sha,*,dry_reque
     raw=read_local(selection_path,64*1024)
     core.exact_pin(raw,selection_sha,64*1024)
     doc=json.loads(raw,object_pairs_hook=core.pairs)
-    version=doc.get("format")
-    fields={"format","sourceBinding","releaseId","advance","baselineSha256","componentInventories"}
-    core.need((version=="pow-amo-held-owner-package-review-selection-v4" and set(doc)==fields) or
-              (version=="pow-amo-held-owner-package-review-selection-v5" and set(doc)==fields|{"sourceReview"}),
-              "Unexpected owner review selection")
+    source_review=checkout_admission.selection_source_review(doc)
     source=doc["sourceBinding"]
     manifest=read_local(manifest_path,2*1024*1024)
     source_manifest=core.checked_source(manifest,source,doc["releaseId"])
@@ -95,7 +91,7 @@ def verify_local(evidence,manifest_path,selection_path,selection_sha,*,dry_reque
               stdout=subprocess.PIPE,stdin=subprocess.DEVNULL,check=True,timeout=15,env={"PATH":"/usr/bin:/bin","LC_ALL":"C"})
         return proc.stdout
     def checkout():
-        checkout_admission.verify_checkout(git,source,source_manifest,doc.get("sourceReview"))
+        checkout_admission.verify_checkout(git,source,source_manifest,source_review)
     checkout()
     out=build(evidence,source=source,source_manifest=manifest,release=doc["releaseId"],advance=doc["advance"],
               baseline_sha256=doc["baselineSha256"],reviewed_parts=doc["componentInventories"])
