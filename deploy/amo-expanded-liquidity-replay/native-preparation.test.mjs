@@ -3,10 +3,12 @@ import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import {scenario, hashOf} from "./fixtures/replay.mjs";
 import {DECLARATION_PINS as D, prepareExpandedLiquidityNative, continueExpandedLiquidityNative, qualifyExpandedLiquidityReplay, measureExpandedLiquidityReplay} from "./qualify.mjs";
-import {encodeNativePreparation, readNativePreparation, prepareHistoricalNativeReplay} from "./native-preparation.mjs";
+import {encodeNativePreparation, readNativePreparation, prepareHistoricalNativeReplay, continueHistoricalNativeReplay} from "./native-preparation.mjs";
 import {encodeAmoQualification} from "./limits.mjs";
 import {encodeSegmentedQualification, decodeSegmentedQualification, encodePrivateNativePreparation} from "./qualification-segments.mjs";
 import {readQualification, publishExpandedLiquidityReplay} from "./publish.mjs";
+import {DATABASE_IDENTITY_SQL} from "../work-batch-replay/preflight.mjs";
+import {verifyGeneration} from "./physical-generation.mjs";
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 const db = {databaseName:"fixture",systemIdentifier:"123",port:5432,unixSocketDirectories:"/var/run/postgresql",postmasterStartedUs:"1234"};
 function fixture() {
@@ -115,8 +117,7 @@ test("all stock entries refuse caller-selected private cache authority before re
 });
 
 
-test("private-v2 binds a newly captured physical generation while preserving v1 bytes and authority",async()=>{
- const v1=complete(await prepareExpandedLiquidityNative(fixture().options)),before=encodeNativePreparation(v1);
+function generationFixture(v1){
  const rows=[v1.anchorEvidence,...v1.nativeRows].map(row=>({height:row.height,hash:row.hash,mainSha256:row.currentMainRowSha256,
   nativeSha256:row.oldNativeSha256,nativeBytes:row.oldNativeBytes??12,manifestSha256:hashOf(30),
   parts:Math.ceil((row.oldNativeBytes??12)/65536),generationSha256:hashOf(31),archiveGenerationSha256:hashOf(32),
@@ -126,7 +127,12 @@ test("private-v2 binds a newly captured physical generation while preserving v1 
   anchor:{height:v1.anchorEvidence.height,hash:v1.anchorEvidence.hash},selected:v1.selected,frames:v1.frames,
   storageContractSha256:hashOf(32),catalogSha256:hashOf(33),rows,rowsSha256:sha(JSON.stringify(stable(rows))),
   publicationAuthority:false,fullPhysicalVerificationRequired:true};
- const v2={...v1,format:"work-amo-private-native-preparation-v2",physicalGeneration:proof},wire=encodeNativePreparation(v2);
+ return {...v1,format:"work-amo-private-native-preparation-v2",physicalGeneration:proof};
+}
+
+test("private-v2 binds a newly captured physical generation while preserving v1 bytes and authority",async()=>{
+ const v1=complete(await prepareExpandedLiquidityNative(fixture().options)),before=encodeNativePreparation(v1);
+ const v2=generationFixture(v1),wire=encodeNativePreparation(v2);
  assert.equal(readNativePreparation(wire,sha(wire)).format,v2.format);assert.equal(wire.subarray(0,8).toString(),"POWAMONP");
  assert.deepEqual(encodeNativePreparation(v1),before);assert.throws(()=>readQualification(wire,sha(wire)));
  for(const mutate of [q=>delete q.physicalGeneration,q=>q.physicalGeneration.sourceBinding={...q.sourceBinding,sourceTree:"a".repeat(40)},
@@ -150,4 +156,46 @@ test("distinct private continuation authenticates prior generation and appends a
  await assert.rejects(continueExpandedLiquidityNative({...args,tip:f.options.tip,readHistoricalBoundary:async()=>({selected:f.options.tip,publicationAuthority:false})}),/prefix source/);
  await assert.rejects(continueExpandedLiquidityNative({...args,verifyNativePreparation:async(_p,_b,_d,phase)=>phase!=="closing"}),/terminal or source changed/);
  for(const entry of [prepareExpandedLiquidityNative,measureExpandedLiquidityReplay,qualifyExpandedLiquidityReplay])await assert.rejects(entry(args),/held-only entry/);
+});
+
+// Real sizing identity and P1 guards run before any replay SQL. The peer mocks
+// provide only authenticated API/backend stamps; no identity guard is replaced.
+function identitySessions(first="1234",second=first){
+ const calls=[];
+ const client=(pid,started)=>({sizingOnly:true,query:async sql=>{
+  calls.push(sql);assert.equal(sql,DATABASE_IDENTITY_SQL);
+  return {rows:[{name:"fixture",role:"readonly",backend_pid:pid,port:"5432",server_address:null,server_port:null,
+   postmaster_started_us:started,backend_started_us:"9999"}]};
+ }});
+ const readPeer=async api=>({databaseName:api.name,port:5432,unixSocketDirectories:"/var/run/postgresql",
+  systemIdentifier:"123",postmasterStartedUs:api.postmaster_started_us,
+  apiBackend:{pid:api.backend_pid,databaseName:api.name,role:api.role,startedUs:api.backend_started_us,clientAddress:null}});
+ return {client:client(51,first),freshClient:client(52,second),readPeer,calls};
+}
+test("fresh-origin still refuses disagreeing current postmasters and historical prefixes never cross a restart",async()=>{
+ const {f,selected,options}=fixture(),base={sources:f.options.sources,selected,
+  preparationSource:{sha256:hashOf(1),verify:async()=>hashOf(1)}};
+ const unequal=identitySessions("1234","1235");
+ await assert.rejects(prepareHistoricalNativeReplay({...base,...unequal}),/sizing database peers differ/);
+ assert.equal(unequal.calls.length,4);
+ const tip={height:D.blockHeight+2,hash:f.hashes.get(D.blockHeight+2)};
+ const old={...await qualifyExpandedLiquidityReplay({...f.options,tip,readTip:async()=>tip}),databaseIdentity:db},bytes=encodeAmoQualification(old);
+ const restarted=identitySessions("1235");
+ await assert.rejects(prepareHistoricalNativeReplay({...base,...restarted,nativePrefixReader:async()=>({prefixBytes:bytes,prefixSha256:sha(bytes)})}),/sizing prefix database differs/);
+ assert.equal(restarted.calls.length,4);assert.equal(old.databaseIdentity.postmasterStartedUs,"1234");
+});
+test("P1 and physical generation reuse retain exact postmaster identity after a fresh origin",async()=>{
+ const {f,selected,options}=fixture(),priorTip={height:selected.height-1,hash:f.hashes.get(selected.height-1)};
+ const previous=generationFixture(complete(await prepareExpandedLiquidityNative({...options,tip:priorTip,
+  readHistoricalBoundary:async()=>({selected:priorTip,observedCore:f.options.tip,observedIndex:f.options.tip,publicationAuthority:false})})));
+ const bytes=encodeNativePreparation(previous),sessions=identitySessions("1235");
+ await assert.rejects(continueHistoricalNativeReplay({...sessions,sources:f.options.sources,selected,
+  preparationSource:{sha256:hashOf(1),verify:async()=>hashOf(1)},nativePreparationReader:async()=>({preparationBytes:bytes,
+   preparationSha256:sha(bytes),resultSha256:hashOf(2),verify:async()=>true})}),/sizing prefix database differs/);
+ assert.equal(sessions.calls.length,4);
+ let queries=0;
+ await assert.rejects(verifyGeneration({query:async()=>{queries++;throw Error("no SQL");}},previous.physicalGeneration,
+  {rows:previous.nativeRows,anchor:previous.anchorEvidence,sourceBinding:previous.sourceBinding,
+   databaseIdentity:{...db,postmasterStartedUs:"1235"},checkDeadline:()=>{}}),/generation proof source, database/);
+ assert.equal(queries,0);
 });

@@ -99,12 +99,22 @@ export function validateBinding(b){
   Object.entries(p).every(([k,v])=>k==='invocationId'||pin(v)),'exact retained prefix invocation and independent pins required');
  return b;
 }
+export const FULL_ORIGIN_PLAN='pow-amo-current-full-origin-plan-v1';
 export function validatePlan(p,b,bindingSha,policy){
  validateBinding(b);
- assert(keys(p,['format','bindingSha256','tip','publicationAuthority'])&&p.format==='pow-amo-current-replay-plan-v1'&&
+ assert(keys(p,['format','bindingSha256','tip','publicationAuthority'])&&['pow-amo-current-replay-plan-v1',FULL_ORIGIN_PLAN].includes(p.format)&&
   pin(bindingSha)&&p.bindingSha256===bindingSha&&p.publicationAuthority===false&&keys(p.tip,['height','hash'])&&pin(p.tip.hash)&&
   Number.isSafeInteger(p.tip.height)&&p.tip.height>policy.anchorHeight&&p.tip.height<=policy.anchorHeight+policy.maxReplayBlocks,'wrong bounded full replay plan');
  return p;
+}
+// This route is selected only by the separately pinned plan. Never retry a
+// refused historical prefix as a fresh origin or accept caller-supplied caches.
+export async function prepareInitialNative(plan,options,native,nativePrefixReader){
+ assert(['pow-amo-current-replay-plan-v1',FULL_ORIGIN_PLAN].includes(plan.format),'initial preparation plan differs');
+ assert(['prefix','readPrefixReadback','nativePrefixReader','nativePreparationReader','prefixReceipt','nativePreparationPrefix','verifyNativePreparation']
+  .every(k=>!Object.hasOwn(options,k)),'initial preparation cannot receive a caller prefix');
+ assert(typeof nativePrefixReader==='function','authenticated historical reader required');
+ return native.prepareHistoricalNativeReplay(plan.format===FULL_ORIGIN_PLAN?options:{...options,nativePrefixReader});
 }
 export function validateContinuationPlan(p,b,bindingSha,policy){
  validateBinding(b);
@@ -179,6 +189,11 @@ export function preparationResult(preparation,{binding:b,bindingSha,plan,planSha
   preparation.calibrationOnly===true&&!Object.hasOwn(preparation,'blocks')&&!Object.hasOwn(preparation,'tip')&&
   equal(preparation.sourceBinding,b.sourceBinding)&&equal(preparation.selected,plan.tip)&&Array.isArray(preparation.nativeRows)&&
   invocation(invocationId)&&pin(qualificationSha256),'current private preparation scope differs');
+ if(plan.format===FULL_ORIGIN_PLAN)assert(preparation.prefix===null&&Array.isArray(preparation.counters)&&preparation.counters.length===4&&
+  preparation.counters.every(n=>Number.isSafeInteger(n)&&n>=0)&&equal(preparation.suffix,preparation.counters),'fresh origin result contains inherited prefix or partial counters');
+ else if(plan.format==='pow-amo-current-replay-plan-v1')assert(preparation.prefix?.qualificationSha256===b.prefix.qualificationSha256&&
+  preparation.prefix.tip.height<preparation.selected.height,'historical result lacks its authenticated qualification origin');
+ else assert(plan.format==='pow-amo-current-private-continuation-plan-v1','unknown preparation result plan');
  if(plan.format==='pow-amo-current-private-continuation-plan-v1')assert(preparation.prefix?.kind==='private-native-generation'&&
   preparation.prefix.preparationSha256===plan.previous.qualificationSha256&&preparation.prefix.resultSha256===plan.previous.resultSha256&&
   preparation.prefix.tip.height<preparation.selected.height&&preparation.selected.height-preparation.prefix.tip.height<=16&&invocationId!==plan.previous.invocationId,
@@ -277,7 +292,7 @@ async function produce(c,planSha,continuation){
       equal(current.result,run.result)&&equal(current.replayTerminal,run.replayTerminal)&&equal(p.selected,current.preparation.selected);}};
    };
    preparation=await c.native.continueHistoricalNativeReplay(options);
-  }else preparation=await c.native.prepareHistoricalNativeReplay({...options,nativePrefixReader:()=>prefix(c)});
+  }else preparation=await prepareInitialNative(plan,options,c.native,()=>prefix(c));
  }
  catch(error){failed=true;retainFailure(error,c);throw error;}finally{await closeOwnedSessions(sessions,failed);}
  c.check();const output=c.s.root+'/runs/'+inv;directory(c.s.root+'/runs');fs.mkdirSync(output,{mode:0o700});

@@ -155,9 +155,11 @@ test("each fresh historical sample proves contiguous complete storage and databa
     await assert.rejects(historicalSizingSample(bad)([bad.selected], bad.selected), /historical (canonical range|archive)/);
     assert.equal(bad.log.at(-1), "ROLLBACK");
   }
-  const wrong = samplePorts(); wrong.databaseIdentity = {...db, systemIdentifier: "999"};
-  await assert.rejects(historicalSizingSample(wrong)([wrong.selected], wrong.selected), /database identity changed/);
-  assert.equal(wrong.log.at(-1), "ROLLBACK");
+  for (const changed of [{systemIdentifier: "999"}, {postmasterStartedUs: "1235"}]) {
+    const wrong = samplePorts(); wrong.databaseIdentity = {...db, ...changed};
+    await assert.rejects(historicalSizingSample(wrong)([wrong.selected], wrong.selected), /database identity changed/);
+    assert.equal(wrong.log.at(-1), "ROLLBACK");
+  }
 });
 
 test("historical orchestration refuses missing source proof or ordinary database sessions before any query", async () => {

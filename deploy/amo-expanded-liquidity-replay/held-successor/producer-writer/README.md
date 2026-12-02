@@ -6,6 +6,8 @@ The protected qualifier and writer use the same segmented row codec and PostgreS
 
 The original 796-frame Q5 stays at its original file, unit, invocation, manifest and checkout. For a changed source the qualifier reopens the original authenticated journal, old and current manifests, active source, Git ancestry and both native dependency inventories. Stock verifies the exact allowed verifier-file changes and unchanged replay engines. The independent closing check repeats that bridge. The 742-frame custody inventory retains its original identity. A new source manifest, successful native observations and current protected files are real host inputs.
 
+A separately pinned `pow-amo-current-full-origin-plan-v1` request starts private preparation at the declaration with no retained replay prefix. Its result must have `prefix: null` and all replay counters in `suffix`; the legacy plan still requires its exact historical qualification SHA. There is no fallback after an identity refusal. This route captures a new generation in the current database incarnation; both live sessions and every P1 continuation retain their exact postmaster identity checks. Use the existing supervisor `--plan-sha256` selector for the separately protected request. Its runtime cost and ability to finish within continuation freshness must be measured before admission; all numerical limits and production authority remain unchanged.
+
 ## Local qualification
 
 From the review checkout, set `AMO_HELD_REVIEW_INPUTS` to the retained private input directory and run each script with Node. The tests use synthetic replay rows and in-memory native boundaries.

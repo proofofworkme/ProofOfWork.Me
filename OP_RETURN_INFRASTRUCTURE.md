@@ -35,7 +35,7 @@ header bound (1,179,648 bytes), leaving 58,377 bytes above that measured maximum
 row fixture. The overall 128 MiB encoded and 192 MiB logical qualification
 limits remain unchanged, as do the separate 1 MiB census-result and 128 MiB
 aggregate census-ancestry bounds. Historical smaller headers remain readable.
-The separate isolated helper-source transfer ceiling is 2,100,000 bytes; its
+The separate isolated helper-source transfer ceiling is 2,150,000 bytes; its
 exact union ledger must still pass before synchronization. This preparation
 approval does not authorize a production hold, cutover or gate activation.
 
@@ -153,6 +153,29 @@ Independent recovery found no remaining native process, cgroup, owned database
 session or maintenance hold, with production ready and service identities
 unchanged. No completed P0, physical-capacity or cutover-timing claim follows
 from that failed prefix pass or the separate successful two-frame diagnostic.
+
+The December 2 source-b629f032 P0 stopped before replay frames at the exact
+historical-prefix database-incarnation check. The retained prefix recorded
+`postmasterStartedUs=1795674891657945.000000`; the current database recorded
+`1796192895363705.000000`. Database name, system identifier, port and socket
+matched. Unattended security updates explicitly restarted PostgreSQL at
+06:28 UTC; the worker followed its existing service dependency. The original
+refusal and independent closure remain at
+`/data/amo-implementation-tests-20261201-xm9w4mzq/private-v2-plan-b629f0327ea9-20261202T072554Z/p0-refusal-identity-and-closure.json`,
+SHA-256 `dd532aae15c6c4a144366f07771d14bbeff175f37e7c43c0eed059d99edc7276`.
+No completed preparation or capacity claim follows from that attempt.
+
+The explicit `pow-amo-current-full-origin-plan-v1` preparation request uses the
+existing full replay from the declaration without a retained replay prefix.
+Its private result requires `prefix: null` and every replay counter in `suffix`.
+The historical request remains bound to its original qualification SHA and
+has no automatic fresh-start fallback. Both live database peers, snapshot
+boundaries, physical generations and P1 continuation retain exact current
+postmaster identity checks. A separately protected request is selected by the
+existing supervisor `--plan-sha256` argument; retained historical source checks
+are provenance evidence, not reused replay work. Full-origin runtime and the
+subsequent genuine continuation must still be measured within the unchanged
+six-hour preparation, resource and freshness bounds before admission.
 
 Prepared payloads are generated on the VPS during the authenticated corrected
 native-wire pass. The ordered chunk census records actual present-chunk versions

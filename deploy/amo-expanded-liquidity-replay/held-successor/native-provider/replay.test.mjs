@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import {createHash} from 'node:crypto';
 const sha256=b=>createHash('sha256').update(b).digest('hex');
 import assert from 'node:assert/strict';
-import {validateBinding,validatePlan,validateContinuationPlan,validateTimingPlan,preparationResult,terminalMessage,checkTerminals,selectSlice,stageTimingInput,canonical,NODE,progressMessage,refusalDiagnostic,bindFailureDiagnostics,closeOwnedSessions,readRpcConfiguration,protectedBytes} from './replay.mjs';
+import {FULL_ORIGIN_PLAN,prepareInitialNative,validateBinding,validatePlan,validateContinuationPlan,validateTimingPlan,preparationResult,terminalMessage,checkTerminals,selectSlice,stageTimingInput,canonical,NODE,progressMessage,refusalDiagnostic,bindFailureDiagnostics,closeOwnedSessions,readRpcConfiguration,protectedBytes} from './replay.mjs';
 import {AMO_REPLAY_POLICY as policy} from '../../limits.mjs';
 const h=n=>n.toString(16).padStart(64,'0'), id=n=>n.toString(16).padStart(32,'0');
 const source={sourceCommit:'b'.repeat(40),sourceTree:'c'.repeat(40),baselineCommit:'2084747c3f8c2a9928b0698254641b312edf1d1d',
@@ -14,7 +14,7 @@ const binding={format:'pow-amo-current-native-provider-v1',sourceBinding:source,
  invocationId:id(2),planSha256:h(6),resultSha256:h(7),qualificationSha256:h(8)}};
 const plan={format:'pow-amo-current-replay-plan-v1',bindingSha256:h(10),tip:{height:978285,hash:h(1056)},publicationAuthority:false};
 function q(){return {format:'work-amo-private-native-preparation-v2',qualified:false,calibrationOnly:true,publicationAuthority:false,sourceBinding:source,anchorEvidence:{height:977229,hash:h(0)},
- selected:{...plan.tip},nativeRows:Array.from({length:1056},(_,i)=>({height:977230+i,hash:h(i+1)})),databaseIdentity:{databaseName:'fixture'}};}
+ selected:{...plan.tip},prefix:{tip:{height:978192,hash:h(963)},qualificationSha256:binding.prefix.qualificationSha256},nativeRows:Array.from({length:1056},(_,i)=>({height:977230+i,hash:h(i+1)})),databaseIdentity:{databaseName:'fixture'}};}
 const args={binding,bindingSha:h(10),plan,planSha:h(11),invocationId:id(3),qualificationSha256:h(12)};
 test('current source binding rejects missing fields, inherited producer identity and unpinned history',()=>{
  assert.equal(validateBinding(binding),binding);
@@ -28,6 +28,39 @@ test('plan binds finite policy and independent exact source control',()=>{
  for(const mutate of [x=>x.tip.height=977229,x=>x.tip.height=978574,x=>x.tip.height=978285.5,x=>x.bindingSha256=h(99),x=>x.publicationAuthority=true,x=>x.extra=true]){
   const value=structuredClone(plan);mutate(value);assert.throws(()=>validatePlan(value,binding,h(10),policy));
  }
+});
+test('fresh-origin plan is explicit and cannot inherit or relabel a historical receipt',async()=>{
+ const fresh={...plan,format:FULL_ORIGIN_PLAN};assert.equal(validatePlan(fresh,binding,h(10),policy),fresh);
+ assert.throws(()=>validateContinuationPlan(fresh,binding,h(10),policy));
+ const p={...q(),prefix:null,counters:[1056,4000,5000,6000],suffix:[1056,4000,5000,6000]};
+ assert.equal(preparationResult(p,{...args,plan:fresh}).publicationAuthority,false);
+ assert.throws(()=>preparationResult(p,args),/historical result/);
+ assert.throws(()=>preparationResult(q(),{...args,plan:fresh}),/fresh origin/);
+ for(const mutate of [v=>v.prefix=undefined,v=>v.suffix[1]--,v=>v.counters[0]=Infinity]){
+  const bad=structuredClone(p);mutate(bad);assert.throws(()=>preparationResult(bad,{...args,plan:fresh}),/fresh origin/);
+ }
+ let calls=0,history=0;const options={current:true},reader=async()=>{history++;return {retained:true};};
+ const native={prepareHistoricalNativeReplay:async supplied=>{calls++;assert.equal(supplied,options);return p;}};
+ assert.equal(await prepareInitialNative(fresh,options,native,reader),p);assert.equal(calls,1);assert.equal(history,0);
+ for(const key of ['prefix','readPrefixReadback','nativePrefixReader','nativePreparationReader','prefixReceipt','nativePreparationPrefix','verifyNativePreparation'])
+  await assert.rejects(prepareInitialNative(fresh,{...options,[key]:undefined},native,reader),/caller prefix/);
+ assert.equal(calls,1);assert.equal(history,0);
+ const failure=new Error('historical database incarnation differs');
+ await assert.rejects(prepareInitialNative(plan,options,{prepareHistoricalNativeReplay:async supplied=>{
+  calls++;assert.equal(supplied.nativePrefixReader,reader);assert.equal(supplied.current,true);await supplied.nativePrefixReader();throw failure;
+ }},reader),e=>e===failure);
+ assert.equal(calls,2);assert.equal(history,1); // Exactly one legacy attempt; no fresh fallback.
+});
+test('fresh-origin dispatch reaches the full declaration replay without opening retained history',async()=>{
+ const {scenario}=await import('../../fixtures/replay.mjs'),{prepareExpandedLiquidityNative}=await import('../../qualify.mjs');
+ const f=scenario({blockCount:3,occupied:true}),fresh={...plan,format:FULL_ORIGIN_PLAN,tip:f.options.tip};
+ let history=0,windows=[];
+ const options={...f.options,readHistoricalBoundary:async()=>({selected:f.options.tip,publicationAuthority:false}),
+  verifyWindow:async range=>{windows.push(range.blocks.length);return true;}};
+ const result=await prepareInitialNative(fresh,options,{prepareHistoricalNativeReplay:prepareExpandedLiquidityNative},async()=>{history++;throw Error('history must not open');});
+ assert.equal(history,0);assert.deepEqual(windows,[3]);assert.equal(result.nativeRows.length,3);
+ assert.equal(result.nativeRows[0].height,result.anchorEvidence.height+1);assert.equal(result.counters[0],3);
+ assert.equal(result.publicationAuthority,false);assert.equal(result.qualified,false);
 });
 test('only distinct full private preparation enters calibration; public qualification remains separate',()=>{
  assert.equal(preparationResult(q(),args).publicationAuthority,false);
