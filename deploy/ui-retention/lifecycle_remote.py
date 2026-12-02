@@ -736,6 +736,8 @@ STORAGE_COMPLETION_ADOPTION = {'completion': {'path': '/var/backups/proofofwork-
                    'sha256': '18669da63b2e61971457fff7de477124584c54e4e5184f65c3d007950543b29f'},
  'writer': '007f5f393f61199fdbd7cc12fb2648f8676c4fbbd1ba3d557ce308e8f7abaac1'}
 
+MONTHLY_ROTATION_COMPLETION = {'config': '384afe7c570c5f709d17e9104b46b3f9da7d60c10e13155a88816b29ed3a4091', 'state': 'a87105254b01475b96b4636a39cd2d5305a59e154a3abb5a84bc75f728dbf725', 'context': 'abc86fbb4fa32af95a156ee996a6384d0bdc3e38cd7b1d4c88854a44465f0565', 'package': '49afc295f1e4c4383e949baea94d6fb18fec82a47c2547bb364738574838f4f1', 'cycle': 'release-2084747c3f8c-20261118T181547Z', 'observation': 'a9bbffb734ef787e3c2b88d83566f87e172afda4fe422a6896e58defbc0a9871', 'intent.json': '15a6a688d903b60be4d82c4f757a70945fb7d4f2898c033f95154a151ecb4bd3', 'completed.json': 'ea747237cec33671dc92605d16948f04f9ff6833dff600cd9107d72ee85f46f8', 'verified.json': 'd75df469db406b04a9742bac48c961fc720b19f4d473d471256555ecac9f8ad1', 'journal': 'f3f211a995580e4a15e0773fea82151847e5a699848ca8b0d628ee439ef44b29', 'rotations': {'btmp': [131919, 133320], 'btmp.1': [132411, 131919], 'dpkg.log': [131087, 130832], 'dpkg.log.1': [130832, 131087], 'dpkg.log.2.gz': [131078, 132411], 'dpkg.log.3.gz': [130265, 131078], 'dpkg.log.4.gz': [129623, 130265]}, 'journalCanonical': '5f374878123a2a8f76edc25159eae5082c319bbde9132cd6559fe5f871124502'}
+
 class Runtime:
     def __init__(self, config, config_sha, storage, policy, custody=None, layout=None, *, verify_upgrade=False,
                  completion_access_time_reconciliation=None, completion_historical_bulk_preservation=None,
@@ -787,11 +789,11 @@ class Runtime:
                     and binding.get('proposalSha256') == self.retirement.proof['proposalSha256'],
                     'Runtime retirement context differs from authenticated config')
 
-    def current(self):
+    def current(self, *, guard_model=None):
         self.require_no_pending_payload_retirement()
         cache = {}
         pair = self.S.protected_pair(self.layout, cache)
-        guards, _ = self.S.safeguards(self.layout, model=self.S.ROTATING_LOG_GUARD_MODEL)
+        guards, _ = self.S.safeguards(self.layout, model=guard_model or self.S.MONTHLY_ROTATING_LOG_GUARD_MODEL)
         ids = self.P.pair_ids(pair)
         manifests = {key: self.S.hash_read(Path(pair[key]['path']) / '.proofofwork-ui-release')[0]
                      for key in ('current', 'previous')}
@@ -989,6 +991,7 @@ class Runtime:
         recovery = None
         child_plan = None
         authorized_successor = False
+        monthly_successor = False
         retirement = self.P.retirement_module() if self.retirement is not None else None
         completed_cycle = state.get('lastCompleted', {}).get('cycleId')
         for _ in range(16):
@@ -1010,15 +1013,23 @@ class Runtime:
                 self.verify_status_seal(upgrade, completed, intent['stateTemplate'],
                                         skip=self.verify_upgrade and checkpoint is state)
             prior, _ = read_json(completed['priorState']['path'], upgrade['priorStateSha256'])
-            if retirement is not None and not chain and upgrade['priorConfigSha256'] == retirement.SEALED_345['config']:
+            if retirement is not None and not chain and upgrade['priorConfigSha256'] == retirement.SEALED_347['config']:
+                old_cfg,_=read_json(completed['priorConfig']['path'],upgrade['priorConfigSha256'])
+                retirement.verify_347_child(intent['plan'],self.config,old_cfg,prior,
+                                           lambda path,pin:read(path,pin)[0],os.path.lexists)
+                monthly_successor=True
+            if retirement is not None and len(chain)==int(monthly_successor) and upgrade['priorConfigSha256'] == retirement.SEALED_345['config']:
                 old_cfg, _ = read_json(completed['priorConfig']['path'], upgrade['priorConfigSha256'])
-                retirement.verify_345_child(intent['plan'], self.config, old_cfg, prior,
+                transition_config=intent['plan']['payload']['config']
+                require(sha(encoded(transition_config))==checkpoint['configSha256'],
+                        'Intermediate completed package config differs')
+                retirement.verify_345_child(intent['plan'], transition_config, old_cfg, prior,
                                             lambda path, pin: read(path, pin)[0], os.path.lexists)
                 authorized_successor = True
             if 'amo341Recovery' in intent.get('plan', {}).get('request', {}):
                 ancestor = checkpoint is not state
                 if ancestor:
-                    require(child_plan is not None and (len(chain) == 1 or len(chain) == 2 and authorized_successor),
+                    require(child_plan is not None and (len(chain)-int(monthly_successor) == 1 or len(chain)-int(monthly_successor) == 2 and authorized_successor),
                             'AMO recovery must be the direct completed-cycle successor or its exact reviewed ancestor')
                     require(not os.path.lexists(Path(chain[-1]['intent']['path']).with_name('verification-failed.json')),
                             'Recovered 343 child has a failed native status')
@@ -1200,6 +1211,71 @@ class Runtime:
                 'priorContextSha256': pin['context'], 'currentContextSha256': sha(encoded(current)),
                 'bootId': boot, 'observedInodes': changes, 'intentSha256': pin['intent'], 'receiptSha256': pin['receipt']}
 
+
+    def completed_monthly_rotation(self, state, state_sha, current):
+        """One exact v2 completion enters v3; future rotations obey v3 semantics."""
+        pin=MONTHLY_ROTATION_COMPLETION; recorded=state.get('completedContext')
+        if (not recorded or sha(encoded(recorded))!=pin['context']
+                or state.get('lastCompleted',{}).get('cycleId')!=pin['cycle']
+                or state['lastCompleted'].get('retentionPolicy')!=VPS_POLICY
+                or self.config.get('retentionPolicy')!=VPS_POLICY):
+            return None
+        require(recorded['pair']==current['pair'] and recorded['manifests']==current['manifests']
+                and self.S.monthly_guard_projection(recorded['guards'],self.layout)==current['guards']
+                and dict(recorded,guards=current['guards'])==current,
+                'Monthly rotation changed protected context')
+        directory=self.layout.evidence/('ui-lifecycle-upgrade-'+pin['package'])
+        records={name:read_json(directory/name,pin[name])[0]
+                 for name in ('intent.json','completed.json','verified.json')}
+        done=records['completed.json']; seal=records['verified.json']
+        require(done['state']['sha256']==pin['state'] and done['stateRevision']==347
+                and done['config']['sha256']==pin['config']
+                and seal['state']==done['state'] and seal['config']==done['config']
+                and seal['contextSha256']==pin['context']
+                and seal['upgradeReceipt']=={'path':str(directory/'completed.json'),'sha256':pin['completed.json']},
+                'Monthly predecessor completion differs')
+        initial=state_sha==pin['state'] and self.config_sha==pin['config']
+        proof={'schema':'pow-ui-completed-monthly-log-rotation-v1',
+               'priorStateSha256':pin['state'],'priorContextSha256':pin['context'],
+               'currentContextSha256':sha(encoded(current)),
+               'observationSha256':pin['observation'],'historicalJournalRawSha256':pin['journal'],
+               'journalCanonicalSha256':pin['journalCanonical'],
+               'observedInodes':pin['rotations'],'model':self.S.MONTHLY_ROTATING_LOG_GUARD_MODEL}
+        if initial:
+            raw,_=self.S.safeguards(self.layout,model=self.S.ROTATING_LOG_GUARD_MODEL)
+            current_rows={row['path']:row for row in raw['heldCensus']}
+            changes={}
+            for row in recorded['guards']['heldCensus']:
+                now=current_rows.get(row['path'])
+                if row!=now:
+                    require(row['path'] in self.S.monthly_log_paths(self.layout)
+                            and now is not None and dict(row,inode=now.get('inode'))==now,
+                            'Initial monthly migration exceeds inode-only changes')
+                    changes[Path(row['path']).name]=[row['inode'],now['inode']]
+            require(changes==pin['rotations'],'Initial monthly inode transition differs')
+            _,status=self.S.hash_read(self.layout.prefix/'var/lib/logrotate/status',65536,True)
+            lines=status.decode('utf-8').splitlines()
+            require(all([line for line in lines if line.startswith('"/var/log/'+name+'" ')]==[
+                        '"/var/log/'+name+'" 2026-12-1-0:2:42'] for name in ('btmp','dpkg.log')),
+                    'Initial monthly logrotate state differs')
+            journal=subprocess.check_output(['/usr/bin/journalctl','--quiet','--no-pager','--all',
+                '-o','json','--since','2026-12-01 00:02:00 UTC','--until','2026-12-01 00:04:00 UTC',
+                '-n','20','_PID=1','UNIT=logrotate.service'],timeout=10)
+            require(len(journal)<=65536,'Initial monthly PID1 proof exceeds bound')
+            events=[json.loads(line,object_pairs_hook=unique) for line in journal.splitlines()]
+            require(sha(encoded(events))==pin['journalCanonical'],
+                    'Initial monthly PID1 rotation proof differs')
+        else:
+            history=self.completion_transitions(state)
+            origins=[]
+            for edge in history:
+                value,_=read_json(edge['completed']['path'],edge['completed']['sha256'])
+                if value['priorState']['sha256']==pin['state']:
+                    origins.append(value['completionVerification'].get('monthlyLogRotation'))
+            require(origins==[proof],'Monthly migration lacks its exact sealed initial proof')
+        self.S.compare_guards(self.layout,current['guards'],[])
+        return proof
+
     def scratch_migration_status(self, intent_sha):
         """Installer-only pending verification under the real deployment lock.
 
@@ -1276,7 +1352,9 @@ class Runtime:
         state, digest = self.state()
         if pending is not None:
             require(digest == pending['protected']['stateSha256'], 'Scratch pending baseline state changed')
-        _, context = self.current()
+        historical_model=(self.S.ROTATING_LOG_GUARD_MODEL if state and
+            state.get('completedContext',{}).get('guards',{}).get('heldIdentityModel')==self.S.LEGACY_ROTATING_LOG_GUARD_MODEL else None)
+        _, context = self.current(guard_model=historical_model)
         unfinished = self.unfinished_intents()
         completion_verification = None
         verified_fallback = None
@@ -1287,7 +1365,9 @@ class Runtime:
                        and not state.get('activePhase') and not unfinished)
         rotation = (self.completed_boot_rotation(state, digest, context) if settled
                     and state.get('completedContext') != context else None)
-        complete = settled and (state.get('completedContext') == context or rotation is not None)
+        monthly = (self.completed_monthly_rotation(state,digest,context) if settled
+                   and state.get('completedContext')!=context and rotation is None else None)
+        complete = settled and (state.get('completedContext') == context or rotation is not None or monthly is not None)
         if state and state.get('index'):
             index = state['index']
             admitted = self.load_index(index['path'], index['sha256'])
@@ -1364,8 +1444,9 @@ class Runtime:
                 **({'verifiedCapacityFloor': floor} if floor else {}),
                 **({'verifiedScratchCapacity': scratch} if scratch else {}),
                 'publicationHealthy': True, 'configSha256': self.config_sha, 'stateSha256': digest,
-                'pair': context['pair'], 'context': state['completedContext'] if rotation else context,
+                'pair': context['pair'], 'context': state['completedContext'] if rotation or monthly else context,
                 **({'verifiedBootLogRotation': rotation} if rotation else {}),
+                **({'verifiedMonthlyLogRotation': monthly} if monthly else {}),
                 **projection,
                 'index': state.get('index') if state else None,
                 'pending': state.get('pending') if state else None,

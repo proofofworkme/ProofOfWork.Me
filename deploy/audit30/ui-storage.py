@@ -485,9 +485,113 @@ def held_boundary(paths, review, layout):
                 records.append(dict(candidate=p,ancestor=q,releaseGate=row['releaseGate']))
     return records
 
+
+# v1/v2 remain exact historical models. v3 adds only two configured families.
+MONTHLY_ROTATING_LOG_GUARD_MODEL='pow-ui-held-census-rotating-logs-v3'
+MONTHLY_ROTATION_CONFIG_PINS={
+ '/etc/logrotate.conf':'fc0877189d2feacbfca441dfa4ddeffaebbd074635c48fbf1c70672e62954fe9',
+ '/etc/logrotate.d/btmp':'7f64bae051c1727236f9dabe11526f1d1aad26aa53c1d0b8425efee746f5fbe8',
+ '/etc/logrotate.d/dpkg':'e4103352545278e47a88b2ca2f2d3681ca474d400d8057ba6ac4f18d71c32042',
+ '/usr/lib/systemd/system/logrotate.service':'cc5c35e740bce405c1177903f675e8beb471c2fba394732eaf8100e4e9a5e0fb',
+ '/usr/lib/systemd/system/logrotate.timer':'42f723dc5d90247a5fda11a3358d1a67eccceed856192b2264aa222d6aa240f4',
+ '/etc/systemd/system/logrotate.timer.d/override.conf':'d2a59ef36a8419f60d914e4a0870d0d592c5cdf5f0d4236bb572f675d18b1965',
+}
+
+MONTHLY_CONTROL_FILES={'/etc/logrotate.conf': {'bytes': 586, 'mode': 420, 'uid': 0, 'gid': 0, 'sha256': 'fc0877189d2feacbfca441dfa4ddeffaebbd074635c48fbf1c70672e62954fe9'}, '/etc/logrotate.d/alternatives': {'bytes': 120, 'mode': 420, 'uid': 0, 'gid': 0, 'sha256': 'edd383958ce315a642cdfa6aa3fbe2779aa5c674b305fe910449b90cee594c58'}, '/etc/logrotate.d/apport': {'bytes': 126, 'mode': 420, 'uid': 0, 'gid': 0, 'sha256': 'f6427b0070782079f0048da7c9f06c66462655cde350d35ed1bc044085c583be'}, '/etc/logrotate.d/apt': {'bytes': 173, 'mode': 420, 'uid': 0, 'gid': 0, 'sha256': 'fcc2510172fd914ca22762c4b2dc43d36152e65becf8e84abec59f7652da5e3f'}, '/etc/logrotate.d/bootlog': {'bytes': 91, 'mode': 420, 'uid': 0, 'gid': 0, 'sha256': 'f8384c13504a01676cedb4aeea4e0ac9c1eec8000a5dedc74e524c25c4c656ec'}, '/etc/logrotate.d/btmp': {'bytes': 130, 'mode': 420, 'uid': 0, 'gid': 0, 'sha256': '7f64bae051c1727236f9dabe11526f1d1aad26aa53c1d0b8425efee746f5fbe8'}, '/etc/logrotate.d/cloud-init': {'bytes': 144, 'mode': 420, 'uid': 0, 'gid': 0, 'sha256': '3c7a69b73e00ac06bba19a793ddc4de167df1efe4f621171642a49932ac795c7'}, '/etc/logrotate.d/dpkg': {'bytes': 112, 'mode': 420, 'uid': 0, 'gid': 0, 'sha256': 'e4103352545278e47a88b2ca2f2d3681ca474d400d8057ba6ac4f18d71c32042'}, '/etc/logrotate.d/rsyslog': {'bytes': 389, 'mode': 420, 'uid': 0, 'gid': 0, 'sha256': 'b33b9a6126dfec23ec966cb43d18fbd90d053acc683f67d3c76aa49c0b1afc3b'}, '/etc/logrotate.d/ubuntu-pro-client': {'bytes': 270, 'mode': 420, 'uid': 0, 'gid': 0, 'sha256': '5ca2c3c909eb3a9088c3f2dc3349b964745049f00655d8047c67b59de2981a7b'}, '/etc/logrotate.d/ufw': {'bytes': 198, 'mode': 420, 'uid': 0, 'gid': 0, 'sha256': '03dedaa1de48c9b708363ef4ac2ebeb35b20e47ce1f8a5d650f1335a5f37a5d1'}, '/etc/logrotate.d/unattended-upgrades': {'bytes': 235, 'mode': 420, 'uid': 0, 'gid': 0, 'sha256': '63dcd38508a5e6fe84e9e5a98bb4fd3275e0ae929a30e735de5e3a3ecb783290'}, '/etc/logrotate.d/wtmp': {'bytes': 145, 'mode': 420, 'uid': 0, 'gid': 0, 'sha256': '81eec3d3e01e4263ffc6aab6aeee74f3b260f1df4c692525312608f7a60db048'}, '/etc/systemd/system/logrotate.timer.d/override.conf': {'bytes': 95, 'mode': 420, 'uid': 0, 'gid': 0, 'sha256': 'd2a59ef36a8419f60d914e4a0870d0d592c5cdf5f0d4236bb572f675d18b1965'}, '/usr/lib/systemd/system/logrotate.service': {'bytes': 870, 'mode': 420, 'uid': 0, 'gid': 0, 'sha256': 'cc5c35e740bce405c1177903f675e8beb471c2fba394732eaf8100e4e9a5e0fb'}, '/usr/lib/systemd/system/logrotate.timer': {'bytes': 191, 'mode': 420, 'uid': 0, 'gid': 0, 'sha256': '42f723dc5d90247a5fda11a3358d1a67eccceed856192b2264aa222d6aa240f4'}}
+MONTHLY_LOADED_UNITS={'logrotate.service': {'DropInPaths': '', 'FragmentPath': '/usr/lib/systemd/system/logrotate.service', 'LoadState': 'loaded', 'NeedDaemonReload': 'no'}, 'logrotate.timer': {'DropInPaths': '/etc/systemd/system/logrotate.timer.d/override.conf', 'FragmentPath': '/usr/lib/systemd/system/logrotate.timer', 'LoadState': 'loaded', 'NeedDaemonReload': 'no'}}
+MONTHLY_CONTROL_DIRECTORY={"mode":0o755,"uid":0,"gid":0}
+
+def verify_monthly_controls(layout):
+    """Authenticate the entire included configuration and loaded drop-in scope."""
+    directory=layout.prefix/'etc/logrotate.d'
+    expected=sorted(Path(p).name for p in MONTHLY_CONTROL_FILES if Path(p).parent==Path('/etc/logrotate.d'))
+    before=directory.lstat()
+    if (directory.resolve()!=directory or before.st_mode!=stat.S_IFDIR|MONTHLY_CONTROL_DIRECTORY['mode']
+            or before.st_uid!=MONTHLY_CONTROL_DIRECTORY['uid'] or before.st_gid!=MONTHLY_CONTROL_DIRECTORY['gid']
+            or directory_names(directory)!=expected):
+        raise ValueError('Monthly rotation config inventory differs')
+    for path,pin in MONTHLY_CONTROL_FILES.items():
+        p=layout.prefix/path.lstrip('/');s=p.lstat()
+        if (s.st_mode!=stat.S_IFREG|pin['mode'] or s.st_uid!=pin['uid']
+                or s.st_gid!=pin['gid'] or s.st_nlink!=1 or s.st_size!=pin['bytes']
+                or hash_read(p,65536)[0]!=pin['sha256']):
+            raise ValueError('Monthly rotation control differs')
+    if directory_names(directory)!=expected or identity(directory.lstat())!=identity(before):
+        raise ValueError('Monthly rotation controls changed during inspection')
+    for unit,expected_fields in MONTHLY_LOADED_UNITS.items():
+        raw=subprocess.check_output(['/usr/bin/systemctl','show',unit,
+             *('--property='+key for key in expected_fields)],timeout=10)
+        if len(raw)>4096:raise ValueError('Monthly unit metadata exceeds bound')
+        pairs=[line.split('=',1) for line in raw.decode().splitlines()]
+        if (any(len(pair)!=2 for pair in pairs) or len({pair[0] for pair in pairs})!=len(pairs)
+                or dict(pairs)!=expected_fields):
+            raise ValueError('Monthly loaded unit or drop-in scope differs')
+
+def monthly_log_paths(layout):
+    return {str(layout.prefix/'var/log'/name) for name in
+            ('btmp','btmp.1','dpkg.log','dpkg.log.1',
+             *('dpkg.log.'+str(n)+'.gz' for n in range(2,13)))}
+
+def monthly_log_observations(layout):
+    """Inspect finite names and metadata only. Never read mutable log payloads."""
+    base=layout.prefix/'var/log'
+    before=base.lstat()
+    if base.resolve()!=base or not stat.S_ISDIR(before.st_mode):
+        raise ValueError('Unsafe monthly log parent')
+    names=directory_names(base)
+    if len(names)>4096: raise ValueError('Monthly log directory exceeds bound')
+    family=[n for n in names if n=='btmp' or n.startswith('btmp.')
+            or n=='dpkg.log' or n.startswith('dpkg.log.')]
+    allowed=monthly_log_paths(layout)
+    if any(str(base/n) not in allowed for n in family):
+        raise ValueError('Unconfigured monthly log slot')
+    result=[]
+    for name in family:
+        p=base/name;s=p.lstat()
+        mode,gid=(0o660,43) if name.startswith('btmp') else (0o644,0)
+        if (p.resolve()!=p or s.st_mode!=stat.S_IFREG|mode or s.st_uid!=0
+                or s.st_gid!=gid or s.st_dev!=before.st_dev or s.st_nlink!=1):
+            raise ValueError('Unsafe configured monthly log')
+        result.append(dict(path=str(p),exists=True,device=s.st_dev,inode=s.st_ino,
+                           mode=s.st_mode,uid=s.st_uid,gid=s.st_gid))
+    if directory_names(base)!=names or identity(base.lstat())!=identity(before):
+        raise ValueError('Monthly log slots changed during inspection')
+    for row in result:
+        s=Path(row['path']).lstat()
+        if s.st_nlink!=1 or [s.st_dev,s.st_ino,s.st_mode,s.st_uid,s.st_gid]!=[
+                row[k] for k in ('device','inode','mode','uid','gid')]:
+            raise ValueError('Monthly log identity changed during inspection')
+    return result
+
+def monthly_guard_projection(guards, layout):
+    """Pure v2→v3 identity projection; no authority or file eligibility added."""
+    if guard_model(guards)!=ROTATING_LOG_GUARD_MODEL:
+        raise ValueError('Monthly migration requires the exact v2 guard model')
+    rows=guards['heldCensus']; permitted=monthly_log_paths(layout)
+    if len({row['path'] for row in rows})!=len(rows):
+        raise ValueError('Duplicate held census path')
+    census=[]
+    for original in rows:
+        row=dict(original)
+        if row['path'] in permitted:
+            mode,gid=(0o660,43) if Path(row['path']).name.startswith('btmp') else (0o644,0)
+            if (set(row)!={'path','exists','device','inode','mode','uid','gid'}
+                    or row['exists'] is not True or row['mode']!=stat.S_IFREG|mode
+                    or row['uid']!=0 or row['gid']!=gid or type(row['inode']) is not int
+                    or row['inode']<=0 or type(row['device']) is not int or row['device']<=0):
+                raise ValueError('Monthly held identity differs')
+            del row['inode']
+        census.append(row)
+    additions=[dict(path=str(layout.prefix/p.lstrip('/')),sha256=h)
+               for p,h in MONTHLY_ROTATION_CONFIG_PINS.items()]
+    return dict(guards,heldIdentityModel=MONTHLY_ROTATING_LOG_GUARD_MODEL,
+                rotationConfigs=guards['rotationConfigs']+additions,heldCensus=census,
+                monthlyControlInventory=MONTHLY_CONTROL_FILES,monthlyLoadedUnits=MONTHLY_LOADED_UNITS,
+                monthlyControlDirectory=MONTHLY_CONTROL_DIRECTORY)
+
 def guard_model(guards):
     if 'heldIdentityModel' not in guards:return None
-    if guards['heldIdentityModel'] not in (LEGACY_ROTATING_LOG_GUARD_MODEL, ROTATING_LOG_GUARD_MODEL):
+    if guards['heldIdentityModel'] not in (LEGACY_ROTATING_LOG_GUARD_MODEL, ROTATING_LOG_GUARD_MODEL, MONTHLY_ROTATING_LOG_GUARD_MODEL):
         raise ValueError('Unsupported held identity model')
     return guards['heldIdentityModel']
 
@@ -594,6 +698,17 @@ def verify_boot_log_unit(prefix=Path('/')):
 def modeled_guards(layout,guards,model):
     """Normalize only the approved unrelated log identities, never artifact proof."""
     if model is None:return guards
+    if model == MONTHLY_ROTATING_LOG_GUARD_MODEL:
+        old=modeled_guards(layout,guards,ROTATING_LOG_GUARD_MODEL)
+        verify_monthly_controls(layout)
+        for path,pin in MONTHLY_ROTATION_CONFIG_PINS.items():
+            if hash_read(layout.prefix/path.lstrip('/'),65536)[0]!=pin:
+                raise ValueError('Pinned monthly log rotation configuration changed')
+        observed={row['path']:row for row in monthly_log_observations(layout)}
+        for row in guards['heldCensus']:
+            if row['path'] in monthly_log_paths(layout) and observed.get(row['path'])!=row:
+                raise ValueError('Configured held monthly log is absent or changed')
+        return monthly_guard_projection(old,layout)
     guard_model(dict(heldIdentityModel=model))
     configs=[]
     boot = boot_log_paths(layout) if model == ROTATING_LOG_GUARD_MODEL else set()
@@ -652,7 +767,7 @@ def rotating_log_observations(layout,expected):
     if model is None:return []
     raw,_=safeguards(layout)
     if modeled_guards(layout,raw,model)!=expected:raise ValueError('Held log observation guard changed')
-    permitted=rotating_log_paths(layout) | (boot_log_paths(layout) if model==ROTATING_LOG_GUARD_MODEL else set())
+    permitted=rotating_log_paths(layout) | (boot_log_paths(layout) if model in (ROTATING_LOG_GUARD_MODEL,MONTHLY_ROTATING_LOG_GUARD_MODEL) else set()) | (monthly_log_paths(layout) if model==MONTHLY_ROTATING_LOG_GUARD_MODEL else set())
     return [row for row in raw['heldCensus'] if row['path'] in permitted]
 
 def path_occurrences(raw,paths):
@@ -975,7 +1090,7 @@ def create_reconciliation_plan(layout,approval_sha,binding):
     return plan
 
 def create_plan(layout, kind, approval_sha, policy_scope=None, prerequisite=None, inverse_receipt=None,citation_review=None):
-    model=ROTATING_LOG_GUARD_MODEL if kind=='future-retention' and approval_sha==REPAIR_APPROVAL_SHA else None
+    model=MONTHLY_ROTATING_LOG_GUARD_MODEL if kind=='future-retention' and approval_sha==REPAIR_APPROVAL_SHA else None
     cache={}; protected=protected_pair(layout,cache); guards,review=safeguards(layout,model=model)
     plan=dict(schema='pow-audit30-exact-ui-storage-plan-v1',kind=kind,host='77.42.91.106',atUtc=utc(),scopeApprovalSha256=approval_sha,safeguards=guards,protected=protected,delete=[],moves=[],policyScope=policy_scope,capacityHelperSha256=hash_read(layout.capacity,1024**2)[0],controllerSha256=hash_read(Path(__file__).resolve(),1024**2)[0])
     if model is not None:plan['heldLogObservations']=rotating_log_observations(layout,guards)

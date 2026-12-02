@@ -9516,6 +9516,38 @@ completion-preserving upgrade. It does not change journald, boot services,
 retention limits, holds, or application state. Using the public status path after a switch still requires a sealed verification
 receipt. Preparation and testing of this verifier do not install it.
 
+The December 2 release preparation found seven inode-only changes after the
+configured monthly rotation of `btmp` and `dpkg.log`. The installed revision
+347 and its sealed completion remained intact; its v2 guard correctly refused
+the changed observations. The versioned
+`pow-ui-held-census-rotating-logs-v3` model adds only `btmp`/`btmp.1` and
+`dpkg.log`/`dpkg.log.1`/`dpkg.log.2.gz` through `.12.gz`. Existing held paths
+retain exact presence, device, file type, mode, owner and group. Optional
+configured slots are checked when present. Symlinks, multiple links,
+unconfigured family names or changed rotation controls refuse verification.
+The complete included logrotate configuration and effective service/timer
+configuration are pinned. Historical v1 and v2 readers remain available.
+
+The completion-preserving monthly upgrade admits only the sealed revision-347
+configuration, state, package and completion records. Its initial bridge
+independently checks the exact seven observed inode changes, logrotate state
+and the original three PID1 rotation events. Canonical event encoding removes
+JSON object-key ordering from comparison while retaining the original raw
+journal digest as provenance. It does not omit event fields or accept missing
+or additional records. The new package changes only the five reviewed storage,
+policy, controller, installer and retirement-lineage modules; the policy reader
+adds the exact new storage-code digest. The original 343/345/347 recovery chain
+and all earlier evidence remain authenticated. A future configured monthly
+rotation uses v3 semantics without requiring another inode-specific upgrade.
+
+This transition changes release-tooling verification only. It grants no
+retirement, publication, AMO activation or database-write authority. The
+existing live/rollback pair, capacity floors, source/archive preservation,
+accounting, protocol rules and product surfaces remain governed by their
+existing checks. Installation and any separately reviewed duplicate-stage
+retirement require explicit operational approval and successful native
+preflight; local tests alone do not establish installed completion.
+
 Deduplicated ordinary roots may share inodes with the protected pair. Their
 export requires a complete authenticated alias inventory across the verified
 live, prior and admitted ordinary roots. Every alias and total link count must

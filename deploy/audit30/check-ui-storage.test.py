@@ -317,6 +317,26 @@ class StorageTests(unittest.TestCase):
         configs={}
         for name in ('/etc/logrotate.d/rsyslog','/etc/logrotate.d/ufw'):
             path=self.base/name.lstrip('/');path.parent.mkdir(parents=True,exist_ok=True);path.write_text('hourly\nrotate 48\ncompress\ndelaycompress\n');configs[name]=S.hash_read(path)[0]
+        (self.base/'var/log').mkdir(parents=True,exist_ok=True)
+        controls={}
+        for name in S.MONTHLY_CONTROL_FILES:
+            path=self.base/name.lstrip('/');path.parent.mkdir(parents=True,exist_ok=True)
+            if not path.exists():path.write_text('synthetic rotation control '+name+'\n')
+            path.chmod(0o644);metadata=path.lstat()
+            controls[name]={'bytes':metadata.st_size,'mode':0o644,'uid':os.geteuid(),
+                            'gid':os.getegid(),'sha256':S.hash_read(path)[0]}
+        (self.base/'etc/logrotate.d').chmod(0o755)
+        for attr,value in [('MONTHLY_CONTROL_FILES',controls),
+                           ('MONTHLY_CONTROL_DIRECTORY',{'mode':0o755,'uid':os.geteuid(),'gid':os.getegid()}),
+                           ('MONTHLY_ROTATION_CONFIG_PINS',{name:controls[name]['sha256'] for name in S.MONTHLY_ROTATION_CONFIG_PINS})]:
+            setting=patch.object(S,attr,value);setting.start();self.addCleanup(setting.stop)
+        actual_output=S.subprocess.check_output
+        def monthly_output(argv,**kwargs):
+            if argv[:2]==['/usr/bin/systemctl','show'] and argv[2] in S.MONTHLY_LOADED_UNITS:
+                return ''.join(key+'='+value+'\n' for key,value in S.MONTHLY_LOADED_UNITS[argv[2]].items()).encode()
+            return actual_output(argv,**kwargs)
+        control_output=patch.object(S.subprocess,'check_output',monthly_output)
+        control_output.start();self.addCleanup(control_output.stop)
         self.rotation_patch=patch.object(S,'ROTATION_CONFIG_PINS',configs);self.rotation_patch.start();self.addCleanup(self.rotation_patch.stop)
         rows=[dict(role='ui',path=p,decision='retain',retentionClass='managed-ui-recovery-container',releaseGate='exact proof and explicit scoped approval') for p in ['/var/backups/proofofwork-ui/releases','/var/backups/proofofwork-ui/rollback-roots']]
         self.review=dict(retain=rows);self.write_review()
@@ -370,7 +390,7 @@ class StorageTests(unittest.TestCase):
     def cleanup(self):
         plan=self.plan();out=S.execute(plan,S.digest(plan),self.l,True);return dict(path=out['receiptPath'],sha256=out['receiptSha256'])
     def reconciliation_fixture(self):
-        families=['auth.log','kern.log','syslog','ufw.log'];logs=self.base/'var/log';logs.mkdir(parents=True)
+        families=['auth.log','kern.log','syslog','ufw.log'];logs=self.base/'var/log';logs.mkdir(parents=True,exist_ok=True)
         for family in families:
             for suffix in ['','.1',*['.'+str(n)+'.gz' for n in range(2,49)]]:
                 (logs/(family+suffix)).write_text(family+suffix+' preserved log bytes\n');self.review['retain'].append(dict(role='ui',path='/var/log/'+family+suffix,decision='retain'))

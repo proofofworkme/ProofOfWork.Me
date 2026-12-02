@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""Exact monthly successor proof using native repository ancestry validators.
+
+Only synthetic authority pins and the in-memory evidence transport are replaced.
+No private host receipt, /tmp builder, copied checkout or installed state is used.
+"""
+import base64
+import copy
+import importlib.util
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+
+HERE = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location('monthly_ancestry_fixture',
+        HERE / 'check-amo-341-recovery.test.py')
+M = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(M)
+R = M.R
+
+
+class Monthly(unittest.TestCase):
+    setUp = M.Rehearsal.setUp
+    put = M.Rehearsal.put
+    remember = M.Rehearsal.remember
+    exchange_records = M.Rehearsal.exchange_records
+    add_ordinary_child = M.Rehearsal.add_ordinary_child
+    add_reviewed_successor = M.Rehearsal.add_reviewed_successor
+    completion = M.Rehearsal.completion
+    def append(self,revision,files,extra,request,seal):
+        if revision==341:
+            files['deploy/audit30/ui-storage.py']=b'unchanged prior storage source'
+            files['deploy/ui-retention/install_lifecycle.py']=b'unchanged prior installer source'
+        return M.Rehearsal.append(self,revision,files,extra,request,seal)
+    def add_monthly(self,mutate=None,files_mutate=None,seal=True):
+        self.parent=self.add_reviewed_successor()
+        p=self.parent
+        pin={'config':M.H(p['config']),'state':M.H(p['state']),'package':p['config']['package']['sha256']}
+        for n in ('intent.json','completed.json','verified.json'):pin[n]=M.sha(self.files[str(p['journal']/n)])
+        self.stack.enter_context(patch.dict(R.SEALED_347,pin))
+        files={name:self.files[str(Path(p['config']['package']['path'])/name)] for name in p['intent']['plan']['payload']['manifest']['files']}
+        for name in R.SEALED_347_SUCCESSOR_FILES:files[name]=b'bounded monthly successor: '+name.encode()
+        if files_mutate:files_mutate(files)
+        original=M.W.projection
+        def projection(plan):
+            payload=plan['payload'];payload['files']={name:{'sha256':M.sha(raw),'bytes':len(raw),'base64':base64.b64encode(raw).decode()} for name,raw in files.items()}
+            v=copy.deepcopy(payload);v['config']={k:x for k,x in v['config'].items() if k not in ('payloadRetirement','payloadRetirementSourceConfig')};v['configSha256']=M.H(v['config'])
+            plan['request'].update(monthlyLogRotation=copy.deepcopy(R.MONTHLY_LOG_ROTATION),verificationPayload=v)
+            if mutate:mutate(plan)
+            return original(plan)
+        with patch.object(M.W,'projection',projection):self.monthly=self.append(349,files,{},None,seal)
+        return self.monthly
+    def verify_current(self,sealed=True):
+        f=self.f
+        return f.context.verify_lifecycle_state(f.state,f.config_sha,config=f.config,verify_current_seal=sealed)
+    def verify_edge(self,plan=None):
+        p=self.monthly;old=self.parent
+        return R.verify_347_child(plan or p['intent']['plan'],p['config'],old['config'],old['state'],R.read_bound,R.os.path.lexists)
+    def test_monthly_exact_edge_preserves_full_historical_chain(self):
+        self.add_monthly()
+        before={k:v for k,v in self.files.items() if str(self.monthly['journal']) not in k and str(self.monthly['config']['package']['path']) not in k}
+        self.assertEqual(self.verify_current()['configSha256'],self.f.origin_sha)
+        self.assertEqual(before,{k:self.files[k] for k in before})
+        self.assertEqual(self.f.state['completedContext'],self.parent['state']['completedContext'])
+        self.assertEqual(self.f.state['lastCompleted'],self.parent['state']['lastCompleted'])
+    def test_monthly_unsealed_candidate_requires_actual_seal_for_normal_reader(self):
+        self.add_monthly(seal=False)
+        self.assertEqual(self.verify_current(False)['configSha256'],self.f.origin_sha)
+        with self.assertRaises(FileNotFoundError):self.verify_current()
+    def test_monthly_unrelated_file_change_refuses(self):
+        self.add_monthly(files_mutate=lambda files:files.__setitem__('deploy/proofofwork-ui-capacity.py',b'changed unrelated capacity'))
+        with self.assertRaisesRegex(ValueError,'file scope'):self.verify_current()
+    def test_monthly_added_file_refuses(self):
+        self.add_monthly(files_mutate=lambda files:files.__setitem__('foreign.py',b'new'))
+        with self.assertRaisesRegex(ValueError,'file scope'):self.verify_current()
+    def test_monthly_partial_five_file_change_refuses(self):
+        def mutate(files):files['deploy/audit30/ui-storage.py']=b'unchanged prior storage source'
+        self.add_monthly(files_mutate=mutate)
+        with self.assertRaisesRegex(ValueError,'file scope'):self.verify_current()
+    def test_monthly_descriptor_and_request_refuse_unpinned_claims(self):
+        self.add_monthly();real=self.monthly['intent']['plan']
+        for key,value in [('model','future'),('observationSha256','0'*64)]:
+            wrong=copy.deepcopy(real);wrong['request']['monthlyLogRotation'][key]=value
+            with self.subTest(key=key),self.assertRaisesRegex(ValueError,'exact sealed 347'):self.verify_edge(wrong)
+        wrong=copy.deepcopy(real);wrong['request']['extra']=True
+        with self.assertRaisesRegex(ValueError,'exact sealed 347'):self.verify_edge(wrong)
+    def test_monthly_parent_authority_and_failed_status_refuse(self):
+        self.add_monthly();p=self.parent
+        for n in ('intent.json','completed.json','verified.json'):
+            path=str(p['journal']/n);raw=self.files.pop(path)
+            with self.subTest(name=n),self.assertRaises(FileNotFoundError):self.verify_edge()
+            self.files[path]=raw
+        path=p['journal']/'verification-failed.json';self.put(path,{'failed':True})
+        with self.assertRaisesRegex(ValueError,'failed native status'):self.verify_edge()
+        del self.files[str(path)];self.put(self.monthly['journal']/'verification-failed.json',{'failed':True})
+        with self.assertRaisesRegex(ValueError,'failed native status'):self.verify_edge()
+    def test_monthly_readonly_verifier_config_and_manifest_must_match(self):
+        self.add_monthly();real=self.monthly['intent']['plan']
+        for kind in ('config','manifest','files'):
+            wrong=copy.deepcopy(real);v=wrong['request']['verificationPayload']
+            if kind=='config':v['config']['retentionPolicy']='foreign';v['configSha256']=M.H(v['config'])
+            elif kind=='manifest':v['manifest']['sourceCommit']='0'*40
+            else:del v['files'][next(iter(v['files']))]
+            with self.subTest(kind=kind),self.assertRaisesRegex(ValueError,'verification source'):self.verify_edge(wrong)
+    def test_monthly_even_matching_false_transport_envelopes_refuse(self):
+        self.add_monthly();wrong=copy.deepcopy(self.monthly['intent']['plan'])
+        k=next(iter(wrong['payload']['files']))
+        wrong['payload']['files'][k]['base64']=base64.b64encode(b'false').decode()
+        wrong['request']['verificationPayload']['files']=copy.deepcopy(wrong['payload']['files'])
+        with self.assertRaisesRegex(ValueError,'package bytes'):self.verify_edge(wrong)
+    def test_monthly_arbitrary_extra_successor_is_not_admitted(self):
+        self.add_monthly();self.f.upgrade(22)
+        with self.assertRaisesRegex(ValueError,'direct package successor'):self.verify_current()
+        with self.assertRaisesRegex(ValueError,'direct completed-cycle successor'):self.completion()
+    def test_monthly_runtime_walk_passes_checkpoint_config_to_real_345_verifier(self):
+        self.add_monthly();calls=[];actual=R.verify_345_child
+        def check(plan,config,*args):
+            calls.append(copy.deepcopy(config))
+            self.assertEqual(config,plan['payload']['config'])
+            self.assertNotEqual(config,self.f.config)
+            return actual(plan,config,*args)
+        with patch.object(R,'verify_345_child',check):self.assertEqual(len(self.completion()),7)
+        self.assertEqual(len(calls),1)
+    def test_monthly_runtime_walk_refuses_altered_intermediate_config(self):
+        self.add_monthly();actual=R.verify_345_child
+        def altered(plan,config,*args):
+            config=copy.deepcopy(config);config['sourceCommit']='f'*40
+            return actual(plan,config,*args)
+        with patch.object(R,'verify_345_child',altered),self.assertRaisesRegex(ValueError,'package or policy'):
+            self.completion()
+    def test_monthly_later_state_revision_does_not_rebase_parent_authority(self):
+        self.add_monthly();self.f.state=copy.deepcopy(self.f.state);self.f.state['revision']+=4
+        self.assertEqual(self.verify_current()['configSha256'],self.f.origin_sha)
+
+
+if __name__ == '__main__':
+    unittest.main()

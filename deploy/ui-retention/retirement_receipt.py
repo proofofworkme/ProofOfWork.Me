@@ -58,6 +58,26 @@ SEALED_345_SUCCESSOR_FILES = {
     'deploy/ui-retention/retirement_receipt.py', 'deploy/ui-retention/lifecycle_remote.py',
 }
 
+# One explicit monthly-log-model edge over the intact native sealed347.
+# The descriptor binds a read-only observation; it never grants deletion.
+SEALED_347 = {
+    'config':'384afe7c570c5f709d17e9104b46b3f9da7d60c10e13155a88816b29ed3a4091',
+    'state':'a87105254b01475b96b4636a39cd2d5305a59e154a3abb5a84bc75f728dbf725',
+    'package':'49afc295f1e4c4383e949baea94d6fb18fec82a47c2547bb364738574838f4f1',
+    'intent.json':'15a6a688d903b60be4d82c4f757a70945fb7d4f2898c033f95154a151ecb4bd3',
+    'completed.json':'ea747237cec33671dc92605d16948f04f9ff6833dff600cd9107d72ee85f46f8',
+    'verified.json':'d75df469db406b04a9742bac48c961fc720b19f4d473d471256555ecac9f8ad1',
+}
+MONTHLY_LOG_ROTATION = {
+    'model':'pow-ui-held-census-rotating-logs-v3',
+    'observationSha256':'a9bbffb734ef787e3c2b88d83566f87e172afda4fe422a6896e58defbc0a9871',
+}
+SEALED_347_SUCCESSOR_FILES = {
+    'deploy/audit30/ui-storage.py', 'deploy/ui-retention/lifecycle_remote.py',
+    'deploy/audit30/ui-release-policy.py',
+    'deploy/ui-retention/install_lifecycle.py', 'deploy/ui-retention/retirement_receipt.py',
+}
+
 SOURCE_PARTIAL_STAGE = {
     'releaseId': '5058d1b7f1be-20261124T130342Z',
     'planSha256': '4788f5a9740d3f51f6775c26afcef983efae1a225757972248d54140c03f6e56',
@@ -184,6 +204,71 @@ def verify_345_child(plan, config, prior_config, prior_state, reader, lexists):
                 and len(reader(directory/name, descriptor['sha256'])) == descriptor['bytes'],
                 'Sealed 345 successor package bytes differ')
 
+
+
+def verify_347_child(plan, config, prior_config, prior_state, reader, lexists):
+    pin = SEALED_347
+    request = plan['request']
+    require(type(request) is dict and set(request) == {'mode','configSha256','stateSha256',
+                'monthlyLogRotation','verificationPayload'}
+            and {k:request[k] for k in ('mode','configSha256','stateSha256','monthlyLogRotation')} == {
+                'mode':'completed-cycle','configSha256':pin['config'],'stateSha256':pin['state'],
+                'monthlyLogRotation':MONTHLY_LOG_ROTATION}
+            and digest(encoded(prior_config)) == pin['config']
+            and digest(encoded(prior_state)) == pin['state']
+            and prior_state['revision'] == 347 and prior_state['configSha256'] == pin['config']
+            and prior_config['package']['sha256'] == pin['package'],
+            'Expected a tooling successor of the exact sealed 347')
+    evidence = Path(BASE) / 'cleanup-evidence'
+    parent_journal = evidence / ('ui-lifecycle-upgrade-' + pin['package'])
+    require(not lexists(parent_journal / 'verification-failed.json'),
+            'Sealed 347 parent has a failed native status')
+    for name in ('intent.json','completed.json','verified.json'):
+        reader(parent_journal / name, pin[name])
+    payload = plan['payload']
+    verification = request['verificationPayload']
+    require(type(verification) is dict and set(verification) == {'manifest','files','config','configSha256'}
+            and verification['manifest'] == payload['manifest'] and verification['files'] == payload['files']
+            and verification['configSha256'] == digest(encoded(verification['config']))
+            and verification['config'] == {k:v for k,v in config.items()
+                    if k not in ('payloadRetirement','payloadRetirementSourceConfig')},
+            'Monthly readonly verification source differs from installed payload')
+    manifest = payload['manifest']
+    package_sha = digest(encoded(manifest))
+    directory = evidence / ('ui-lifecycle-tools-' + package_sha)
+    mutable = {'sourceCommit','sourceTree','package','approval','controller'}
+    require(set(config) == set(prior_config)
+            and all(config[k] == prior_config[k] for k in config.keys() - mutable)
+            and set(manifest) == {'schema','sourceCommit','sourceTree','files'}
+            and manifest['schema'] == 'pow-ui-retention-package-v1'
+            and all(manifest[k] == config[k] != prior_config[k] and re.fullmatch(r'[0-9a-f]{40}', config[k])
+                    for k in ('sourceCommit','sourceTree'))
+            and payload['config'] == config and payload['configSha256'] == digest(encoded(config))
+            and config['package'] == {'path':str(directory),'sha256':package_sha}
+            and reader(directory / 'package.json', package_sha) == encoded(manifest),
+            'Sealed 347 successor package or policy differs')
+    require(not lexists(evidence / ('ui-lifecycle-upgrade-' + package_sha) / 'verification-failed.json'),
+            'Sealed 347 successor has a failed native status')
+    old = Path(prior_config['package']['path'])
+    old_files = _json(reader(old / 'package.json', pin['package']))['files']
+    files = manifest['files']
+    require(set(files) == set(old_files)
+            and {name for name in files if files[name] != old_files[name]} == SEALED_347_SUCCESSOR_FILES,
+            'Sealed 347 successor package file scope differs')
+    for key in ('approval','controller'):
+        relative = str(Path(prior_config[key]['path']).relative_to(old))
+        require(config[key] == {'path':str(directory/relative),'sha256':files[relative]['sha256']},
+                'Sealed 347 successor controller or approval differs')
+    require(set(payload['files']) == set(files), 'Monthly source transport file roster differs')
+    for name, descriptor in files.items():
+        transported = payload['files'][name]
+        raw = reader(directory/name, descriptor['sha256'])
+        require(set(descriptor) == {'sha256','bytes'} and type(descriptor['bytes']) is int
+                and len(raw) == descriptor['bytes']
+                and set(transported) == {'sha256','bytes','base64'}
+                and {k:transported[k] for k in ('sha256','bytes')} == descriptor
+                and base64.b64decode(transported['base64'], validate=True) == raw,
+                'Sealed 347 successor package bytes differ')
 
 
 def publication_upgrade_proof(proof, prior_state, prior_config):
@@ -806,6 +891,7 @@ class VerifiedRetirement:
         historical_rows = []
         authorized_child = False
         authorized_successor = False
+        authorized_monthly = False
         limit = 16 if historical is None else historical.AUTHORITY['historicalStates']
         while len(seen) < limit:
             depth = len(seen)
@@ -918,17 +1004,22 @@ class VerifiedRetirement:
             is_recovery = 'amo341Recovery' in intent['plan']['request']
             if mode is not None and depth == 0:
                 require(is_recovery, 'Recovery candidate lacks the exact repair request')
-            if depth == 0 and not is_recovery and prior_config_binding['sha256'] == SEALED_345['config']:
+            if depth == 0 and not is_recovery and prior_config_binding['sha256'] == SEALED_347['config']:
+                verify_347_child(intent['plan'], config, prior_config, prior_state, read_bound, os.path.lexists)
+                authorized_monthly = True
+            if depth == int(authorized_monthly) and not is_recovery and prior_config_binding['sha256'] == SEALED_345['config']:
                 verify_345_child(intent['plan'], config, prior_config, prior_state, read_bound, os.path.lexists)
                 authorized_successor = True
-            if (depth == 0 or depth == 1 and authorized_successor) and not is_recovery and prior_config_binding['sha256'] == RECOVERED_343['config']:
+            if (depth == 0 or depth == 1 and authorized_successor or
+                    depth == 2 and authorized_successor and authorized_monthly) and not is_recovery and prior_config_binding['sha256'] == RECOVERED_343['config']:
                 verify_343_child(intent['plan'], config, prior_config, prior_state, read_bound)
                 require(not os.path.lexists(directory / 'verification-failed.json'),
                         'Recovered 343 child has a failed native status')
                 authorized_child = True
             if is_recovery:
                 require(historical is None and (depth == 0 or authorized_child and
-                        (depth == 1 or depth == 2 and authorized_successor)),
+                        (depth == 1 or depth == 2 and authorized_successor or
+                         depth == 3 and authorized_successor and authorized_monthly)),
                         'AMO recovery must be the direct package successor or its exact reviewed ancestor')
                 historical = amo_341_recovery_module()
                 historical.verify_edge(intent['plan'], config, prior_config, prior_state, read_bound, os.path.lexists)

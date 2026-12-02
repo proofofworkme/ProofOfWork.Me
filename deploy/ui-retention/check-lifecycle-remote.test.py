@@ -124,8 +124,8 @@ class RemoteTests(unittest.TestCase):
         original_state = self.runtime.state_path.read_bytes()
         before = I.evidence_inventory(self.layout.evidence)
         reviewed = I.prepared_review(self.runtime, request)
-        self.assertEqual(prepared['ordinaryPlan']['value']['safeguards']['heldIdentityModel'], F.S.ROTATING_LOG_GUARD_MODEL)
-        self.assertEqual(reviewed['context']['guards']['heldIdentityModel'], F.S.ROTATING_LOG_GUARD_MODEL)
+        self.assertEqual(prepared['ordinaryPlan']['value']['safeguards']['heldIdentityModel'], F.S.MONTHLY_ROTATING_LOG_GUARD_MODEL)
+        self.assertEqual(reviewed['context']['guards']['heldIdentityModel'], F.S.MONTHLY_ROTATING_LOG_GUARD_MODEL)
         self.assertEqual(reviewed['guardReconciliation']['differences'], [])
         self.assertTrue(reviewed['ordinarySnapshotsVerified'])
         self.assertTrue(reviewed['noRetirementStarted'])
@@ -161,9 +161,9 @@ class RemoteTests(unittest.TestCase):
         # Reproduce the exact legacy guard model of the abandoned package even
         # when the fixture's current storage implementation supports a new one.
         if hasattr(F.S, 'ROTATING_LOG_GUARD_MODEL'):
-            legacy = patch.object(F.S, 'ROTATING_LOG_GUARD_MODEL', None)
+            legacy = patch.object(F.S, 'MONTHLY_ROTATING_LOG_GUARD_MODEL', None)
             legacy.start(); self.addCleanup(legacy.stop)
-        logs = self.fixture.base / 'var/log'; logs.mkdir(parents=True)
+        logs = self.fixture.base / 'var/log'; logs.mkdir(parents=True,exist_ok=True)
         log = logs / 'auth.log'; log.write_bytes(b'old log bytes')
         self.fixture.review['retain'].append({'role': 'ui', 'path': '/var/log/auth.log', 'decision': 'retain'})
         self.fixture.write_review(); self.fixture.update_held()
@@ -531,7 +531,7 @@ class RemoteTests(unittest.TestCase):
         self.fixture.boot_logs()
         original = F.S.safeguards
         def legacy(layout, model=None):
-            return original(layout, F.S.LEGACY_ROTATING_LOG_GUARD_MODEL if model==F.S.ROTATING_LOG_GUARD_MODEL else model)
+            return original(layout, F.S.LEGACY_ROTATING_LOG_GUARD_MODEL if model in (F.S.ROTATING_LOG_GUARD_MODEL,F.S.MONTHLY_ROTATING_LOG_GUARD_MODEL) else model)
         previous = 'aaaaaaaa0003-20261101T010000Z'
         introduced = 'aaaaaaaa0004-20261103T010000Z'
         with patch.object(F.S, 'safeguards', side_effect=legacy):
@@ -589,7 +589,7 @@ class RemoteTests(unittest.TestCase):
             # in Runtime.state(). A subsequent legitimate boot may rotate .0.
             transitioned=dict(state,lastUpgrade={'priorStateSha256':state_sha,'priorConfigSha256':proof['config'],
                               'preservedCompletedCycleId':proof['cycle']})
-            current=self.runtime.current()[1]
+            current=self.runtime.current(guard_model=F.S.ROTATING_LOG_GUARD_MODEL)[1]
             seal=R.write_new(self.state/'first-package-upgrade.json',R.encoded({
                 'priorState':{'sha256':state_sha}, 'priorConfig':{'sha256':proof['config']},
                 'completionVerification':{'bootLogRotation':candidate['bootLogRotation']}}))

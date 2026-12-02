@@ -650,6 +650,7 @@ def completed_phase_evidence(runtime, state, state_sha, status):
             'lastCompleted': state['lastCompleted'], 'fullCompletionVerified': True,
             **({'verifiedRetiredPayloads': retired} if retired else {}),
             **({'bootLogRotation': status['verifiedBootLogRotation']} if 'verifiedBootLogRotation' in status else {}),
+            **({'monthlyLogRotation': status['verifiedMonthlyLogRotation']} if 'verifiedMonthlyLogRotation' in status else {}),
             **({'preservedFallback': status['verifiedPreservedFallback']} if 'verifiedBootLogRotation' in status
                and status.get('verifiedPreservedFallback') is not None else {}),
             **({'accessTimeReconciliation': status['verifiedAccessTimeReconciliation']}
@@ -691,6 +692,53 @@ def boot_rotation_verifier(payload, old_runtime):
     return controller.Runtime(old_runtime.config, old_runtime.config_sha, storage, policy,
                               old_runtime.C, layout=old_runtime.layout)
 
+
+
+def monthly_companion_loader(package,manifest,changed):
+    """Only unchanged, authenticated installed siblings resolve for readonly code."""
+    observed={}
+    def load(name,path,**bindings):
+        path=Path(path)
+        try:relative=str(path.relative_to('/bound'))
+        except ValueError:
+            try:relative=str(path.relative_to(package))
+            except ValueError:raise ValueError('Monthly verifier helper escapes authenticated package')
+        require(relative in manifest['files'] and relative not in changed,
+                'Monthly readonly verifier cannot substitute a changed companion')
+        pin=manifest['files'][relative];actual=package/relative
+        raw=read_bound(actual,pin['sha256'])
+        require(len(raw)==pin['bytes'],'Monthly companion size differs')
+        module=types.ModuleType(name);module.__file__=str(actual)
+        module.__dict__.update(bindings);sys.modules[name]=module
+        exec(compile(raw,str(actual),'exec'),module.__dict__)
+        read_bound(actual,pin['sha256'])
+        observed[relative]=dict(pin)
+        return module
+    return load,observed
+
+def monthly_rotation_verifier(payload,old_runtime,descriptor):
+    """Read-only candidate admission against one exact complete predecessor."""
+    validate_payload(payload)
+    controller=verifier_module(payload,'monthly_controller','deploy/ui-retention/lifecycle_remote.py')
+    storage=verifier_module(payload,'monthly_storage','deploy/audit30/ui-storage.py')
+    pin=controller.MONTHLY_ROTATION_COMPLETION
+    require(descriptor=={'model':storage.MONTHLY_ROTATING_LOG_GUARD_MODEL,
+                         'observationSha256':pin['observation']}
+            and old_runtime.config_sha==pin['config'] and old_runtime.state()[1]==pin['state']
+            and old_runtime.config['package']['sha256']==pin['package'],
+            'Monthly verifier requires exact sealed 347')
+    old=json.loads(read_bound(Path(old_runtime.config['package']['path'])/'package.json',pin['package']))
+    allowed={'deploy/audit30/ui-storage.py','deploy/audit30/ui-release-policy.py','deploy/ui-retention/lifecycle_remote.py',
+             'deploy/ui-retention/install_lifecycle.py','deploy/ui-retention/retirement_receipt.py'}
+    require(set(payload['files'])==set(old['files'])
+            and {name for name in old['files'] if payload['manifest']['files'][name]!=old['files'][name]}==allowed,
+            'Monthly verifier changed unrelated package bytes')
+    controller.load_module,companions=monthly_companion_loader(Path(old_runtime.config['package']['path']),old,allowed)
+    runtime=controller.Runtime(old_runtime.config,old_runtime.config_sha,storage,old_runtime.P,
+             old_runtime.C,layout=old_runtime.layout,retirement=old_runtime.retirement)
+    runtime.lock_fd=old_runtime.lock_fd
+    runtime.monthly_companion_bindings=companions
+    return runtime
 
 def expired_journal_verifier(payload, old_runtime):
     """Admit only the approved completed state using committed new proof code."""
@@ -832,7 +880,7 @@ def completed_package_review(payload, package, old_runtime, review):
                 'New package changed authenticated retirement proof')
     runtime = module.Runtime(payload['config'], payload['configSha256'], storage, policy, custody,
                              layout=old_runtime.layout, **({'retirement': retirement} if retirement is not None else {}))
-    _, context = runtime.current()
+    _, context = runtime.current(**({'guard_model':storage.ROTATING_LOG_GUARD_MODEL} if 'bootLogRotation' in review else {}))
     state = review['state']; index = state['index']
     scope = runtime.policy_scope(index)
     require(not scope['eligible'], 'New package finds eligible ordinary assets')
@@ -877,6 +925,13 @@ def completed_package_review(payload, package, old_runtime, review):
         boot_proofs['bootLogRotation'] = review['bootLogRotation']
         if scope.get('preservedFallback') is not None:
             boot_proofs['preservedFallback'] = scope['preservedFallback']
+    elif 'monthlyLogRotation' in review:
+        original=module.Runtime(old_runtime.config,old_runtime.config_sha,storage,old_runtime.P,
+                                old_runtime.C,layout=old_runtime.layout,retirement=old_runtime.retirement)
+        original.lock_fd=old_runtime.lock_fd
+        require(original.completed_monthly_rotation(state,review['stateSha256'],context)==review['monthlyLogRotation'],
+                'Monthly transition changed before activation')
+        boot_proofs['monthlyLogRotation']=review['monthlyLogRotation']
     else:
         require(context == review['context'], 'New package changes completed protected context')
     if state['lastCompleted'].get('retentionPolicy') == VPS_POLICY:
@@ -1092,6 +1147,8 @@ def upgrade_inventory_locked(request, prefix):
                 'stateBase64': base64.b64encode(read_bound(prefix / STATE.lstrip('/'), request['stateSha256'])).decode(),
                 'evidence': evidence_inventory(prefix / EVIDENCE.lstrip('/'))}
     if request.get('mode') in ('completed-cycle', 'completed-config-repair', 'completed-boot-log-rotation', 'completed-expired-boot-journal'):
+        monthly = 'monthlyLogRotation' in request
+        require(not monthly or request['mode']=='completed-cycle','Monthly migration requires completed-cycle mode')
         repair = request['mode'] == 'completed-config-repair'
         boot = request['mode'] == 'completed-boot-log-rotation'
         journal = request['mode'] == 'completed-expired-boot-journal'
@@ -1103,7 +1160,7 @@ def upgrade_inventory_locked(request, prefix):
                 prior_reversal['sourcePartialStage'] = source_partial_stage(prefix)
         require(set(request) == {'mode', 'configSha256', 'stateSha256'}
                 | ({'priorStageApprovalSha256'} if prior_reversal else set()) | ({'verificationPayload', 'guardRefusal'} if repair
-                else {'verificationPayload'} if boot or journal else set()),
+                else {'verificationPayload','monthlyLogRotation'} if monthly else {'verificationPayload'} if boot or journal else set()),
                 'Expanded completed upgrade request')
         if repair:
             require(runtime.state()[0].get('lastUpgrade', {}).get('preservedCompletedCycleId'),
@@ -1116,6 +1173,8 @@ def upgrade_inventory_locked(request, prefix):
             runtime = boot_rotation_verifier(request['verificationPayload'], runtime)
         if journal:
             runtime = expired_journal_verifier(request['verificationPayload'], runtime)
+        if monthly:
+            runtime=monthly_rotation_verifier(request['verificationPayload'],runtime,request['monthlyLogRotation'])
         config_raw = read_bound(prefix / CONFIG.lstrip('/'), request['configSha256'])
         state_raw = read_bound(prefix / STATE.lstrip('/'), request['stateSha256'])
         review = completed_review(runtime, request)
@@ -1123,6 +1182,9 @@ def upgrade_inventory_locked(request, prefix):
             review['journalEvidenceMigration'] = runtime.S.verify_expired_boot_journal(runtime.S.EXPIRED_BOOT_JOURNAL['invocation'])
         if boot:
             require('bootLogRotation' in review, 'No authenticated boot-log transition')
+        if monthly:
+            require('monthlyLogRotation' in review,'No authenticated monthly transition')
+            review['preSwitchGuards'],_=runtime.S.safeguards(runtime.layout,model=runtime.S.ROTATING_LOG_GUARD_MODEL)
         if 'bootLogRotation' in review:
             review['preSwitchGuards'], _ = runtime.S.safeguards(runtime.layout, model=runtime.S.LEGACY_ROTATING_LOG_GUARD_MODEL)
         return {**prior_reversal, 'guards': guard_inventory(prefix), 'completedReview': review,
@@ -1213,6 +1275,8 @@ def upgrade_remote(plan, prefix=Path('/')):
     with deploy_lock(prefix):
         before = upgrade_inventory_locked(plan['request'], prefix)
         require(before == plan['before'], 'Upgrade config/state/guards/evidence changed after review')
+        if 'monthlyLogRotation' in plan['request']:
+            require(all(plan['request']['verificationPayload'][k]==payload[k] for k in ('files','manifest')),'Monthly verifier source differs from install payload')
         require(preserve_retirement(payload, before) == payload,
                 'Upgrade changed or stripped completed retirement authority')
         if payload['config'].get('payloadRetirement') is not None:
@@ -1474,6 +1538,7 @@ def main():
     completed_plan.add_argument('--prior-stage-approval-sha256', help='Exact retained predecessor grant digest for the completed AMO capacity bridge')
     completed_plan.add_argument('--output', type=Path, required=True)
     completed_plan.add_argument('--reconcile-boot-logs', action='store_true')
+    completed_plan.add_argument('--reconcile-monthly-logs', action='store_true')
     completed_plan.add_argument('--reconcile-expired-boot-journal', action='store_true')
     publication_plan = sub.add_parser('plan-upgrade-publication-preserved')
     publication_plan.add_argument('--config-sha256', required=True)
@@ -1531,6 +1596,12 @@ def main():
         if getattr(args, 'prior_stage_approval_sha256', None):
             require(SHA.fullmatch(args.prior_stage_approval_sha256), 'Invalid prior stage approval SHA')
             request['priorStageApprovalSha256'] = args.prior_stage_approval_sha256
+        if getattr(args,'reconcile_monthly_logs',False):
+            require(not args.reconcile_boot_logs and not args.reconcile_expired_boot_journal
+                    and not args.prior_stage_approval_sha256,'Choose one evidence migration')
+            module=verifier_module(payload,'monthly_plan_controller','deploy/ui-retention/lifecycle_remote.py')
+            request.update(monthlyLogRotation={'model':'pow-ui-held-census-rotating-logs-v3',
+                'observationSha256':module.MONTHLY_ROTATION_COMPLETION['observation']},verificationPayload=payload)
         if getattr(args, 'reconcile_boot_logs', False):
             request.update(mode='completed-boot-log-rotation', verificationPayload=payload)
         if getattr(args, 'reconcile_expired_boot_journal', False):
