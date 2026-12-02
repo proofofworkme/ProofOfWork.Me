@@ -221,7 +221,9 @@ class SuccessorPendingStatusTests(unittest.TestCase):
         self.runtime=object.__new__(R.Runtime)
         self.runtime.layout=types.SimpleNamespace(capacity=R.SCRATCH_CAPACITY_PATH)
         self.runtime.lock_fd=7
-        self.runtime.S=types.SimpleNamespace(require_execution_lock=Mock())
+        self.runtime.S=types.SimpleNamespace(require_execution_lock=Mock(),
+            LEGACY_ROTATING_LOG_GUARD_MODEL="pow-ui-held-census-rotating-logs-v1",
+            ROTATING_LOG_GUARD_MODEL="pow-ui-held-census-rotating-logs-v2")
         self.runtime.config_sha='a'*64
         self.runtime.config={'retentionPolicy':R.VPS_POLICY,'offHostCustodyRoot':None,'controller':{'fixture':'controller'}}
         self.runtime.state_path=R.STATE_PATH
@@ -229,7 +231,7 @@ class SuccessorPendingStatusTests(unittest.TestCase):
         self.context={'pair':{'current':'fixture-current','previous':'fixture-prior'}}
         self.state={'status':'complete','pending':None,'activePhase':None,'index':None,'completedContext':self.context}
         self.runtime.state=lambda:(self.state,'b'*64)
-        self.runtime.current=lambda:(None,self.context)
+        self.runtime.current=Mock(return_value=(None,self.context))
         self.runtime.unfinished_intents=lambda:[]
         self.intent='c'*64
         self.position={'intentSha256':self.intent,'position':'after','predecessorDescriptor':{'fixture':'descriptor'},
@@ -246,6 +248,11 @@ class SuccessorPendingStatusTests(unittest.TestCase):
         self.assertNotIn('verifiedScratchCapacity',result)
         self.assertNotIn('scratchCapacity',result['binding'])
         self.runtime.S.require_execution_lock.assert_called_once_with(7,self.runtime.layout)
+        self.runtime.current.assert_called_once_with(guard_model=None)
+    def test_historical_model_is_explicitly_selected(self):
+        self.context["guards"]={"heldIdentityModel":self.runtime.S.LEGACY_ROTATING_LOG_GUARD_MODEL}
+        self.assertTrue(self.call()["retentionComplete"])
+        self.runtime.current.assert_called_once_with(guard_model=self.runtime.S.ROTATING_LOG_GUARD_MODEL)
     def test_wrong_intent_lock_config_and_state_refuse(self):
         with self.assertRaises(ValueError):self.call('d'*64)
         self.runtime.S.require_execution_lock.side_effect=ValueError('not locked')

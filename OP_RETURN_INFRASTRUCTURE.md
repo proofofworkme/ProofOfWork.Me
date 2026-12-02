@@ -35,9 +35,11 @@ header bound (1,179,648 bytes), leaving 58,377 bytes above that measured maximum
 row fixture. The overall 128 MiB encoded and 192 MiB logical qualification
 limits remain unchanged, as do the separate 1 MiB census-result and 128 MiB
 aggregate census-ancestry bounds. Historical smaller headers remain readable.
-The separate isolated helper-source transfer ceiling is 2,150,000 bytes; its
-exact union ledger must still pass before synchronization. This preparation
-approval does not authorize a production hold, cutover or gate activation.
+The earlier isolated helper-source transfer ceiling was 2,150,000 bytes. The
+owner subsequently approved the measured maintenance plan and its finite
+3,100,000-byte helper-source ceiling; the exact retained union must pass before
+each synchronization. That maintenance approval remains separate from the
+final production AMO hold, cutover and gate activation approval.
 
 Historical prefix receipts retain the complete physical recheck on a refreshed
 snapshot. A newly produced private v2 preparation can instead bind its actual
@@ -78,6 +80,20 @@ it never falls back automatically. This admission does not relabel the frozen
 maintenance package or its native receipts, install it, or authorize retirement.
 The focused CI regression exercises real committed Git objects as well as
 changed-package, extra-path, dirty-checkout and historical-version refusals.
+
+A v7 selection explicitly adds source-review v3 for exactly two corrected test
+files, pinned by their old cdae and reviewed final hashes. The pending-status
+fixture accepts the real controller's explicit historical model argument. The
+historical direct-installer fixture reopens its sealed 1c5 package from Git,
+keeping the old 347 package hash unchanged. The cdae thirty-file maintenance
+package, ten exception files and all prior review schemas remain immutable.
+The stage helper requires `--fixture-corrections` together with the protected
+maintenance manifest; neither reader infers this authority from ancestry.
+The ordinary V6 `prepare-closed-input --private-staging` route omits
+`--amo-direct-approval-sha256` and authenticates the installed lifecycle dynamically;
+it does not invoke the historical direct installer. Fresh ordinary capacity,
+complete-status and timing admission are still required before publication.
+The corrected tests do not establish native replay or release readiness.
 
 `capacity-probe.mjs --read-only` is a bounded on-Node header and filesystem
 census. It uses existing PostgreSQL administration authority with an explicit

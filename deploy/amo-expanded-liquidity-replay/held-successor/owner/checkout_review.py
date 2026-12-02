@@ -22,6 +22,9 @@ MAINTENANCE_FILES = frozenset({
 })
 
 
+# Only these reviewed test corrections may differ from the maintenance anchor.
+FIXTURE_CORRECTIONS = {'deploy/publish/check-amo-stage-installer.test.py': {'oldSha256': '1d811d1ab647e9d5dc6d418fa4c10562de95d45ec4b3941e09fef0257b819ac1', 'newSha256': '8731141ba907e129cd011133c73ba58b620a9cb4b40c476f2cc050e731dc1c82'}, 'deploy/ui-retention/check-scratch-successor.test.py': {'oldSha256': '040f4f56c17a8259923486fd637e5603e7211fc7040c4d8480fd036e0751b63a', 'newSha256': '97a13bfdba3ba296a394fde9173ba9efe1b21327240c55baef906867ae67462f'}}
+
 def need(ok, why):
     if not ok:
         raise ValueError(why)
@@ -52,6 +55,16 @@ def verify_maintenance_package(git, source, package):
     return MAINTENANCE_FILES
 
 
+def verify_fixture_corrections(git, source, corrections):
+    need(type(corrections) is dict and corrections==FIXTURE_CORRECTIONS,
+         "Exact reviewed fixture corrections required")
+    for name, pin in FIXTURE_CORRECTIONS.items():
+        need(_digest(git("show", MAINTENANCE_COMMIT+":"+name))==pin["oldSha256"]
+             and _digest(git("show", source["sourceCommit"]+":"+name))==pin["newSha256"],
+             "Reviewed fixture source changed")
+    return frozenset(FIXTURE_CORRECTIONS)
+
+
 def selection_source_review(doc):
     """Keep legacy outer versions paired with their original source-review schema."""
     fields={"format", "sourceBinding", "releaseId", "advance", "baselineSha256", "componentInventories"}
@@ -60,7 +73,8 @@ def selection_source_review(doc):
         need(set(doc)==fields, "Unexpected owner review selection")
         return None
     formats={"pow-amo-held-owner-package-review-selection-v5":"pow-amo-reviewed-source-delta-v1",
-             "pow-amo-held-owner-package-review-selection-v6":"pow-amo-reviewed-source-delta-v2"}
+             "pow-amo-held-owner-package-review-selection-v6":"pow-amo-reviewed-source-delta-v2",
+             "pow-amo-held-owner-package-review-selection-v7":"pow-amo-reviewed-source-delta-v3"}
     need(version in formats and set(doc)==fields|{"sourceReview"}
          and type(doc["sourceReview"]) is dict and doc["sourceReview"].get("format")==formats[version],
          "Unexpected owner review selection")
@@ -81,11 +95,14 @@ def verify_checkout(git, source, manifest, review=None):
         fields={"format", "ancestorCommit", "ancestorTree", "changes"}
         need(type(review) is dict and
              ((review.get("format")=="pow-amo-reviewed-source-delta-v1" and set(review)==fields) or
-              (review.get("format")=="pow-amo-reviewed-source-delta-v2" and set(review)==fields|{"maintenancePackage"})) and
+              (review.get("format")=="pow-amo-reviewed-source-delta-v2" and set(review)==fields|{"maintenancePackage"}) or
+              (review.get("format")=="pow-amo-reviewed-source-delta-v3" and set(review)==fields|{"maintenancePackage", "fixtureCorrections"})) and
              review["ancestorCommit"] == ANCESTOR and review["ancestorTree"] == ANCESTOR_TREE,
              "Explicit original source review required")
         extra=(verify_maintenance_package(git, source, review["maintenancePackage"])
-               if review["format"]=="pow-amo-reviewed-source-delta-v2" else frozenset())
+               if review["format"] in ("pow-amo-reviewed-source-delta-v2", "pow-amo-reviewed-source-delta-v3") else frozenset())
+        if review["format"]=="pow-amo-reviewed-source-delta-v3":
+            extra=extra | verify_fixture_corrections(git, source, review["fixtureCorrections"])
         # The command must succeed; a failed merge-base is never an approval.
         git("merge-base", "--is-ancestor", ANCESTOR, source["sourceCommit"])
         changed = git("diff", "--name-only", "-z", ANCESTOR, source["sourceCommit"]).decode().split("\0")

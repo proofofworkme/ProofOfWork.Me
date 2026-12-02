@@ -328,3 +328,21 @@ remain within sixteen frames and the actually measured tail work. Metadata
 inspection, descriptor writes and repeated tail readback consume the original
 calibration/child budgets; the owner's prelaunch inspection must fit the existing
 60-second coordination allowance. Source tests establish no timing fit.
+
+
+A v7 selection pairs only with `pow-amo-reviewed-source-delta-v3`. In addition
+to the unchanged cdae package and ten maintenance paths, `fixtureCorrections`
+must equal the fixed two-path old/new digest map in `checkout_review.py`.
+These corrections teach the pending-status fixture the explicit historical
+model selector and reopen the historical direct installer's sealed 1c5 package
+from authentic Git blobs. They do not alter either production reader. Every
+correction is authenticated at cdae and the final source, with the complete
+review delta and verifier closure still required. The stage helper selects v3
+only with explicit `--fixture-corrections` and the protected c037 manifest;
+v1/v2 and outer v4/v5/v6 retain their prior scope. A recomputed broad review
+cannot authorize a third fixture or different corrected bytes.
+
+The planned ordinary `prepare-closed-input --private-staging` publication route
+omits the historical direct-installer approval. It authenticates the actual
+installed lifecycle dynamically and still requires fresh capacity, complete
+status and timing admission. Passing these fixtures is not that admission.

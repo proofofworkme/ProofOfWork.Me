@@ -169,15 +169,68 @@ class MonthlyReview(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"outside"):self.verify()
 
 
+class FixtureReview(unittest.TestCase):
+    git=MonthlyReview.git
+    verify=MonthlyReview.verify
+    def setUp(self):
+        MonthlyReview.setUp(self)
+        for name,pin in m.FIXTURE_CORRECTIONS.items():
+            self.anchor[name]=blob(m.MAINTENANCE_COMMIT,name)
+            self.prior[name]=blob(m.ANCESTOR,name)
+            self.files[name]=(ROOT/name).read_bytes()
+            self.assertEqual({"oldSha256":h(self.anchor[name]),"newSha256":h(self.files[name])},pin)
+            self.changed.append(name)
+        self.review=self.make_review()
+    def make_review(self):
+        review=MonthlyReview.make_review(self)
+        review.update(format="pow-amo-reviewed-source-delta-v3",fixtureCorrections=copy.deepcopy(m.FIXTURE_CORRECTIONS))
+        return review
+    def test_exact_two_corrections_preserve_frozen_thirty_and_ten(self):self.assertTrue(self.verify())
+    def test_changed_correction_even_with_recomputed_delta_refuses(self):
+        for name in m.FIXTURE_CORRECTIONS:
+            before=self.files[name];self.files[name]+=b"foreign";self.review=self.make_review()
+            with self.subTest(name=name),self.assertRaisesRegex(ValueError,"fixture source changed"):self.verify()
+            self.files[name]=before
+    def test_missing_extra_and_runtime_path_refuse(self):
+        for name in ("deploy/publish/unreviewed.test.py","server/proof-api.mjs"):
+            self.files[name]=b"foreign";self.changed.append(name);self.review=self.make_review()
+            with self.subTest(name=name),self.assertRaisesRegex(ValueError,"exception roster"):self.verify()
+            self.changed.remove(name);del self.files[name]
+        self.changed.remove(next(iter(m.FIXTURE_CORRECTIONS)));self.review=self.make_review()
+        with self.assertRaisesRegex(ValueError,"exception roster"):self.verify()
+    def test_descriptor_and_historical_fixture_bytes_are_exact(self):
+        for descriptor in ({},dict(m.FIXTURE_CORRECTIONS,foreign={}),
+            {name:dict(pin,newSha256="f"*64) for name,pin in m.FIXTURE_CORRECTIONS.items()}):
+            self.review["fixtureCorrections"]=descriptor
+            with self.assertRaisesRegex(ValueError,"fixture corrections required"):self.verify()
+        self.review=self.make_review();self.anchor[next(iter(m.FIXTURE_CORRECTIONS))]+=b"foreign"
+        with self.assertRaisesRegex(ValueError,"fixture source changed"):self.verify()
+    def test_legacy_v1_v2_do_not_gain_correction_authority(self):
+        for version in (1,2):
+            self.review=self.make_review();self.review["format"]="pow-amo-reviewed-source-delta-v"+str(version)
+            with self.subTest(version=version),self.assertRaisesRegex(ValueError,"Explicit original"):self.verify()
+            del self.review["fixtureCorrections"]
+            if version==1:del self.review["maintenancePackage"]
+            with self.subTest(version=version),self.assertRaisesRegex(ValueError,"outside|exception roster"):self.verify()
+    def test_dirty_manifest_and_changed_maintenance_still_refuse(self):
+        self.dirty=True
+        with self.assertRaisesRegex(ValueError,"Clean exact"):self.verify()
+        self.dirty=False;self.manifest["verifier"][self.path]="f"*64
+        with self.assertRaisesRegex(ValueError,"source closure"):self.verify()
+        self.manifest["verifier"][self.path]=h(self.files[self.path])
+        self.files[next(iter(self.package["files"]))]+=b"foreign"
+        with self.assertRaisesRegex(ValueError,"maintenance.*source changed"):self.verify()
+
+
 class SelectionVersions(unittest.TestCase):
     def test_exact_outer_versions_never_fall_back(self):
         base={"sourceBinding":{},"releaseId":"test","advance":0,"baselineSha256":"a"*64,"componentInventories":{}}
         v4=dict(base,format="pow-amo-held-owner-package-review-selection-v4")
         self.assertIsNone(m.selection_source_review(v4))
-        for outer,inner in ((5,1),(6,2)):
+        for outer,inner in ((5,1),(6,2),(7,3)):
             doc=dict(base,format="pow-amo-held-owner-package-review-selection-v"+str(outer),sourceReview={"format":"pow-amo-reviewed-source-delta-v"+str(inner)})
             self.assertIs(m.selection_source_review(doc),doc["sourceReview"])
-            for wrong in (None,{}, {"format":"pow-amo-reviewed-source-delta-v"+str(3-inner)}):
+            for wrong in (None,{}, {"format":"pow-amo-reviewed-source-delta-v"+str(inner%3+1)}):
                 with self.assertRaisesRegex(ValueError,"selection"):m.selection_source_review(dict(doc,sourceReview=wrong))
         with self.assertRaisesRegex(ValueError,"selection"):m.selection_source_review(dict(v4,sourceReview={}))
         with self.assertRaisesRegex(ValueError,"selection"):m.selection_source_review(dict(base,format="unknown"))
@@ -188,15 +241,16 @@ class ActualGit(unittest.TestCase):
         package,_,_=maintenance_fixture()
         source={"sourceCommit":m.MAINTENANCE_COMMIT,"sourceTree":m.MAINTENANCE_TREE}
         self.assertEqual(m.verify_maintenance_package(real_git,source,package),m.MAINTENANCE_FILES)
-    def check_real_delta(self, git, head, tree):
+    def check_real_delta(self, git, head, tree, corrections=False):
         changed=real_git("diff","--name-only","-z",m.ANCESTOR,head).decode().split("\0")[:-1]
         old=set(real_git("ls-tree","-r","--name-only",m.ANCESTOR).decode().splitlines())
         package,_,_=maintenance_fixture()
         review={"format":"pow-amo-reviewed-source-delta-v2","ancestorCommit":m.ANCESTOR,"ancestorTree":m.ANCESTOR_TREE,
                 "maintenancePackage":package,"changes":{name:{"oldSha256":h(blob(m.ANCESTOR,name)) if name in old else None,
                 "newSha256":h(blob(head,name))} for name in changed}}
+        if corrections:review.update(format="pow-amo-reviewed-source-delta-v3",fixtureCorrections=m.FIXTURE_CORRECTIONS)
         self.assertLess(len((json.dumps(review,sort_keys=True,separators=(",",":"))+"\n").encode()),60*1024)
-        self.assertEqual({n for n in changed if n not in m.OTHER and not n.startswith(m.PREFIX)},m.MAINTENANCE_FILES)
+        self.assertEqual({n for n in changed if n not in m.OTHER and not n.startswith(m.PREFIX)},m.MAINTENANCE_FILES | (frozenset(m.FIXTURE_CORRECTIONS) if corrections else frozenset()))
         source={"sourceCommit":head,"sourceTree":tree}
         # This tests source admission, not an installed native manifest.
         manifest={"verifier":{str(p.relative_to(ROOT)):h(blob(head,str(p.relative_to(ROOT))))}}
@@ -215,6 +269,6 @@ class ActualGit(unittest.TestCase):
             head,tree=real_git("rev-parse","HEAD","HEAD^{tree}").decode().splitlines()
             self.assertFalse(real_git("status","--porcelain","--untracked-files=all"),
                              "Post-commit actual Git acceptance requires a clean checkout")
-            self.check_real_delta(real_git,head,tree)
+            self.check_real_delta(real_git,head,tree,corrections=True)
 
 if __name__=="__main__":unittest.main()

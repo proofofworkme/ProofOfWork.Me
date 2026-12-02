@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -427,13 +428,20 @@ class InstallFixture(unittest.TestCase):
                 tool.lifecycle_source(dict(grant,**{key:'4'*64}))
 
     def test_reviewed_package_matches_sources_and_native_helper(self):
-        installer = ROOT/'deploy/ui-retention/install_lifecycle.py'
-        spec = importlib.util.spec_from_file_location('fixture_lifecycle_package',installer)
-        package = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(package)
+        # This installer is a historical 347 release reader. Authenticate that
+        # package from its sealed Git tree, not the current monthly successor.
+        seal=tool.SEALED_TOOLING_BASELINE
+        def git(*args):
+            return subprocess.check_output(['/usr/bin/git','--no-optional-locks','--no-replace-objects',
+                '-C',str(ROOT),*args],stdin=subprocess.DEVNULL,timeout=15)
+        self.assertEqual(git('rev-parse',seal['commit']+'^{tree}').decode().strip(),seal['tree'])
+        def historical(name):return git('show',seal['commit']+':'+name)
+        name='deploy/ui-retention/install_lifecycle.py'
+        package=types.ModuleType('fixture_historical_lifecycle_package');package.__file__=str(ROOT/name)
+        exec(compile(historical(name),package.__file__,'exec'),package.__dict__)
         files = {}
         for name in package.FILES:
-            raw = (ROOT/name).read_bytes()
+            raw = historical(name)
             files[name] = {'sha256':tool.sha(raw),'bytes':len(raw)}
         self.assertEqual(tool.sha(tool.encoded(files)),tool.PACKAGE_FILES_SHA)
         self.assertEqual(files['deploy/proofofwork-ui-capacity.py']['sha256'],tool.CAPACITY_SHA)
@@ -442,7 +450,7 @@ class InstallFixture(unittest.TestCase):
         self.assertEqual(package.SOURCE_PRIOR_STAGE['commit'],tool.INCUMBENT_COMMIT)
         scope_name = package.SOURCE_SCRATCH_SCOPE
         self.assertEqual(files[scope_name]['sha256'],tool.SCRATCH_APPROVAL)
-        scope = json.loads((ROOT/scope_name).read_bytes())
+        scope = json.loads(historical(scope_name))
         self.assertEqual(scope['predecessorAuthority'],tool.PRIOR_SCRATCH)
         self.assertEqual(scope['preBridge']['configSha256'],tool.INCUMBENT_CONFIG_SHA)
         self.assertEqual(scope['preBridge']['stateSha256'],tool.INCUMBENT_STATE_SHA)
