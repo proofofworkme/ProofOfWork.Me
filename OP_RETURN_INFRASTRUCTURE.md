@@ -36,10 +36,12 @@ row fixture. The overall 128 MiB encoded and 192 MiB logical qualification
 limits remain unchanged, as do the separate 1 MiB census-result and 128 MiB
 aggregate census-ancestry bounds. Historical smaller headers remain readable.
 The earlier isolated helper-source transfer ceiling was 2,150,000 bytes. The
-owner subsequently approved the measured maintenance plan and its finite
-3,100,000-byte helper-source ceiling; the exact retained union must pass before
-each synchronization. That maintenance approval remains separate from the
-final production AMO hold, cutover and gate activation approval.
+owner approved the measured maintenance plan with a 3,100,000-byte allowance,
+then explicitly approved a 3,200,000-byte ceiling for the required historical
+fixture repairs and bounded verification and proof-handoff helpers. The exact
+retained union must pass before each synchronization. All other resource bounds
+remain unchanged. This maintenance approval remains separate from the final
+production AMO hold, cutover and gate activation approval.
 
 Historical prefix receipts retain the complete physical recheck on a refreshed
 snapshot. A newly produced private v2 preparation can instead bind its actual
