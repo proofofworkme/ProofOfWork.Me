@@ -719,7 +719,10 @@ def monthly_companion_loader(package,manifest,changed):
 def monthly_rotation_verifier(payload,old_runtime,descriptor):
     """Read-only candidate admission against one exact complete predecessor."""
     validate_payload(payload)
-    controller=verifier_module(payload,'monthly_controller','deploy/ui-retention/lifecycle_remote.py')
+    recovery_bindings={
+        '_BOUND_AMO_341_SOURCE':base64.b64decode(payload['files']['deploy/ui-retention/amo_341_recovery.py']['base64'],validate=True),
+        '_BOUND_AMO_341_EXCHANGE_SOURCE':base64.b64decode(payload['files']['deploy/ui-retention/recovery_exchange.py']['base64'],validate=True)}
+    controller=verifier_module(payload,'monthly_controller','deploy/ui-retention/lifecycle_remote.py',recovery_bindings)
     storage=verifier_module(payload,'monthly_storage','deploy/audit30/ui-storage.py')
     pin=controller.MONTHLY_ROTATION_COMPLETION
     require(descriptor=={'model':storage.MONTHLY_ROTATING_LOG_GUARD_MODEL,
@@ -735,8 +738,7 @@ def monthly_rotation_verifier(payload,old_runtime,descriptor):
             'Monthly verifier changed unrelated package bytes')
     controller.load_module,companions=monthly_companion_loader(Path(old_runtime.config['package']['path']),old,allowed)
     retirement_module=verifier_module(payload,'monthly_retirement','deploy/ui-retention/retirement_receipt.py',{
-        '_BOUND_AMO_341_SOURCE':base64.b64decode(payload['files']['deploy/ui-retention/amo_341_recovery.py']['base64'],validate=True),
-        '_BOUND_AMO_341_EXCHANGE_SOURCE':base64.b64decode(payload['files']['deploy/ui-retention/recovery_exchange.py']['base64'],validate=True),
+        **recovery_bindings,
         '_BOUND_FAILED_PREPARE_REPAIR':controller.load_module('monthly_failed_prepare_repair',
             Path('/bound/deploy/ui-retention/failed_prepare_repair.py'))})
     policy=verifier_module(payload,'monthly_policy','deploy/audit30/ui-release-policy.py',

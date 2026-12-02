@@ -170,12 +170,21 @@ class CandidateComposition(unittest.TestCase):
             raw=f.fixture.read(path,maximum)
             if expected is not None and M.sha(raw)!=expected:raise ValueError('Fixture byte binding differs')
             return raw
+        def recovery_facts(loader):
+            def load():
+                recovery=loader()
+                self.assertEqual(recovery.__file__,'/bound/deploy/ui-retention/amo_341_recovery.py')
+                self.assertIsNotNone(recovery._BOUND_AMO_341_EXCHANGE_SOURCE)
+                recovery.AUTHORITY=copy.deepcopy(M.A.AUTHORITY)
+                recovery.FAILED_JOURNAL=M.A.FAILED_JOURNAL
+                return recovery
+            return load
         def module(frame,name,relative,bindings=None):
             value=actual(frame,name,relative,bindings);modules[relative]=value
             if relative.endswith('/lifecycle_remote.py'):
                 value.MONTHLY_ROTATION_COMPLETION=pin
                 value.read=lambda path,expected=None,maximum=value.MAX_FRAME:(read(path,expected,maximum),M.sha(read(path,expected,maximum)))
-                value.amo_341_recovery_module=lambda:M.A
+                value.amo_341_recovery_module=recovery_facts(value.amo_341_recovery_module)
             elif relative.endswith('/ui-storage.py'):
                 value.protected_pair=lambda layout,cache:f.fixture.pair
             elif relative.endswith('/retirement_receipt.py'):
@@ -184,11 +193,7 @@ class CandidateComposition(unittest.TestCase):
                 value.read_raw_bound=f.fixture.read
                 # Only synthetic authority/transport changes; both real byte-bound
                 # unchanged helper loaders execute before applying fixture pins.
-                recovery=value.amo_341_recovery_module()
-                self.assertEqual(recovery.__file__,'/bound/deploy/ui-retention/amo_341_recovery.py')
-                self.assertIsNotNone(recovery._BOUND_AMO_341_EXCHANGE_SOURCE)
-                recovery.AUTHORITY=copy.deepcopy(M.A.AUTHORITY);recovery.FAILED_JOURNAL=M.A.FAILED_JOURNAL
-                value.amo_341_recovery_module=lambda:recovery
+                value.amo_341_recovery_module=recovery_facts(value.amo_341_recovery_module)
                 loader=value.load_verified_retirement
                 def load(binding,layout,pair):
                     loads.append((copy.deepcopy(binding),layout,pair(layout)))
