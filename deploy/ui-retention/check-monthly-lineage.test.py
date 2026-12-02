@@ -132,6 +132,102 @@ class Monthly(unittest.TestCase):
         self.add_monthly();self.f.state=copy.deepcopy(self.f.state);self.f.state['revision']+=4
         self.assertEqual(self.verify_current()['configSha256'],self.f.origin_sha)
 
+class CandidateComposition(unittest.TestCase):
+    """Actual candidate modules against the portable initial-347 evidence chain."""
+    setUp=Monthly.setUp
+    put=Monthly.put
+    remember=Monthly.remember
+    exchange_records=Monthly.exchange_records
+    add_ordinary_child=Monthly.add_ordinary_child
+    add_reviewed_successor=Monthly.add_reviewed_successor
+    def append(self,revision,files,extra,request,seal):
+        if revision==341:
+            files['deploy/ui-retention/failed_prepare_repair.py']=(HERE/'failed_prepare_repair.py').read_bytes()
+        if revision>=343:
+            for name in M.NEW_FILES:
+                files['deploy/ui-retention/'+name]=(HERE/name).read_bytes()
+        return Monthly.append(self,revision,files,extra,request,seal)
+
+    def test_initial_347_composes_candidate_modules_and_reauthenticates_context(self):
+        import types
+        I=M.load('install_lifecycle')
+        p=self.add_reviewed_successor();f=self.f;actual=I.verifier_module
+        old_manifest=p['intent']['plan']['payload']['manifest']
+        changed={'deploy/audit30/ui-storage.py','deploy/audit30/ui-release-policy.py',
+                 'deploy/ui-retention/lifecycle_remote.py','deploy/ui-retention/install_lifecycle.py',
+                 'deploy/ui-retention/retirement_receipt.py'}
+        blobs={name:self.files[str(Path(p['config']['package']['path'])/name)] for name in old_manifest['files']}
+        for name in changed:blobs[name]=(HERE.parents[1]/name).read_bytes()
+        payload={'files':{name:{'base64':base64.b64encode(raw).decode(),'bytes':len(raw),'sha256':M.sha(raw)} for name,raw in blobs.items()},
+                 'manifest':{'files':{name:{'bytes':len(raw),'sha256':M.sha(raw)} for name,raw in blobs.items()}}}
+        old_policy=actual(payload,'monthly_fixture_old_policy','deploy/audit30/ui-release-policy.py',{'_BOUND_STORAGE':types.SimpleNamespace(),'_BOUND_RETIREMENT':R})
+        old=types.SimpleNamespace(config=p['config'],config_sha=M.H(p['config']),state=lambda:(f.state,M.H(f.state)),
+             P=old_policy,C=object(),layout=f.fixture.layout,retirement=f.context,lock_fd=73)
+        modules={};loads=[];before=dict(self.files)
+        pin={'config':old.config_sha,'state':M.H(f.state),'package':old.config['package']['sha256'],
+             'observation':'a'*64}
+        def read(path,expected=None,maximum=16*1024**2):
+            raw=f.fixture.read(path,maximum)
+            if expected is not None and M.sha(raw)!=expected:raise ValueError('Fixture byte binding differs')
+            return raw
+        def module(frame,name,relative,bindings=None):
+            value=actual(frame,name,relative,bindings);modules[relative]=value
+            if relative.endswith('/lifecycle_remote.py'):
+                value.MONTHLY_ROTATION_COMPLETION=pin
+                value.read=lambda path,expected=None,maximum=value.MAX_FRAME:(read(path,expected,maximum),M.sha(read(path,expected,maximum)))
+                value.amo_341_recovery_module=lambda:M.A
+            elif relative.endswith('/ui-storage.py'):
+                value.protected_pair=lambda layout,cache:f.fixture.pair
+            elif relative.endswith('/retirement_receipt.py'):
+                for key in ('PROPOSAL_SHA','INVENTORY_SHA','RESTORE_SHA','PRIOR_CONFIG_SHA','SOURCE_INDEX','RECOVERED_343','SEALED_345'):
+                    setattr(value,key,copy.deepcopy(getattr(R,key)))
+                value.read_raw_bound=f.fixture.read
+                # Only synthetic authority/transport changes; both real byte-bound
+                # unchanged helper loaders execute before applying fixture pins.
+                recovery=value.amo_341_recovery_module()
+                self.assertEqual(recovery.__file__,'/bound/deploy/ui-retention/amo_341_recovery.py')
+                self.assertIsNotNone(recovery._BOUND_AMO_341_EXCHANGE_SOURCE)
+                recovery.AUTHORITY=copy.deepcopy(M.A.AUTHORITY);recovery.FAILED_JOURNAL=M.A.FAILED_JOURNAL
+                value.amo_341_recovery_module=lambda:recovery
+                loader=value.load_verified_retirement
+                def load(binding,layout,pair):
+                    loads.append((copy.deepcopy(binding),layout,pair(layout)))
+                    return loader(binding,layout,pair)
+                value.load_verified_retirement=load
+            return value
+        # The portable ancestry fixture intentionally lacks unrelated package
+        # roles; package-shape validation has its own real installer tests.
+        with patch.object(I,'validate_payload'),patch.object(I,'read_bound',read),patch.object(I,'verifier_module',module):
+            sealed=R.SEALED_347;del R.SEALED_347
+            try:
+                self.assertFalse(hasattr(old.P.retirement_module(),'SEALED_347'))
+                runtime=I.monthly_rotation_verifier(payload,old,{'model':'pow-ui-held-census-rotating-logs-v3','observationSha256':pin['observation']})
+            finally:R.SEALED_347=sealed
+        candidate=runtime.P.retirement_module()
+        self.assertIs(runtime.P.S,runtime.S);self.assertIs(runtime.P,modules['deploy/audit30/ui-release-policy.py'])
+        self.assertIs(candidate,modules['deploy/ui-retention/retirement_receipt.py'])
+        self.assertIsNot(runtime.retirement,f.context);self.assertIs(type(runtime.retirement),candidate.VerifiedRetirement)
+        with self.assertRaises(ValueError):candidate.require_verified_retirement(f.context)
+        self.assertIs(candidate.require_verified_retirement(runtime.retirement),runtime.retirement)
+        self.assertEqual(loads,[(old.config['payloadRetirement'],old.layout,f.fixture.pair)])
+        self.assertEqual(runtime.retirement.proof,f.context.proof);self.assertEqual(runtime.lock_fd,73)
+        self.assertEqual(candidate._BOUND_FAILED_PREPARE_REPAIR.__file__,str(Path(old.config['package']['path'])/'deploy/ui-retention/failed_prepare_repair.py'))
+        self.assertIn('deploy/ui-retention/failed_prepare_repair.py',runtime.monthly_companion_bindings)
+        self.assertEqual(len(runtime.completion_transitions(f.state)),6)
+        self.assertEqual(runtime.retirement.verify_lifecycle_state(f.state,f.config_sha,config=f.config)['configSha256'],f.origin_sha)
+        self.assertEqual(self.files,before)
+        with patch.object(I,'validate_payload'),patch.object(I,'read_bound',read),patch.object(I,'verifier_module',module):
+            wrong=copy.deepcopy(payload)
+            wrong['manifest']['files']['deploy/ui-retention/failed_prepare_repair.py']['sha256']='0'*64
+            with self.assertRaisesRegex(ValueError,'unrelated package bytes'):
+                I.monthly_rotation_verifier(wrong,old,{'model':'pow-ui-held-census-rotating-logs-v3','observationSha256':pin['observation']})
+            terminal=self.files.pop(R.TERMINAL_PATH)
+            try:
+                with self.assertRaises(FileNotFoundError):
+                    I.monthly_rotation_verifier(payload,old,{'model':'pow-ui-held-census-rotating-logs-v3','observationSha256':pin['observation']})
+            finally:self.files[R.TERMINAL_PATH]=terminal
+        self.assertEqual(self.files,before)
+
 
 if __name__ == '__main__':
     unittest.main()

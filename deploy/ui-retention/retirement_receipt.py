@@ -917,9 +917,11 @@ class VerifiedRetirement:
                 config, config_sha, state = publication['priorConfig'], publication['priorConfigSha256'], publication['priorState']
                 continue
             if state.get('lastFailedPreparationRepair') is not None:
-                repair_path = Path(__file__).with_name('failed_prepare_repair.py')
-                spec = importlib.util.spec_from_file_location('retirement_failed_prepare_repair', repair_path)
-                repair = importlib.util.module_from_spec(spec); spec.loader.exec_module(repair)
+                repair = globals().get('_BOUND_FAILED_PREPARE_REPAIR')
+                if repair is None:
+                    repair_path = Path(__file__).with_name('failed_prepare_repair.py')
+                    spec = importlib.util.spec_from_file_location('retirement_failed_prepare_repair', repair_path)
+                    repair = importlib.util.module_from_spec(spec); spec.loader.exec_module(repair)
                 def repair_read(path, expected=None):
                     raw = (read_repair_publication_bound(path, expected)
                            if str(path) in _REPAIR_PUBLICATION_FILES else

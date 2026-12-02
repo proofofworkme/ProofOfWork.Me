@@ -734,8 +734,17 @@ def monthly_rotation_verifier(payload,old_runtime,descriptor):
             and {name for name in old['files'] if payload['manifest']['files'][name]!=old['files'][name]}==allowed,
             'Monthly verifier changed unrelated package bytes')
     controller.load_module,companions=monthly_companion_loader(Path(old_runtime.config['package']['path']),old,allowed)
-    runtime=controller.Runtime(old_runtime.config,old_runtime.config_sha,storage,old_runtime.P,
-             old_runtime.C,layout=old_runtime.layout,retirement=old_runtime.retirement)
+    retirement_module=verifier_module(payload,'monthly_retirement','deploy/ui-retention/retirement_receipt.py',{
+        '_BOUND_AMO_341_SOURCE':base64.b64decode(payload['files']['deploy/ui-retention/amo_341_recovery.py']['base64'],validate=True),
+        '_BOUND_AMO_341_EXCHANGE_SOURCE':base64.b64decode(payload['files']['deploy/ui-retention/recovery_exchange.py']['base64'],validate=True),
+        '_BOUND_FAILED_PREPARE_REPAIR':controller.load_module('monthly_failed_prepare_repair',
+            Path('/bound/deploy/ui-retention/failed_prepare_repair.py'))})
+    policy=verifier_module(payload,'monthly_policy','deploy/audit30/ui-release-policy.py',
+        {'_BOUND_STORAGE':storage,'_BOUND_RETIREMENT':retirement_module})
+    retirement=retirement_module.load_verified_retirement(old_runtime.config.get('payloadRetirement'),
+        old_runtime.layout,lambda layout:storage.protected_pair(layout,{}))
+    runtime=controller.Runtime(old_runtime.config,old_runtime.config_sha,storage,policy,
+             old_runtime.C,layout=old_runtime.layout,retirement=retirement)
     runtime.lock_fd=old_runtime.lock_fd
     runtime.monthly_companion_bindings=companions
     return runtime
