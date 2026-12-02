@@ -19,6 +19,10 @@ class RehearsalTail(unittest.TestCase):
         self.assertIn(b'pow-amo-held-tail-census-v1',self.files['held_tail.py'])
         self.assertNotIn(b'pow-amo-production-tail-census-v1',self.files['held_tail.py'])
         self.assertIn(b"'rollbackOnly':True,'qualified':False",self.files['held_tail.py'])
+    def test_both_rendered_tail_profiles_accept_bounded_namespace_splits(self):
+        check=runpy.run_path(str(HERE/'test_production_tail.py'))['allocation_contract']
+        for name,root_name in (('production_tail.py','PRODUCTION_PREPARED_ROOT'),('held_tail.py','HELD_PREPARED_ROOT')):
+            with self.subTest(profile=name):check(self,self.files[name],root_name)
     def test_completed_reader_has_current_fence_and_real_old_receipt_not_expired_witness(self):
         code=self.files['held_tail_readback.py']
         for marker in (b'context.begin_readback',b'custody.reopen_authority',b'wal.verify_segment',b'held_tail.read',b"cap['endMonotonicNs']",b"'held-cold-completion.json'"):

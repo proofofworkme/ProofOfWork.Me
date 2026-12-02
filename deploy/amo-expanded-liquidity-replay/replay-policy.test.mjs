@@ -15,8 +15,16 @@ test("JS and Python admit exactly the same source-bound finite policy",()=>{
  const old=JSON.parse(raw);
  const bad=[raw.trim(),raw.replace('"model":','"model":"duplicate", "model":'),
   JSON.stringify({...old,unknown:1},null,2)+"\n"];
- for(const [key,value] of [["maxReplayBlocks",1153],["maxContinuationBlocks",32],["maxNativeBytes",0],
+ for(const [key,value] of [["maxReplayBlocks",1345],["maxContinuationBlocks",32],["maxNativeBytes",0],
   ["maxAllocatedStageBytes",56*1024**3],["maxQualificationBytes",256*1024**2],["maxRawBytes",true]])
   bad.push(JSON.stringify({...old,[key]:value},null,2)+"\n");
  for(const bytes of bad){assert.throws(()=>parseAmoReplayPolicy(bytes));assert.equal(python(bytes),null);}
 });
+
+ test("copied Python runtimes retain the shared finite policy and continuation directory bounds",()=>{
+ for(const name of ["native-admission/test_chunk_entry.py","native-cold/test_production_tail.py"]){
+ const path=fileURLToPath(new URL("./held-successor/"+name,import.meta.url));
+ const p=spawnSync("python3",["-IB",path],{encoding:"utf8",timeout:10000});
+ assert.equal(p.status,0,p.stderr||p.error?.message);
+ }
+ });

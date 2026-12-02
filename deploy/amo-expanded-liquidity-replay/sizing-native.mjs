@@ -94,14 +94,22 @@ function resources(){
  return {dataAvailable:data.available,walAvailable:wal.available,memoryAvailable:Number(memory[1])*1024,load1:loadavg()[0]};
 }
 // /health/live availability is separate from exact-tip worker/summary readiness.
-// Only the observed one-block transition with clean canonical and pending state
-// and independently authenticated prior-idle proofs or canonical-tip deferrals
-// may wait up to the
-// documented two-cadence 600s freshness ceiling; failures,
-// pressure and service changes never receive this grace (infrastructure policy).
+// Only clean canonical transitions may wait within the documented 600s ceiling.
+// A two-block summary gap additionally requires an independently checked Core
+// ancestor at a stable tip. No transition is readiness; failures, pressure and
+// service changes never receive this grace (infrastructure policy).
 const healthFailures=new WeakMap(),healthTransports=new WeakMap();
 const deferredPhases=['pending-stage-preflight','exact-core-tip-read','confirmed-relational-replay-audit','confirmed-index-tip-lag','pending-relational-replay-audit','pending-confirmed-tip-lag'];
-export function classifySizingHealth(v,{workerAdvance,nowMs=Date.now()}={}){
+function hasTwoBlockSummaryGap(v){
+ const c=v?.checks,w=c?.worker,i=c?.index,n=c?.node,s=i?.summarySnapshot;
+ return v?.ok===false&&v.available===true&&c?.database?.ok===true&&n?.ok===true&&
+  w?.phase==='running'&&w.ok===false&&w.proofReady===false&&w.error===''&&w.consecutiveFailures===0&&
+  i?.ok===false&&i.checkpointCanonical===true&&Number.isSafeInteger(n.tipHeight)&&i.indexedThroughBlock===n.tipHeight&&i.lagBlocks===0&&i.aheadBlocks===0&&
+  hash(n.bestBlockHash)&&i.checkpointHash===n.bestBlockHash&&
+  s?.eligible===true&&s.ok===false&&hash(s.blockHash)&&s.blockHash!==n.bestBlockHash&&
+  Number.isSafeInteger(s.indexedThroughBlock)&&s.indexedThroughBlock>0&&s.indexedThroughBlock===n.tipHeight-2;
+}
+export function classifySizingHealth(v,{workerAdvance,summaryChain,nowMs=Date.now()}={}){
  const c=v?.checks,i=c?.index,w=c?.worker,n=c?.node,s=i?.summarySnapshot;
  const deferred=w?.phase==='canonical-tip-deferred',idle=w?.phase==='idle'&&v?.ok===false;
  if(idle){
@@ -138,19 +146,24 @@ export function classifySizingHealth(v,{workerAdvance,nowMs=Date.now()}={}){
   (deferred||w?.error==='')&&w.consecutiveFailures===0&&w.containment?.active===false&&
   Number.isFinite(w.ageMs)&&w.ageMs>=0&&Number.isSafeInteger(w.maxAgeMs)&&w.maxAgeMs>0&&w.maxAgeMs<=600000&&w.ageMs<=w.maxAgeMs&&w.pendingEvents?.ok===true&&w.pendingEvents.status?.ok===true,
   'production health fault or unavailable state');
+ const twoBlock=hasTwoBlockSummaryGap(v);
+ if(twoBlock)assert(summaryChain?.summaryHeight===s.indexedThroughBlock&&summaryChain.summaryHash===s.blockHash&&
+  summaryChain.openingTipHash===n.bestBlockHash&&summaryChain.closingTipHash===n.bestBlockHash,
+  'two-block summary chain witness differs');
+ else assert(summaryChain===undefined,'unexpected two-block summary chain witness');
  if(v.ok===true&&w.ok===true&&i.ok===true)return 'ready';
  const lag=n.tipHeight-i.indexedThroughBlock,snapshotLag=i.indexedThroughBlock-s?.indexedThroughBlock;
  assert((deferred||idle||['running','starting','canonical-phase-complete'].includes(w.phase))&&
   Number.isSafeInteger(lag)&&lag>=0&&lag<=1&&i.lagBlocks===lag&&i.aheadBlocks===0&&
   hash(i.checkpointHash)&&i.checkpointHash===i.canonicalCheckpointHash&&
-  s?.eligible===true&&hash(s.blockHash)&&Number.isSafeInteger(snapshotLag)&&snapshotLag>=0&&snapshotLag<=1&&
+  s?.eligible===true&&hash(s.blockHash)&&Number.isSafeInteger(snapshotLag)&&snapshotLag>=0&&snapshotLag<=(twoBlock?2:1)&&
   (w.proofReady===false||lag===1||s.ok===false),'health state is not a bounded normal block transition');
  return 'transition';
 }
 export function sizingHealthFailure(error){
  const last=healthFailures.get(error),w=last?.payload?.checks?.worker,i=last?.payload?.checks?.index,n=last?.payload?.checks?.node;
  const message=typeof error?.message==='string'?error.message:'';
- const reason=['production health fault or unavailable state','health state is not a bounded normal block transition','canonical tip deferral witness differs','unexpected canonical tip deferral witness','idle prior checkpoint witness differs','idle prior replay proof differs','normal block transition exceeded documented 600s'].find(x=>message===x)||
+ const reason=['production health fault or unavailable state','health state is not a bounded normal block transition','canonical tip deferral witness differs','unexpected canonical tip deferral witness','two-block summary chain witness differs','unexpected two-block summary chain witness','idle prior checkpoint witness differs','idle prior replay proof differs','normal block transition exceeded documented 600s'].find(x=>message===x)||
   (message.startsWith('independent local health probe refused')?'health transport refused':'health observer failed');
  const scalar=x=>typeof x==='boolean'||(Number.isFinite(x)&&Math.abs(x)<=Number.MAX_SAFE_INTEGER)?x:null;
  return {format:'pow-amo-sizing-health-refusal-v1',ready:false,reason,
@@ -162,14 +175,16 @@ export function sizingHealthFailure(error){
    workerErrorPresent:typeof w?.error==='string'&&w.error.length>0,failures:scalar(w?.consecutiveFailures),ageMs:scalar(w?.ageMs),maxAgeMs:scalar(w?.maxAgeMs),
    proofReady:scalar(w?.proofReady),containment:scalar(w?.containment?.active),pending:scalar(w?.pendingEvents?.ok),pendingStatus:scalar(w?.pendingEvents?.status?.ok),
    indexedHeight:scalar(i?.indexedThroughBlock),nodeHeight:scalar(n?.tipHeight),lag:scalar(i?.lagBlocks),canonical:scalar(i?.checkpointCanonical),
-   canonicalFault:scalar(i?.canonicalState?.fault?.active),rebuild:scalar(i?.canonicalState?.rebuild?.active),witnessPresent:last.workerAdvance!==undefined}:null,
+   summaryEligible:scalar(i?.summarySnapshot?.eligible),summaryHeight:scalar(i?.summarySnapshot?.indexedThroughBlock),
+   summaryHashValid:hash(i?.summarySnapshot?.blockHash),summaryOk:scalar(i?.summarySnapshot?.ok),summaryChainPresent:last.summaryChain!==undefined,
+   ahead:scalar(i?.aheadBlocks),canonicalFault:scalar(i?.canonicalState?.fault?.active),rebuild:scalar(i?.canonicalState?.rebuild?.active),witnessPresent:last.workerAdvance!==undefined}:null,
   publicationAuthority:false};
 }
 export async function awaitSizingHealth(read,{now=()=>performance.now(),sleep=ms=>new Promise(r=>setTimeout(r,ms))}={}){
  const deadline=now()+600000;let value;
  try{for(;;){assert(now()<deadline,'normal block transition exceeded documented 600s');value=await read(deadline);
   assert(now()<deadline,'normal block transition exceeded documented 600s');
-  if(classifySizingHealth(value.payload,{workerAdvance:value.workerAdvance})==='ready')return value;
+  if(classifySizingHealth(value.payload,{workerAdvance:value.workerAdvance,summaryChain:value.summaryChain})==='ready')return value;
   await sleep(Math.min(2000,Math.max(1,deadline-now())));
  }}catch(error){if(error&&typeof error==='object')healthFailures.set(error,value);throw error;}
 }
@@ -199,10 +214,11 @@ export const SIZING_WORKER_ADVANCE_SQL=`WITH actual AS (
 // The fixed health transport runs outside the replay event loop. Its own
 // monotonic socket deadline and external process deadline remain independently
 // bounded even while the caller is decoding a large native frame.
-const healthProbe = `import json,sys,time,urllib.request,urllib.error,subprocess
+const healthProbe = `import json,sys,time,urllib.request,urllib.error,subprocess,re
 class NoRedirect(urllib.request.HTTPRedirectHandler):
  def redirect_request(self,*args,**kwargs): raise ValueError('health redirect refused')
 started=time.monotonic()
+active_witness=None
 try:
  opener=urllib.request.build_opener(NoRedirect)
  def observe(fresh=False):
@@ -223,8 +239,28 @@ try:
  def needs_witness(value):
   checks=value.get('checks',{});worker=checks.get('worker',{});node=checks.get('node',{}).get('tipHeight');indexed=checks.get('index',{}).get('indexedThroughBlock')
   return worker.get('phase')=='canonical-tip-deferred' or (worker.get('phase')=='idle' and worker.get('error')=='' and value.get('ok') is False and type(node) is int and type(indexed) is int and node==indexed+1)
+ def summary_gap(value):
+  checks=value.get('checks',{});i=checks.get('index',{});w=checks.get('worker',{});n=checks.get('node',{});s=i.get('summarySnapshot',{})
+  tip=n.get('tipHeight');height=s.get('indexedThroughBlock')
+  return (value.get('ok') is False and value.get('available') is True and checks.get('database',{}).get('ok') is True and
+   n.get('ok') is True and w.get('phase')=='running' and w.get('ok') is False and w.get('proofReady') is False and
+   w.get('error')=='' and type(w.get('consecutiveFailures')) is int and w.get('consecutiveFailures')==0 and
+   i.get('ok') is False and i.get('checkpointCanonical') is True and type(tip) is int and tip<=9007199254740991 and i.get('indexedThroughBlock')==tip and
+   i.get('lagBlocks')==0 and i.get('aheadBlocks')==0 and i.get('checkpointHash')==n.get('bestBlockHash') and
+   s.get('eligible') is True and s.get('ok') is False and s.get('blockHash')!=n.get('bestBlockHash') and
+   type(height) is int and 0<height<=9007199254740991 and height==tip-2 and
+   all(isinstance(x,str) and re.fullmatch('[0-9a-f]{64}',x) for x in (s.get('blockHash'),n.get('bestBlockHash'))))
+ def core_hash(method,*args):
+  global active_witness
+  active_witness='summary'
+  remaining=int(sys.argv[1])/1000-(time.monotonic()-started)
+  if remaining<=3: raise ValueError('summary chain has no health reserve')
+  row=subprocess.run(['/usr/local/bin/bitcoin-cli','-conf=/etc/bitcoin/bitcoin.conf','-rpcclienttimeout=2',method,*args],
+   stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=3,check=False)
+  if row.returncode!=0 or row.stderr or not re.fullmatch(b'[0-9a-f]{64}\\n?',row.stdout): raise ValueError('summary chain query refused')
+  return row.stdout.decode('ascii').strip()
  payload=observe()
- if needs_witness(payload): payload=observe(True)
+ if needs_witness(payload) or summary_gap(payload): payload=observe(True)
  result={'payload':payload}
  if needs_witness(payload):
   remaining=int(sys.argv[1])/1000-(time.monotonic()-started)
@@ -233,6 +269,12 @@ try:
   row=subprocess.run(args,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=3,check=False)
   if row.returncode!=0 or not 0<len(row.stdout)<=8192 or row.stderr: raise ValueError('worker metadata query refused')
   result['workerAdvance']=json.loads(row.stdout)
+ elif summary_gap(payload):
+  height=payload['checks']['index']['summarySnapshot']['indexedThroughBlock']
+  opening=core_hash('getbestblockhash')
+  ancestor=core_hash('getblockhash',str(height))
+  closing=core_hash('getbestblockhash')
+  result['summaryChain']={'summaryHeight':height,'summaryHash':ancestor,'openingTipHash':opening,'closingTipHash':closing}
  elapsed=int((time.monotonic()-started)*1000)
  if elapsed>int(sys.argv[1]): raise ValueError('health elapsed deadline')
  result['probeElapsedMs']=elapsed
@@ -240,9 +282,9 @@ try:
 except Exception as error:
  kind=type(error).__name__
  names=['TimeoutError','TimeoutExpired','HTTPError','URLError','JSONDecodeError','ValueError','OSError']
- reasons=['health observation has no reserve','health status differs','health byte ceiling','health unavailable status differs','worker metadata has no health reserve','worker metadata query refused','health elapsed deadline']
+ reasons=['health observation has no reserve','health status differs','health byte ceiling','health unavailable status differs','worker metadata has no health reserve','worker metadata query refused','health elapsed deadline','summary chain has no health reserve','summary chain query refused']
  reason=str(error) if kind=='ValueError' and str(error) in reasons else 'transport error'
- if isinstance(error,subprocess.TimeoutExpired): reason='worker metadata timeout'
+ if isinstance(error,subprocess.TimeoutExpired): reason='bounded witness subprocess timeout' if active_witness=='summary' else 'worker metadata timeout'
  elif isinstance(error,TimeoutError) or (isinstance(error,urllib.error.URLError) and isinstance(error.reason,TimeoutError)): reason='HTTP timeout'
  elif isinstance(error,urllib.error.HTTPError): reason='HTTP status'
  elif isinstance(error,json.JSONDecodeError): reason='invalid JSON'
@@ -281,12 +323,12 @@ export async function readSizingHealthProbe(remaining,{run=executeSizingHealthPr
  catch(error){
   let child;try{if(typeof error.stderr==='string'&&Buffer.byteLength(error.stderr)<=1024)child=JSON.parse(error.stderr);}catch{}
   const kinds=['TimeoutError','TimeoutExpired','HTTPError','URLError','JSONDecodeError','ValueError','OSError','Error'];
-  const reasons=['health observation has no reserve','health status differs','health byte ceiling','health unavailable status differs','worker metadata has no health reserve','worker metadata query refused','health elapsed deadline','worker metadata timeout','HTTP timeout','HTTP status','invalid JSON','transport error'];
+  const reasons=['health observation has no reserve','health status differs','health byte ceiling','health unavailable status differs','worker metadata has no health reserve','worker metadata query refused','health elapsed deadline','worker metadata timeout','bounded witness subprocess timeout','summary chain has no health reserve','summary chain query refused','HTTP timeout','HTTP status','invalid JSON','transport error'];
   const valid=child?.format==='pow-amo-health-transport-refusal-v1'&&kinds.includes(child.errorType)&&reasons.includes(child.reason);
   const refused=new Error('independent local health probe refused');
   healthTransports.set(refused,{elapsedMs:Math.max(0,Date.now()-startedAtMs),exitCode:Number.isSafeInteger(error.code)&&error.code>=0&&error.code<=255?error.code:null,
    signal:['SIGTERM','SIGKILL','SIGABRT','SIGSEGV'].includes(error.signal)?error.signal:null,
-   timedOut:error.code===124||error.code==='ETIMEDOUT'||(valid&&['worker metadata timeout','HTTP timeout'].includes(child.reason)),
+   timedOut:error.code===124||error.code==='ETIMEDOUT'||(valid&&['worker metadata timeout','bounded witness subprocess timeout','HTTP timeout'].includes(child.reason)),
    errorType:valid?child.errorType:'Error',reason:valid?child.reason:'transport error',
    httpStatus:valid&&Number.isSafeInteger(child.httpStatus)&&child.httpStatus>=100&&child.httpStatus<=599?child.httpStatus:null});
   throw refused;
@@ -294,7 +336,10 @@ export async function readSizingHealthProbe(remaining,{run=executeSizingHealthPr
  assert(Buffer.byteLength(stdout)<=spec.maxBuffer,'unbounded independent health output');
  const value=JSON.parse(stdout);
  const keys=value&&Object.keys(value).sort().join(',');
- assert(value&&(keys==='payload,probeElapsedMs'||(keys==='payload,probeElapsedMs,workerAdvance'&&['canonical-tip-deferred','idle'].includes(value.payload?.checks?.worker?.phase)))&&Number.isSafeInteger(value.probeElapsedMs)&&
+ assert(value&&(keys==='payload,probeElapsedMs'||(keys==='payload,probeElapsedMs,summaryChain'&&hasTwoBlockSummaryGap(value.payload)&&
+  value.summaryChain&&Object.keys(value.summaryChain).sort().join(',')==='closingTipHash,openingTipHash,summaryHash,summaryHeight'&&
+  [value.summaryChain.closingTipHash,value.summaryChain.openingTipHash,value.summaryChain.summaryHash].every(hash)&&
+  Number.isSafeInteger(value.summaryChain.summaryHeight))||(keys==='payload,probeElapsedMs,workerAdvance'&&['canonical-tip-deferred','idle'].includes(value.payload?.checks?.worker?.phase)))&&Number.isSafeInteger(value.probeElapsedMs)&&
   value.probeElapsedMs>=0&&value.probeElapsedMs<=spec.socketMs,'independent local health probe deadline differs');
  return value;
 }

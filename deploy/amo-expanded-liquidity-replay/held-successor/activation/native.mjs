@@ -8,7 +8,7 @@ import {protectedBytes,openProductionAuthority} from "./authority.mjs";
 import {openQualificationOwner,openCapacityOwner,inspectProductionOwner} from "./owner-guard.mjs";
 import {observeProductionQualifierTerminal} from "./terminal.mjs";
 import {readProductionQualification,publishProductionQualified,verifyProductionPublication} from "./production-publish.mjs";
-import {encodeSegmentedQualification} from "./production-segments.mjs";
+import {encodeSegmentedQualification,MAX_QUALIFICATION_HEADER_BYTES} from "./production-segments.mjs";
 import {qualifyProductionNode} from "./production-collector.mjs";
 import {openProductionNativePreparation} from "./production-prefix.mjs";
 import {openProductionCustody} from "./production-custody.mjs";
@@ -132,7 +132,7 @@ export async function runProductionInspection(ownerInvocationId,qualificationSha
  observeProductionQualifierTerminal(scope);
  const header=Object.fromEntries(Object.keys(q).filter(k=>k!=="blocks").map(k=>[k,q[k]]));
  const result={phase:"production-inspection-complete",format:"pow-amo-production-inspection-v1",filePin:qualificationSha256,count:q.blocks.length,header,publicationAuthority:false};
- need(Buffer.byteLength(JSON.stringify(result))+1<=1024**2+512,"production inspection exceeds fixed header budget");return result;
+ need(Buffer.byteLength(JSON.stringify(result))+1<=MAX_QUALIFICATION_HEADER_BYTES+512,"production inspection exceeds fixed header budget");return result;
 }
 
 export async function runProductionCapacity(ownerInvocationId,requestSha256,nodeRuntimeSha256){

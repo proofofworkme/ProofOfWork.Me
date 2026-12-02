@@ -23,10 +23,10 @@ class Stage(unittest.TestCase):
             with self.assertRaises(ValueError):M['validate_frame'](altered,row)
     def test_group_boundary_remains_compatible_with_both_three_and_four_digit_offsets(self):
         release='b'*12+'-20261201T080000Z'
-        for index,offset in ((0,0),(735,720),(736,736),(741,736),(742,742),(1000,998),(1014,1014),(1151,1142)):
+        for index,offset in ((0,0),(735,720),(736,736),(741,736),(742,742),(1000,998),(1014,1014),(1151,1142),(1343,1334)):
             self.assertEqual(M['segment'](977230+index,H,release),
                 'detached-spool-release-'+H[:12]+'-segment-'+str(offset).zfill(3)+'-20261201')
-        with self.assertRaises(ValueError):M['segment'](978382,H,release)
+        with self.assertRaises(ValueError):M['segment'](978574,H,release)
     def test_completed_continuation_preserves_each_producer_namespace(self):
         self.assertEqual(M['namespace_for']({'payloadNamespaceSha256':H},977230),H)
         bound={'namespace_for':lambda height:H if height<978026 else 'b'*64}

@@ -56,7 +56,7 @@ def measure_stage(*,kernel,codec,profile,opened,input_rows,metadata_root,guard,r
         kernel.file_identity(payload,spool,root_stat.st_dev)
         records.append({'height':row['height'],'hash':row['hash'],'recordSha256':key,'file':file.name,'spool':spool})
         wire+=row['newNativeBytes'];allocated+=file.lstat().st_blocks*512
-        need(wire<=56*1024**3 and allocated<=1152*8192,'Timing native/metadata bound exceeded')
+        need(wire<=72*1024**3 and allocated<=1344*8192,'Timing native/metadata bound exceeded')
     manifest={'format':'pow-amo-stage-timing-manifest-v1','source':source,'selected':h['selected'],'frames':records,'publicationAuthority':False}
     manifest_sha=kernel.write_exact(target/'timing-manifest.json',manifest,limit=2*1024**2,guard=guard)
     # Fresh reader has only protected manifest and independently reopened producers.

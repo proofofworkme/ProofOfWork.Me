@@ -134,7 +134,7 @@ test('health refusal retains bounded scalar evidence and original error without 
 });
 
 import {execFileSync as runPurePython} from 'node:child_process';
-function pythonHealthFixture(responses,{times=[0,1,2,3,4,5],metadata=deferredRecord().workerAdvance,metadataExit=0}={}){
+function pythonHealthFixture(responses,{times=[0,1,2,3,4,5],metadata=deferredRecord().workerAdvance,metadataExit=0,core=[]}={}){
  const harness=`import contextlib,io,json,sys,urllib.request,urllib.error,subprocess,time
 config=json.load(sys.stdin);sys.argv=['fixture','60000'];calls=[];queries=[];clock=iter(config['times']);time.monotonic=lambda:next(clock)
 class Response(io.BytesIO):
@@ -146,13 +146,18 @@ class Opener:
   return Response(row['body'],row['status'])
 urllib.request.build_opener=lambda *args:Opener()
 def query(args,**kwargs):
- queries.append({'args':args,'timeout':kwargs['timeout']});return subprocess.CompletedProcess(args,config['metadataExit'],json.dumps(config['metadata']).encode(),b'')
+ queries.append({'args':args,'timeout':kwargs['timeout']})
+ if args[0]=='/usr/local/bin/bitcoin-cli':
+  answer=config['core'].pop(0)
+  if answer is None:raise subprocess.TimeoutExpired(args,kwargs['timeout'])
+  return subprocess.CompletedProcess(args,0,(answer+'\\n').encode(),b'')
+ return subprocess.CompletedProcess(args,config['metadataExit'],json.dumps(config['metadata']).encode(),b'')
 subprocess.run=query;output=io.StringIO();errors=io.StringIO();status=0
 with contextlib.redirect_stdout(output),contextlib.redirect_stderr(errors):
  try:exec(config['code'],{})
  except SystemExit as error:status=error.code
 print(json.dumps({'status':status,'stdout':output.getvalue(),'stderr':errors.getvalue(),'calls':calls,'queries':queries}))`;
- return JSON.parse(runPurePython('/usr/bin/python3',['-I','-B','-c',harness],{input:JSON.stringify({code:sizingHealthProbeSpec(600000).argv[6],responses,times,metadata,metadataExit}),encoding:'utf8',maxBuffer:65536,timeout:5000}));
+ return JSON.parse(runPurePython('/usr/bin/python3',['-I','-B','-c',harness],{input:JSON.stringify({code:sizingHealthProbeSpec(600000).argv[6],responses,times,metadata,metadataExit,core}),encoding:'utf8',maxBuffer:65536,timeout:5000}));
 }
 test('actual probe program makes one uncached observation only for deferred phase and shares its deadline',()=>{
  const cached=deferredRecord().payload;
@@ -238,4 +243,74 @@ test('idle one-block gap gets one fresh observation and retains strict prior-pro
  const fault=structuredClone(idle.payload);fault.checks.worker.error='real error';
  const out=pythonHealthFixture([{status:200,body:fault}]);assert.equal(out.status,0);assert.equal(out.calls.length,1);assert.equal(out.queries.length,0);
  assert.throws(()=>classifySizingHealth(JSON.parse(out.stdout).payload));
+});
+
+function twoBlockGap(){
+ const v=transition(),c=v.checks;
+ v.ready=false;c.node.bestBlockHash=h;
+ Object.assign(c.index.summarySnapshot,{indexedThroughBlock:c.node.tipHeight-2,blockHash:p});
+ return v;
+}
+const summaryChain={summaryHeight:978293,summaryHash:p,openingTipHash:h,closingTipHash:h};
+test('two-block operating gap may wait only with a positively matched canonical ancestor and stable tip',()=>{
+ const classify=(v,witness=summaryChain)=>classifySizingHealth(v,{summaryChain:witness});
+ assert.equal(classify(twoBlockGap()),'transition');
+ assert.throws(()=>classifySizingHealth(twoBlockGap()),/witness differs/u);
+ assert.throws(()=>classify(live()),/unexpected/u);
+ for(const change of [{summaryHash:h},{summaryHeight:978294},{openingTipHash:p},{closingTipHash:p}]){
+  assert.throws(()=>classify(twoBlockGap(),{...summaryChain,...change}),/witness differs/u);
+ }
+ for(const change of [
+  v=>v.checks.index.summarySnapshot.indexedThroughBlock--,
+  v=>v.checks.index.summarySnapshot.eligible=false,
+  v=>v.checks.index.summarySnapshot.ok=true,
+  v=>v.checks.index.canonicalCheckpointHash=p,
+  v=>v.checks.index.aheadBlocks=1,
+  v=>v.checks.worker.phase='starting',
+  v=>v.checks.worker.proofReady=true,
+  v=>v.checks.worker.pendingEvents.status.ok=false,
+  v=>v.checks.worker.containment.active=true,
+  v=>v.checks.worker.ageMs=600001,
+  v=>v.checks.index.canonicalState.fault.active=true,
+ ]){
+  const bad=twoBlockGap();change(bad);assert.throws(()=>classify(bad));
+ }
+});
+test('two-block wait returns only an exact ready sample and keeps the original deadline',async()=>{
+ let time=0,reads=0;
+ const clock={now:()=>time,sleep:async ms=>{time+=ms;}};
+ const gap={payload:twoBlockGap(),summaryChain};
+ const ready={payload:live()};
+ assert.equal(await awaitSizingHealth(async()=>++reads===3?ready:gap,clock),ready);
+ assert.equal(time,4000);
+ time=0;
+ await assert.rejects(awaitSizingHealth(async()=>gap,clock),/600s/u);
+ assert.equal(time,600000);
+});
+test('actual two-block probe confirms fresh health and checks Core tip before and after the ancestor',async()=>{
+ const gap=twoBlockGap();
+ const responses=[{status:200,body:gap},{status:503,body:gap}];
+ const run=(core,times=[0,1,2,3,4,5,6])=>pythonHealthFixture(responses,{core,times});
+ const out=run([h,p,h]);
+ assert.equal(out.status,0,out.stderr);
+ assert.deepEqual(out.calls.map(v=>v.url),['http://127.0.0.1:8081/health/live','http://127.0.0.1:8081/health']);
+ assert.deepEqual(out.queries.map(v=>v.args.slice(3)),[['getbestblockhash'],['getblockhash','978293'],['getbestblockhash']]);
+ assert(out.queries.every(v=>v.timeout===3));
+ const probe=JSON.parse(out.stdout);
+ assert.deepEqual(probe.summaryChain,summaryChain);
+ assert.deepEqual(await readSizingHealthProbe(600000,{run:async()=>({stdout:out.stdout})}),probe);
+ for(const payload of [{...probe,payload:live()},{...probe,summaryChain:{...summaryChain,other:true}}])
+  await assert.rejects(readSizingHealthProbe(600000,{run:async()=>({stdout:JSON.stringify(payload)})}));
+ const changed=JSON.parse(run([h,p,p]).stdout);
+ assert.throws(()=>classifySizingHealth(changed.payload,{summaryChain:changed.summaryChain}),/witness differs/u);
+ const recovered=live();recovered.ready=true;
+ const after=pythonHealthFixture([{status:200,body:gap},{status:200,body:recovered}]);
+ assert.equal(after.status,0,after.stderr);assert.equal(after.calls.length,2);assert.equal(after.queries.length,0);
+ for(const [core,times,reason] of [
+  [[null],undefined,'bounded witness subprocess timeout'],
+  [['invalid'],undefined,'summary chain query refused'],
+  [[],[0,1,2,58],'summary chain has no health reserve'],
+ ]){
+  const failed=run(core,times);assert.equal(failed.status,1);assert.equal(JSON.parse(failed.stderr).reason,reason);
+ }
 });

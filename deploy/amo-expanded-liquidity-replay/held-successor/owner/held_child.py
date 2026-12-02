@@ -119,7 +119,7 @@ def validate(doc, config, kind, plan_sha256):
     need(all(pin(doc[k]) for k in ('authorizationSha256', 'holdSha256', 'qualificationSha256', 'phaseSha256'))
          and pin(doc['qualifierInvocationId'], 32) and doc['qualifierInvocationId'] != owner['supervisorInvocationId']
          and type(doc['tip']) is dict and set(doc['tip']) == {'height', 'hash'}
-         and type(doc['tip']['height']) is int and 977230 <= doc['tip']['height'] <= 978381 and pin(doc['tip']['hash'])
+         and type(doc['tip']['height']) is int and 977230 <= doc['tip']['height'] <= 978573 and pin(doc['tip']['hash'])
          and type(doc['holdIdentity']) is list and len(doc['holdIdentity']) == 7
          and all(type(v) is int and v >= 0 for v in doc['holdIdentity'])
          and doc['measuredWhileHeld'] is True and doc['publicationAuthority'] is False,

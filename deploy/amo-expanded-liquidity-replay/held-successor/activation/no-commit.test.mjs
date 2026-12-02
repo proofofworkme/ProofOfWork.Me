@@ -12,7 +12,7 @@ function fixture(){
  const raw=Buffer.from("fresh production qualification"),state={matched:798,publishers:0,supersessions:null,closed:0,fences:0,change:false};
  const fence={holdSha256:h,supervisorInvocationId:"b".repeat(32),exclusiveSupervisor:true,writerProcessesAbsent:true,controlledUnitsDrained:true};
  const args={qualificationBytes:raw,qualificationSha256:sha(raw),readProductionQualification:()=>q,
-  request:{...q,supervisorInvocationId:fence.supervisorInvocationId},profile:{sourceBinding:q.sourceBinding,anchorHeight:977229,lastHeight:978381},
+  request:{...q,supervisorInvocationId:fence.supervisorInvocationId},profile:{sourceBinding:q.sourceBinding,anchorHeight:977229,lastHeight:978573},
   readDrainFence:async()=>{state.fences++;return {...fence,...(state.change&&state.fences>1?{writerProcessesAbsent:false}:{})};},
   client:{async query(sql){if(sql.startsWith("SELECT catalog"))return {rows:[{catalog:{original:true},supersessions:state.supersessions}]};
    if(sql.startsWith("WITH p"))return {rows:[{matched:state.matched}]};

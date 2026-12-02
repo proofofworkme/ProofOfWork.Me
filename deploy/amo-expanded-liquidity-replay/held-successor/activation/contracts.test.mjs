@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import {validateProductionPermit,validateProductionEnvelope,bindProductionPermit,validateProductionCapacity,validateProductionRuntimeInstallation,MAX_PRODUCTION_RUNTIME_PLAN_BYTES,readProductionRuntimePlan} from "./contracts.mjs";
 const H=c=>c.repeat(64),I=c=>c.repeat(32);
-const profile={releaseId:"a".repeat(12)+"-20261201T120000Z",bootId:I("b"),preparedRoot:"/fixed/approved/prepared",anchorHeight:977229,lastHeight:978381,
+const profile={releaseId:"a".repeat(12)+"-20261201T120000Z",bootId:I("b"),preparedRoot:"/fixed/approved/prepared",anchorHeight:977229,lastHeight:978573,
  sourceBinding:{sourceCommit:"a".repeat(40),sourceTree:"b".repeat(40),baselineCommit:"c".repeat(40),sourceManifestSha256:H("d"),dependencySha256:H("e"),baselineSourceSha256:H("f"),candidateSourceSha256:H("1")}};
 function scope(){const now=1e9,tip={height:977230,hash:H("2")};const p={format:"pow-amo-production-writer-permit-v1",mode:"publish",releaseId:profile.releaseId,
  sourceBinding:profile.sourceBinding,owner:{attempt:"amo-250k-fixture",supervisorInvocationId:I("3"),supervisorPid:"123",supervisorStartTicks:"456",supervisorSha256:H("4"),bootId:profile.bootId},

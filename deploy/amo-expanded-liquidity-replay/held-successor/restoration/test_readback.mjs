@@ -33,12 +33,12 @@ try{
   unixSocketDirectories:"/var/run/postgresql",postmasterStartedUs:"1000"};
  const hold=digest("held"), inv="1".repeat(32),attempt="amo-250k-fixture";
  let parent=seed.anchor.hash;
- const blocks=Array.from({length:1152},(_,i)=>{
+ const blocks=Array.from({length:1344},(_,i)=>{
   const hash=digest("block "+i);
   const b={...seed.blocks[0],height:977230+i,previousBlockHash:parent,hash};
   parent=hash;return b;
  });
- const tip={height:978381,hash:parent};
+ const tip={height:978573,hash:parent};
  const q={...seed,blocks,tip,format:"work-amo-held-rollback-evidence-v1",rollbackOnly:true,qualified:false,
   publishAdmission:false,publicationAuthority:false,sourceBinding:source,databaseIdentity:db,
   holdSha256:hold,attempt,initialCore:tip,finalCore:tip};
@@ -51,7 +51,7 @@ try{
    client:{async query(sql,args){
      ops.push(sql);if(sql.includes(" AS catalog,"))return {rows:[{catalog,supersessions:null}]};
      if(sql.includes(" AS matched ")){
-      const rows=JSON.parse(args[0]);assert.equal(rows.length,1153);assert.equal(rows[0].hash,seed.anchor.hash);
+      const rows=JSON.parse(args[0]);assert.equal(rows.length,1345);assert.equal(rows[0].hash,seed.anchor.hash);
       assert.equal(rows.at(-1).hash,tip.hash);return {rows:[{matched:overrides.matched??rows.length}]};
      }
      if(sql.includes(" AS publishers "))return {rows:[{publishers:0}]};
@@ -62,17 +62,17 @@ try{
  const legacy=Buffer.from(JSON.stringify(q)+"\n"), wire=encodeSegmentedQualification(q);
  let result;
  for(const bytes of [legacy,wire]){
-  result=await run(bytes);assert.equal(result.checkedUnchangedPointers,1153);
-  assert.equal(result.originalPointers.pointers.length,1153);assert.equal(result.publicationAuthority,false);
+  result=await run(bytes);assert.equal(result.checkedUnchangedPointers,1345);
+  assert.equal(result.originalPointers.pointers.length,1345);assert.equal(result.publicationAuthority,false);
   assert.equal(result.originalPointers.qualificationSha256,digest(bytes));
-  assert.ok(Buffer.byteLength(JSON.stringify(result))+128<256*1024);
+  assert.ok(Buffer.byteLength(JSON.stringify(result))+128<288*1024);
   assert.throws(()=>readQualification(bytes,digest(bytes)));
  }
- await assert.rejects(run(wire,{matched:1152}),/pointers changed/);
+ await assert.rejects(run(wire,{matched:1344}),/pointers changed/);
  await assert.rejects(run(wire,{request:{holdSha256:digest("wrong")}}));
  await assert.rejects(run(wire,{request:{qualificationSha256:digest("wrong")}}));
  await assert.rejects(run(encodeSegmentedQualification({...q,sourceBinding:{...source,dependencySha256:digest("changed")}})));
  await assert.rejects(run(encodeSegmentedQualification({...q,format:"work-amo-expanded-liquidity-replay-qualification-v3",qualified:true})));
  const damaged=Buffer.from(wire);damaged[damaged.length-1]^=1;await assert.rejects(run(damaged));
- console.log("PASS real held reader and original native readback, 1153 pointers, legacy and segmented, six refusals");
+ console.log("PASS real held reader and original native readback, 1345 pointers, legacy and segmented, six refusals");
 }finally{hooks.deregister();}

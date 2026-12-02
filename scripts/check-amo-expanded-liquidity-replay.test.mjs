@@ -556,11 +556,11 @@ test("AMO-only cumulative bounds cover the measured multisnapshot suffix without
     await import("../deploy/amo-expanded-liquidity-replay/limits.mjs");
   const { MAX_SUFFIX_BLOCKS, RESOURCE_LIMITS } = await import("../deploy/work-batch-replay/preflight.mjs");
   assert.equal(MAX_SUFFIX_BLOCKS, 512);
-  assert.equal(MAX_AMO_REPLAY_BLOCKS, 1152);
+  assert.equal(MAX_AMO_REPLAY_BLOCKS, 1344);
   assert.equal(RESOURCE_LIMITS.maxRawBlockBytes, 2 * 1024 ** 3);
   assert.equal(RESOURCE_LIMITS.maxNativePayloadBytes, 8 * 1024 ** 3);
   assert.equal(RESOURCE_LIMITS.maxNativePayloadBytesPerBlock, 128 * 1024 ** 2);
-  assert.equal(MAX_AMO_NATIVE_BYTES, 56 * 1024 ** 3);
+  assert.equal(MAX_AMO_NATIVE_BYTES, 72 * 1024 ** 3);
   assert.equal(MAX_AMO_RAW_BYTES, 4 * 1024 ** 3);
   const { nativeSuffixCensusReady } = await import("../deploy/amo-expanded-liquidity-replay/preflight.mjs");
   const measured = {frame_count:590, native_bytes:"29402978238", largest_frame_bytes:"51050535"};
@@ -569,8 +569,8 @@ test("AMO-only cumulative bounds cover the measured multisnapshot suffix without
   assert.equal(nativeSuffixCensusReady({...measured, largest_frame_bytes:String(128 * 1024 ** 2 + 1)}, 590), false);
   assert.equal(nativeSuffixCensusReady({...measured, native_bytes:String(MAX_AMO_NATIVE_BYTES)}, 590), false);
   assert.equal(nativeSuffixCensusReady({...measured, native_bytes:"not bytes"}, 590), false);
-  for (const count of [1, 512, 588, 768, 769, 896, 897, 902, 903, 1024, 1056, 1152]) assert.equal(validAmoReplaySpan(count), true);
-  for (const count of [0, 1.5, 1153, -1, "588"]) assert.equal(validAmoReplaySpan(count), false);
+  for (const count of [1, 512, 588, 768, 769, 896, 897, 902, 903, 1024, 1056, 1152, 1153, 1202, 1344]) assert.equal(validAmoReplaySpan(count), true);
+  for (const count of [0, 1.5, 1345, -1, "588"]) assert.equal(validAmoReplaySpan(count), false);
 });
 
 test("native publication computes the typed replacement row once without skipping stock checks",()=>{

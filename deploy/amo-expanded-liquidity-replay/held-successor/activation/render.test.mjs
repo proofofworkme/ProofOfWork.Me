@@ -80,9 +80,13 @@ test("production package compiles actual fresh producer, distinct wire and fixed
   assert.equal(q.publicationAuthority,false);assert.ok(owners>=2);assert.ok(phases.includes("opening")&&phases.includes("closing"));
   assert.ok(t.reads.includes("opening:archive:"+q.tip.height)&&t.reads.includes("closing:archive:"+q.tip.height));
   assert.equal(q.physicalGeneration.frames,q.blocks.length);
-  const maximum=structuredClone(q.physicalGeneration);maximum.rows=Array.from({length:1153},(_,i)=>({...maximum.rows[0],height:977229+i,nativeBytes:134217728,parts:2048}));
+  const maximum=structuredClone(q.physicalGeneration);maximum.rows=Array.from({length:1345},(_,i)=>({...maximum.rows[0],height:977229+i,nativeBytes:134217728,parts:2048}));
   const maximumHeader={...q,blocks:undefined,physicalGeneration:maximum};
-  const maxHeaderBytes=Buffer.byteLength(JSON.stringify(maximumHeader));assert.ok(maxHeaderBytes<1024**2,"1152-frame proof exceeds existing one-MiB header");
+  const maxHeaderBytes=Buffer.byteLength(JSON.stringify(maximumHeader));
+  assert.ok(maxHeaderBytes>1024**2&&maxHeaderBytes<codec.MAX_QUALIFICATION_HEADER_BYTES,"1344-frame physical proof must fit the finite metadata envelope");
+  const maximumWire=codec.encodeSegmentedQualification({...q,physicalGeneration:maximum});
+  assert.ok(maximumWire.readUInt32BE(9)<=codec.MAX_QUALIFICATION_HEADER_BYTES);
+  assert.deepEqual(codec.decodeSegmentedQualification(maximumWire).physicalGeneration,maximum);
   const wire=codec.encodeSegmentedQualification(q),pin=sha(wire);assert.equal(wire.subarray(0,8).toString(),"POWAMOPA");
   assert.deepEqual([...publisher.readProductionQualification(wire,pin).blocks],[...q.blocks]);
   assert.throws(()=>stockReader(wire,pin),/magic|JSON|qualification/u);

@@ -1,4 +1,5 @@
 """Pure adversarial completion-chain fixtures; they create no rehearsal authority."""
+import ast
 import copy
 from pathlib import Path
 import runpy
@@ -109,5 +110,17 @@ class Completed(unittest.TestCase):
         with self.assertRaises(ValueError):M['verify_chain'](*args)
         args=fixture();args[1]['qualify']['phaseDeadlineMonoMs']=999999
         with self.assertRaises(ValueError):M['verify_chain'](*args)
+
+class ControlBounds(unittest.TestCase):
+    def test_only_original_pointer_proof_gets_derived_control_allowance(self):
+        tree=ast.parse(Path(__file__).with_name('rehearsal.py').read_text())
+        method=next(n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name=='read_rehearsal')
+        limits=[n.args[2] for n in ast.walk(method) if isinstance(n,ast.Call) and isinstance(n.func,ast.Name) and
+                n.func.id=='protected' and len(n.args)==3 and isinstance(n.args[2],ast.IfExp)]
+        self.assertEqual(len(limits),2)
+        for expression in limits:
+            code=compile(ast.Expression(expression),'<actual-rehearsal-proof-open-and-close>','eval')
+            for key in [*M['FILES'],*M['TAIL_FILE']]:
+                self.assertEqual(eval(code,{},dict(key=key)),128*1024**2 if key=='qualification' else 288*1024 if key=='noCommit' else 256*1024)
 
 if __name__=='__main__':unittest.main()

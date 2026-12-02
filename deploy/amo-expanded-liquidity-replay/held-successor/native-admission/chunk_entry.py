@@ -8,6 +8,12 @@ import ast,hashlib,importlib.util,json,os,re,selectors,socket,stat,subprocess,sy
 from pathlib import Path
 SUCCESS='7ad2d189f7e94e70a38c781354912448'
 FAILURE='d9b373ed55a64feb8242e02dbe79a49c'
+MAX_FRAMES=1344
+MAX_HELD_TAIL_FRAMES=16
+# A continuation preserves every prior payload and adds at least one height.
+# Even a fresh namespace for every height uses at most one directory per frame;
+# the compiled held-tail port can additionally authenticate at most 16 payloads.
+MAX_PAYLOAD_DIRECTORIES=MAX_FRAMES+MAX_HELD_TAIL_FRAMES
 MAX_ALLOCATED=48*1024**3
 ENV={'PATH':'/usr/bin:/bin','LC_ALL':'C','TZ':'UTC'}
 
@@ -107,7 +113,7 @@ def validate_plan(p,b):
          p['publicationAuthority'] is False and type(p['replay']) is dict and
          set(p['replay'])=={'invocationId','planSha256','resultSha256','qualificationSha256'} and inv(p['replay']['invocationId']) and
          all(pin(v) for k,v in p['replay'].items() if k!='invocationId') and type(p['selected']) is dict and set(p['selected'])=={'height','hash'} and
-         type(p['selected']['height']) is int and 977229<p['selected']['height']<=978381 and pin(p['selected']['hash']),
+         type(p['selected']['height']) is int and 977229<p['selected']['height']<=978573 and pin(p['selected']['hash']),
          'Wrong exact completed-preparation census request')
     if continued:
         need(selector(p['previous']) and type(p['rehearsals']) is list and len(p['rehearsals'])<=4 and
@@ -149,13 +155,17 @@ def verify_spool(row,p,b,namespace=None):
 
 def allocation(root,allowed):
     total=0;seen=set();root=need_dir(root)
+    expected_dirs={str(Path(name).parent) for name in allowed if str(Path(name).parent)!='.'}
+    need(len(expected_dirs)<=MAX_PAYLOAD_DIRECTORIES,'Prepared payload namespace count exceeds finite frame/tail policy')
     for current,dirs,files in os.walk(root,followlinks=False):
         path=Path(current);need_dir(path);s=path.lstat();total+=s.st_blocks*512
-        for name in dirs:need_dir(path/name)
+        for name in dirs:
+            need(str((path/name).relative_to(root)) in expected_dirs,'Unreviewed directory inside prepared spool')
+            need_dir(path/name)
         for name in files:
             rel=str((path/name).relative_to(root));need(rel in allowed,'Unreviewed file inside prepared spool')
             st=spool_stat(path/name);total+=st['allocatedBytes'];seen.add(rel)
-        need(total<=MAX_ALLOCATED and len(seen)<=6*1152+10 and len(dirs)<=80,'Actual prepared tree allocation exceeds finite physical policy')
+        need(total<=MAX_ALLOCATED and len(seen)<=6*MAX_PAYLOAD_DIRECTORIES+10 and len(dirs)<=MAX_PAYLOAD_DIRECTORIES,'Actual prepared tree allocation exceeds finite physical policy')
     need(seen==set(allowed),'Prepared spool file census is incomplete');return total
 
 def unit(b):return 'proofofwork-amo-native-chunk-census-'+b['sourceBinding']['sourceCommit'][:8]+'.service'
@@ -260,7 +270,7 @@ def produce(runtime_sha,plan_sha,*,continued=False):
         catalog=observer.finish()
         header=codec.finish_continuation(builder,prior['header'],p['previous'],readwork,catalog,invocation,rechecked,new_namespaces) if continued else builder.finish(readwork,catalog,b['preparedRoot'])
     finally:observer.close()
-    guard();total=allocation(target,allowed);need(total+2*1152*8192+4*1024**2<=MAX_ALLOCATED,'Completed physical spool allocation exceeds48GiB')
+    guard();total=allocation(target,allowed);need(total+2*MAX_FRAMES*8192+4*1024**2<=MAX_ALLOCATED,'Completed physical spool allocation exceeds48GiB')
     raw=canonical(header);need(len(raw)<=1024**2,'Completed census header bound exceeded');result_sha=sha(raw);save(out/'result.json',raw)
     origins=header.get('pieceRuns',[invocation]*len(header['pieces']));pieces={part['sha256']:origin for part,origin in zip(header['pieces'],origins)}
     namespaces=codec.payload_namespaces(header)
@@ -299,7 +309,7 @@ def open_chain(root,b,codec,runtime_sha,invocation,plan_sha,result_sha):
     """Reopen each real producer; old rows/pieces remain under original identities."""
     chain=[];seen=set();budget=0;current={'runtimeSha256':runtime_sha,'invocationId':invocation,'planSha256':plan_sha,'resultSha256':result_sha}
     while True:
-        need(selector(current) and current['runtimeSha256']==runtime_sha and current['invocationId'] not in seen and len(chain)<1152,
+        need(selector(current) and current['runtimeSha256']==runtime_sha and current['invocationId'] not in seen and len(chain)<MAX_FRAMES,
              'Repeated, foreign-source or unbounded completed census ancestry')
         seen.add(current['invocationId']);p=read_plan(root,b,current['planSha256']);out=root/'runs'/current['invocationId']
         raw=protected(out/'result.json',current['resultSha256'],1024**2);budget+=len(raw);need(budget<=128*1024**2,'Completed census ancestry exceeds bounded metadata')
@@ -352,7 +362,7 @@ def open_completed(runtime_sha,invocation,plan_sha,result_sha,*,additional_paylo
     # current owner supplies the exact q digest before any seal/control is allowed.
     allowed=set()
     for row in iterator():allowed.add(row['spool']['segment']+'/'+row['spool']['file'])
-    need(type(additional_payloads) in (list,tuple) and len(additional_payloads)<=16,'Bounded actual held tail names required')
+    need(type(additional_payloads) in (list,tuple) and len(additional_payloads)<=MAX_HELD_TAIL_FRAMES,'Bounded actual held tail names required')
     for name in additional_payloads:
         need(type(name) is str and re.fullmatch(r'detached-spool-release-[a-f0-9]{12}-segment-[0-9]{3,4}-[0-9]{8}/[0-9]{6}-[a-f0-9]{64}\.jsonb\.gz',name),
              'Unexpected additional held payload name')

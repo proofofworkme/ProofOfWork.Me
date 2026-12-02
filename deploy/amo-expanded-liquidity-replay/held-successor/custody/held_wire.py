@@ -16,6 +16,7 @@ import zlib
 from collections.abc import Sequence
 
 MIB = 1 << 20
+MAX_HEADER_BYTES = 1152*1024
 MAGIC = b'POWAMOQS'
 VERIFY = """
 import fs from 'node:fs';
@@ -91,7 +92,7 @@ def read_held(raw, pin, fallback, *, node, codec, codec_sha256, policy_source_sh
                              timeout=deadline-time.monotonic())
     except (OSError,subprocess.SubprocessError) as exc:
         raise ValueError('Official held codec refused or exceeded deadline') from exc
-    require(0<len(run.stdout)<=MIB+512 and time.monotonic()<deadline,'Invalid or late held metadata')
+    require(0<len(run.stdout)<=MAX_HEADER_BYTES+512 and time.monotonic()<deadline,'Invalid or late held metadata')
     verified=json.loads(run.stdout)
     require(verified['filePin']==pin and verified['sourcePin']==codec_sha256 and
             verified['policySourcePin']==policy_source_sha256 and verified['policyBytesPin']==policy_bytes_sha256 and
@@ -101,7 +102,8 @@ def read_held(raw, pin, fallback, *, node, codec, codec_sha256, policy_source_sh
         require(pos+4<=len(raw), 'Truncated held frame descriptor')
         return struct.unpack_from('>I',raw,pos)[0]
     require(raw[:9]==MAGIC+b'\x01', 'Unsupported held frame version')
-    pos=45+u32(9)
+    size=u32(9);pos=45+size
+    require(0<size<=MAX_HEADER_BYTES and pos<=len(raw),'Invalid held metadata bound')
     logical=json.loads(raw[45:pos])['logical']
     require(type(logical) is int and 0<logical<=192*MIB,'Invalid checked expanded length')
     rows=[]

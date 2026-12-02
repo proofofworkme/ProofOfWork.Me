@@ -22,7 +22,7 @@ async function observe(height,prefixHeight,alter){
    if(q==="SELECT "+storageSql()+" AS catalog") return {rows:[{catalog}]};
    if(q.startsWith("WITH tip AS")){
     const [p,max]=param;
-    assert.equal(max,p===null?978381:p+3);
+    assert.equal(max,p===null?978573:p+3);
     for(const s of ["canonical:fault","frame_parent=previous_block_hash","prior_hash=previous_block_hash",
        "native_hash=archived_hash","jsonb_send(to_jsonb(m))"])assert.ok(q.includes(s));
     const row={tip:{height,hash:hash(height)},rows:height-anchor+1,pointerDigestSha256:hash("pointer"+height),
@@ -41,10 +41,10 @@ async function observe(height,prefixHeight,alter){
    readCoreHash:async n=>{core.push(n);return alter==="reorg"&&n===height-1?hash("other"):hash(n)}});
  assert.equal(sql.at(-1),"ROLLBACK");assert.equal(v.publicationAuthority,false);return v;
 }
-assert.equal((await observe(978381,null)).rows,1153);
-await assert.rejects(observe(978382,null));
-assert.equal((await observe(978384,978381)).rows,1156);
-await assert.rejects(observe(978385,978381));
-await assert.rejects(observe(978382,978382));
-for(const bad of ["order","gap","archive","parent","reorg"])await assert.rejects(observe(978384,978381,bad));
+assert.equal((await observe(978573,null)).rows,1345);
+await assert.rejects(observe(978574,null));
+assert.equal((await observe(978576,978573)).rows,1348);
+await assert.rejects(observe(978577,978573));
+await assert.rejects(observe(978574,978574));
+for(const bad of ["order","gap","archive","parent","reorg"])await assert.rejects(observe(978576,978573,bad));
 console.log("PASS target and prewriter separately bounded original Native/Core read, five canonical negatives");

@@ -30,7 +30,7 @@ export function progressMessage(value,{bindingSha256,planSha256,invocationId}){
  assert(['replay','prefix','prefix-start','prefix-complete','window','window-start','window-complete','generation-capture','complete','prefix-recovery-start','prefix-recovery','prefix-recovery-complete','suffix-replay-start','suffix-replay'].includes(value.phase));
  for(const name of fields.filter(n=>!['phase','publicationAuthority','replayHeight'].includes(n)))assert(Number.isSafeInteger(value[name])&&value[name]>=0);
  assert(value.replayHeight===null||Number.isSafeInteger(value.replayHeight)&&value.replayHeight>=977229&&value.replayHeight<=value.selectedHeight);
- assert(value.selectedHeight>977229&&value.selectedHeight<=978381&&value.verifiedThrough>=977229&&value.verifiedThrough<=value.selectedHeight&&value.elapsedMilliseconds<=21600000);
+ assert(value.selectedHeight>977229&&value.selectedHeight<=978573&&value.verifiedThrough>=977229&&value.verifiedThrough<=value.selectedHeight&&value.elapsedMilliseconds<=21600000);
  return {phase:'amo-current-native-preparation-progress',progressPhase:value.phase,selectedHeight:value.selectedHeight,verifiedThrough:value.verifiedThrough,replayHeight:value.replayHeight,
   physicalVerifiedFrames:value.physicalVerifiedFrames,physicalVerificationBytes:value.physicalVerificationBytes,decodedReadBytes:value.decodedReadBytes,
   elapsedMilliseconds:value.elapsedMilliseconds,bindingSha256,planSha256,invocationId,publicationAuthority:false};
@@ -50,7 +50,7 @@ export function bindFailureDiagnostics(error,manifestBytes,binding,operation=nul
   assert(members.size>0);return {role,root:root+'/',members};
  });
  assert(roots[0].root!==roots[1].root);
- assert(operation===null||keys(operation,['operation','height'])&&operationName.test(operation.operation)&&Number.isSafeInteger(operation.height)&&operation.height>=977229&&operation.height<=978381);
+ assert(operation===null||keys(operation,['operation','height'])&&operationName.test(operation.operation)&&Number.isSafeInteger(operation.height)&&operation.height>=977229&&operation.height<=978573);
  failureSources.set(error,{roots,operation:operation&&{...operation}});
 }
 export function refusalDiagnostic(error,phase='amo-current-native-refused'){

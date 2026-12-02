@@ -85,7 +85,7 @@ test('physical generation catalog admits only exact bounded metadata requests',(
  const rows=Array.from({length:16},(_,i)=>[977229+i,'a'.repeat(64)]);
  assert.match(sizingRequestSql(GENERATION_ROWS_SQL,[JSON.stringify(rows)]),/generation_sha/u);
  for(const values of [[],Array.from({length:17},(_,i)=>[977229+i,'a'.repeat(64)]),[[977228,'a'.repeat(64)]],
-  [[978382,'a'.repeat(64)]],[[977229,'a'.repeat(64)],[977231,'b'.repeat(64)]],[[977229,'a'.repeat(63)]],[[977229,'a'.repeat(64),1]]])
+  [[978574,'a'.repeat(64)]],[[977229,'a'.repeat(64)],[977231,'b'.repeat(64)]],[[977229,'a'.repeat(63)]],[[977229,'a'.repeat(64),1]]])
   assert.throws(()=>sizingRequestSql(GENERATION_ROWS_SQL,[JSON.stringify(values)]));
  assert.throws(()=>sizingRequestSql(GENERATION_ROWS_SQL,[' '.repeat(4097)]));
  assert.throws(()=>sizingRequestSql(GENERATION_CATALOG_SQL,['unexpected']));
@@ -122,5 +122,5 @@ test('capacity catalog accepts only complete finite rows and sorted unique chunk
   [['b'.repeat(64),1],['a'.repeat(64),1]],Array.from({length:513},(_,i)=>[i.toString(16).padStart(64,'0'),1])])
   assert.throws(()=>sizingRequestSql(CAPACITY_CHUNKS_SQL,[JSON.stringify(v)]));
  for(const v of [[],[[977230,'a'.repeat(64)]],[[977229,'a'.repeat(64)],[977231,'b'.repeat(64)]],
-  Array.from({length:1154},(_,i)=>[977229+i,'a'.repeat(64)])])assert.throws(()=>sizingRequestSql(CAPACITY_METADATA_SQL,[JSON.stringify(v)]));
+  Array.from({length:1346},(_,i)=>[977229+i,'a'.repeat(64)])])assert.throws(()=>sizingRequestSql(CAPACITY_METADATA_SQL,[JSON.stringify(v)]));
 });

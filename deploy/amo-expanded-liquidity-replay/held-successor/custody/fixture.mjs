@@ -20,16 +20,16 @@ assert.equal(execFileSync("git",["--no-optional-locks","-C",stock,"rev-parse","H
   "eb1c7b45063c190b37bed1fe72f9768ad034f281");`;
 let test=once(predecessor,historicalCheckout,"const stock="+JSON.stringify(stock)+";");
 for(const [a,b] of [
- ['i<797','i<1152'],['assert.equal(r.frames,797)','assert.equal(r.frames,1152)'],
- ['assert.equal(r.suffixFrames,55)','assert.equal(r.suffixFrames,410)'],
+ ['i<797','i<1344'],['assert.equal(r.frames,797)','assert.equal(r.frames,1344)'],
+ ['assert.equal(r.suffixFrames,55)','assert.equal(r.suffixFrames,602)'],
  ['const heldBytes=encode(q)','const heldBytes=globalThis.sharedCodec.encodeSegmentedQualification(q)'],
  ['const s=fs.readFileSync(new URL(url),"utf8")','const s=globalThis.rangeSource(url)'],
  ['{root:fixtureRoot,stableJson,held:()=>heldBytes','{root:fixtureRoot,stableJson,decodeHeld:globalThis.sharedCodec.decodeSegmentedQualification,isSegmentedRows:globalThis.sharedCodec.isSegmentedRows,held:()=>heldBytes'],
  ['const stage=pathToFileURL(stock+"/deploy/amo-expanded-liquidity-replay/").href;', 'const stage='+JSON.stringify(pathToFileURL(stock+"/").href)+';'],
- ['const options=writer.custody(q,current);', 'const decoded=globalThis.sharedCodec.decodeSegmentedQualification(heldBytes); const options=writer.custody(decoded,current); assert.equal(groups.length,26); assert.deepEqual(groups.map(g=>Object.keys(g.seals).length),[...Array(25).fill(16),10]); assert.ok(groups.at(-1).segment.includes("-segment-1142-"));'],
+ ['const options=writer.custody(q,current);', 'const decoded=globalThis.sharedCodec.decodeSegmentedQualification(heldBytes); const options=writer.custody(decoded,current); assert.equal(groups.length,38); assert.deepEqual(groups.map(g=>Object.keys(g.seals).length),[...Array(37).fill(16),10]); assert.ok(groups.at(-1).segment.includes("-segment-1334-"));'],
  ['await custody.preflight(q)','await custody.preflight(decoded)'],
  ['for(const b of blocks) {','for(const b of decoded.blocks) {'],
- ['stockFrames:797','stockFrames:1152'],['terminalSegments:4','terminalSegments:26'],
+ ['stockFrames:797','stockFrames:1344'],['terminalSegments:4','terminalSegments:38'],
 ])test=once(test,a,b);
 test=test.replaceAll('eb1c7b45063c-20261129T002239Z',release)
   .replaceAll('proofofwork-amo-held-rehearsal-eb1c7b45.service','proofofwork-amo-held-rehearsal-'+source.sourceCommit.slice(0,8)+'.service')

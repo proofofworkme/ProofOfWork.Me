@@ -104,8 +104,8 @@ class CurrentHot(unittest.TestCase):
     def test_finite_full_replay_plan_and_current_namespace(self):
         p, module = plan(), MODULES['disk_plan']
         self.assertEqual(module.validate(p, p['launcherSha256']), p)
-        self.assertEqual(p['tip']['height'], 978381)
-        for mutate in (lambda q:q['tip'].update(height=978382), lambda q:q.update(publicationAuthority=True),
+        self.assertEqual(p['tip']['height'], 978573)
+        for mutate in (lambda q:q['tip'].update(height=978574), lambda q:q.update(publicationAuthority=True),
                        lambda q:q.update(segments=[]), lambda q:q['replay'].update(resultSha256='9'*64),
                        lambda q:q.update(sourceManifestSha256='0'*64),
                        lambda q:q.update(runtimeSha256='0'*64), lambda q:q.update(kind='wal')):
@@ -117,7 +117,7 @@ class CurrentHot(unittest.TestCase):
         self.assertNotEqual(MODULES['hot_suffix'].SOURCE, MODULES['hot_suffix'].stock.SOURCE)
 
     def test_counters_only_sizing_cannot_supply_native_preparation(self):
-        fixture=suffix_tests.SuffixHot(); fixture.prepare(978381)
+        fixture=suffix_tests.SuffixHot(); fixture.prepare(978573)
         p=plan(); p['tip']=fixture.tip; p['replaySha256']=fixture.replay
         p['replay']['resultSha256']=fixture.replay
         prepared={'privateSizingOnly':True,'publicationAuthority':False,'nativePreparationQualified':False,

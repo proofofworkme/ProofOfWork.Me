@@ -249,6 +249,11 @@ def render(evidence_root, codec_path, codec_sha256, *, source, release, stock_pi
             for mod in ('preflight.mjs','publish.mjs','storage.mjs'):
                 new, matches=re.subn(r'(\"'+re.escape(mod)+r'"\s*:\s*")[0-9a-f]{64}(\")',lambda m:m[1]+stock_pins[mod]+m[2],new)
                 if matches!=1: raise ValueError('Expected original stock member '+mod)
+        if leaf == 'precheck.py':
+            # Preserve every historical control charge and add the full bounded
+            # original-pointer proof independently, on its actual control device.
+            new=once(new,'controls = 128*M + M + 4*256*1024 + controls_inodes*65536 + 2*65536',
+                'controls = 128*M + M + 4*256*1024 + controls_inodes*65536 + 2*65536 + 294912',name)
         if leaf == 'incremental_capacity.py':
             new=once(new,'import hot_suffix', (HERE/'historical_measurement.py').read_text()+chr(10)+'import evidence_paths'+chr(10)+'import hot_suffix',name)
         if leaf == 'physical_scope.py':

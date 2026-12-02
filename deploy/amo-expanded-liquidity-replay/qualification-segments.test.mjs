@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { deflateRawSync } from "node:zlib";
 import {
-  createQualificationRows, appendQualificationRow, sealQualificationRows, isSegmentedRows,
+  createQualificationRows, appendQualificationRow, sealQualificationRows, isSegmentedRows, MAX_QUALIFICATION_HEADER_BYTES,
+  encodePrivateNativePreparation, decodePrivateNativePreparation,
   encodeCompatibleQualification, encodeSegmentedQualification, decodeSegmentedQualification, isSegmentedQualification,
 } from "./qualification-segments.mjs";
 
@@ -62,7 +63,7 @@ test("valid wire cannot confer authority by a format label and rejects malformed
   assert.doesNotThrow(()=>decodeSegmentedQualification(encodeSegmentedQualification({...q([row(1)]),qualified:false})));
   assert.throws(()=>encodeSegmentedQualification(q([row(1)],"unrecognized")),/unsupported/);
   for(const k of [0,8,13]) {const tampered=Buffer.from(bytes);tampered[k]^=1;failDecode(tampered);}
-  for(const o of [m=>{m.count=0;},m=>{m.count=1153;},m=>{m.count--;},m=>{m.logical++;},m=>{m.logical=192*MiB+1;},
+  for(const o of [m=>{m.count=0;},m=>{m.count=1345;},m=>{m.count--;},m=>{m.logical++;},m=>{m.logical=192*MiB+1;},
     m=>{m.at=99;},m=>{m.header.format="invented";},m=>{m.header.anchor.hash=hash("wrong");},m=>{m.header.tip.height++;},
     m=>{m.unexpected=1;}])failDecode(headerWith(bytes,o));
   failDecode(bytes.subarray(0,bytes.length-1));failDecode(Buffer.concat([bytes,Buffer.from([0])]));
@@ -98,9 +99,9 @@ test("strict row encoding, deflate expansion bomb, excess compressed input and s
   const recovered=decodeSegmentedQualification(wire);assert.equal(recovered.blocks[0].text,value.text);
   assert.deepEqual(encodeCompatibleQualification(recovered),Buffer.from(JSON.stringify(q(blocks))+"\n"));
 });
-test("real 134597454-row-byte logical sequence uses compact wire, exact per-frame hashes and 1152 slots",()=>{
+test("real 134597454-row-byte logical sequence uses compact wire, exact per-frame hashes and 1344 slots",()=>{
   // Shared fixture strings keep the supplied generation data small; the codec processes the actual UTF-8 of each row.
-  const blocks=createQualificationRows(),goal=134597454,count=1152;
+  const blocks=createQualificationRows(),goal=134597454,count=1344;
   const overhead=Array.from({length:count},(_,i)=>Buffer.byteLength(JSON.stringify(row(i+1,{text:""})))+1).reduce((s,v)=>s+v,0);
   const payload=goal-overhead,unit=Math.floor(payload/count),text="z".repeat(unit),one=text+"z";
   const expected=createHash("sha256");let bytes=0;
@@ -108,11 +109,11 @@ test("real 134597454-row-byte logical sequence uses compact wire, exact per-fram
     const b=row(i+1,{text:i<payload%count?one:text}),line=JSON.stringify(b)+"\n";
     expected.update(line);bytes+=Buffer.byteLength(line);appendQualificationRow(blocks,b);
   }
-  assert.equal(bytes,goal);assert.throws(()=>appendQualificationRow(blocks,row(1153)),/row count/);
+  assert.equal(bytes,goal);assert.throws(()=>appendQualificationRow(blocks,row(1345)),/row count/);
   const wire=encodeCompatibleQualification(q(blocks));assert.ok(isSegmentedQualification(wire));assert.ok(wire.length<128*MiB);
   const decoded=decodeSegmentedQualification(wire),actual=createHash("sha256");
   for(const b of decoded.blocks)actual.update(JSON.stringify(b)+"\n");
-  assert.deepEqual(expected.digest(),actual.digest());assert.equal(decoded.blocks.at(-1).height,978381);
+  assert.deepEqual(expected.digest(),actual.digest());assert.equal(decoded.blocks.at(-1).height,978573);
 });
 test("logical and wire budget refusals occur during accumulation; no oversized file is written",()=>{
   const blocks=createQualificationRows(),text="c".repeat(8*MiB);
@@ -143,7 +144,7 @@ test("legacy output exactly at 128 MiB stays byte-compatible and one more byte s
   assert.ok(isSegmentedQualification(strict));assert.equal(meta(strict).object.logical,128*MiB);
   const above=encodeCompatibleQualification({...result,label:"x"});
   assert.ok(isSegmentedQualification(above));assert.equal(meta(above).object.logical,128*MiB+1);
-  const legacyHeader={...q([row(1)]),extra:"h".repeat(MiB)};
+  const legacyHeader={...q([row(1)]),extra:"h".repeat(MAX_QUALIFICATION_HEADER_BYTES)};
   assert.deepEqual(encodeCompatibleQualification(legacyHeader),Buffer.from(JSON.stringify(legacyHeader)+"\n"));
   assert.throws(()=>encodeSegmentedQualification(legacyHeader),/header/);
 });
@@ -155,4 +156,36 @@ test("bounded encoder counts JSON escaping, surrogate pairs, omitted fields and 
   const large={...row(1),text:"\u0000".repeat(23*MiB)};
   Object.defineProperty(large,"after",{enumerable:true,get(){assert.fail("oversized escaped string reached the next property");}});
   const rows=createQualificationRows();assert.throws(()=>appendQualificationRow(rows,large),/byte budget/);assert.equal(rows.length,0);
+});
+
+
+test("1345 physical witnesses roundtrip in private and held headers with a strict 1152 KiB ceiling",()=>{
+  assert.equal(MAX_QUALIFICATION_HEADER_BYTES,1152*1024);
+  const blocks=Array.from({length:1344},(_,i)=>row(i+1));
+  const witnesses=Array.from({length:1345},(_,i)=>({height:anchor.height+i,hash:hash(anchor.height+i),
+    mainSha256:hash("main"),nativeSha256:hash("native"),nativeBytes:134217728,manifestSha256:hash("manifest"),parts:2048,
+    generationSha256:hash("generation"),archiveGenerationSha256:hash("archive"),mainGenerationSha256:hash("main-generation"),
+    canonicalGenerationSha256:hash("canonical"),chunksGenerationSha256:hash("chunks")}));
+  assert.equal(Buffer.byteLength(JSON.stringify(witnesses)),1117696);
+  const physicalGeneration={format:"work-amo-physical-generation-v1",sourceBinding:q(blocks).sourceBinding,databaseIdentity:db,
+    anchor,selected:q(blocks).tip,frames:1344,storageContractSha256:hash("storage"),catalogSha256:hash("catalog"),
+    rows:witnesses,rowsSha256:hash(JSON.stringify(witnesses)),publicationAuthority:false,fullPhysicalVerificationRequired:true};
+  const heldInput={...q(blocks,held),physicalGeneration};
+  const privateInput={format:"work-amo-private-native-preparation-v2",qualified:false,calibrationOnly:true,publicationAuthority:false,
+    anchorEvidence:anchor,selected:q(blocks).tip,sourceBinding:q(blocks).sourceBinding,databaseIdentity:db,nativeRows:blocks,physicalGeneration};
+  for(const [input,encode,decode,field] of [[heldInput,encodeSegmentedQualification,decodeSegmentedQualification,"blocks"],
+    [privateInput,encodePrivateNativePreparation,decodePrivateNativePreparation,"nativeRows"]]){
+    const wire=encode(input);assert.ok(wire.readUInt32BE(9)>MiB&&wire.readUInt32BE(9)<=MAX_QUALIFICATION_HEADER_BYTES);
+    const read=decode(wire);assert.deepEqual(read.physicalGeneration,physicalGeneration);assert.deepEqual([...read[field]],blocks);
+  }
+  const padded={...q([row(1)]),padding:""};
+  const skeleton=encodeSegmentedQualification(padded),available=MAX_QUALIFICATION_HEADER_BYTES-skeleton.readUInt32BE(9);
+  const logical=meta(skeleton).object.logical;
+  // Padding also increases the decimal digit count of the authenticated logical length.
+  padded.padding="x".repeat(available-(String(logical+available).length-String(logical).length));
+  const accepted=encodeSegmentedQualification(padded);assert.equal(accepted.readUInt32BE(9),MAX_QUALIFICATION_HEADER_BYTES);
+  assert.deepEqual(decodeSegmentedQualification(accepted),padded);
+  assert.throws(()=>encodeSegmentedQualification({...padded,padding:padded.padding+"x"}),/header/);
+  const refused=Buffer.from(accepted);refused.writeUInt32BE(MAX_QUALIFICATION_HEADER_BYTES+1,9);
+  assert.throws(()=>decodeSegmentedQualification(refused),/metadata length/);
 });

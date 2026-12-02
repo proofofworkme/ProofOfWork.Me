@@ -1,16 +1,43 @@
 # ProofOfWork OP_RETURN Infrastructure
 
-## AMO bounded-continuation preparation — 2026-12-01
+## AMO bounded-continuation preparation — 2026-12-02
 
 The prepared successor uses one source-bound resource policy in
 `deploy/amo-expanded-liquidity-replay/limits.json`. JavaScript and Python
 consumers validate the same canonical bytes. Its full replay range starts at
-977230 and admits at most 1,152 frames, through 978381. Incumbent logical
-native bytes must be strictly below 56 GiB; proposed logical bytes may equal
-56 GiB. The separately measured allocated staging ceiling remains 48 GiB.
-Raw bytes, encoded/decoded receipt sizes, piece sizes, free-space floors and
+977230 and admits at most 1,344 frames, through 978573. Incumbent logical
+native bytes must be strictly below 72 GiB; proposed logical bytes may equal
+72 GiB. The separately measured allocated staging ceiling remains 48 GiB.
+Raw bytes, aggregate qualification receipt sizes, piece sizes, free-space floors and
 native frame limits retain their existing independent bounds. This is a
 finite candidate window, not permission to raise a limit during execution.
+
+The owner approved this finite successor after the December 2 read-only census
+found 1,202 frames through 978431 and 62,524,030,941 incumbent native bytes.
+The December 1 envelope of 1,152 frames through 978381 and 56 GiB had been
+exceeded by 50 frames and 2,394,488,797 bytes. Its failed attempts and original
+receipts remain historical evidence. At the observed checkpoint, the successor
+leaves 142 count slots and 14,785,380,387 logical bytes. The byte allowance covers
+only 110 worst-case 128 MiB frames, so count headroom alone is not a guarantee.
+The 48 GiB allocated-stage ceiling, physical free-space floors, CPU and memory
+limits, six-hour replay deadline, and sixteen-frame continuation limit do not
+increase. Current producer, admission, cold, owner and restoration consumers
+must agree on the new source-bound policy before another native attempt.
+The complete 1,344-frame original-pointer fixture is 274,728 bytes and no longer
+fits the old 256 KiB restoration control bound. Its writer, supervisor and
+independent reader use one finite 288 KiB control bound; exact pointer evidence
+is preserved. This derived metadata allowance does not raise native payload,
+qualification, physical allocation or phase limits.
+The actual Node 24 full-range physical-generation header fixture measured 1,121,271
+bytes, exceeding the old 1 MiB header bound. Its shared private, held and
+production qualification codec and inspection readers use a finite 1,152 KiB
+header bound (1,179,648 bytes), leaving 58,377 bytes above that measured maximum
+row fixture. The overall 128 MiB encoded and 192 MiB logical qualification
+limits remain unchanged, as do the separate 1 MiB census-result and 128 MiB
+aggregate census-ancestry bounds. Historical smaller headers remain readable.
+The separate isolated helper-source transfer ceiling is 2,100,000 bytes; its
+exact union ledger must still pass before synchronization. This preparation
+approval does not authorize a production hold, cutover or gate activation.
 
 Historical prefix receipts retain the complete physical recheck on a refreshed
 snapshot. A newly produced private v2 preparation can instead bind its actual
@@ -106,6 +133,26 @@ and metadata query consume the existing health deadline; they do not restart
 it. An HTTP 503 response is only input to the strict readiness classifier, never
 successful readiness. Bounded refusal diagnostics retain the failure class and
 last scalar observation without copying private configuration or raw payloads.
+
+A running worker may also have a summary exactly two blocks behind an already
+aligned canonical Core/index checkpoint. The preparation observer takes one
+uncached health sample and, if that exact state persists, independently checks
+the summary's Core hash between matching opening and closing best-tip hashes.
+The summary must be eligible and all availability, pending, freshness,
+zero-failure, containment and canonical guards must pass. This permits waiting
+only; exact readiness is still required before proceeding, within the same
+600-second deadline. A missing, stale, foreign or mismatched witness refuses.
+The source-a3789 full attempt received a health refusal at 351.230 seconds
+and completed its supervisor stop at 351.811 seconds,
+with 240 physical prefix frames and 11,953,206,096 bytes checked. Its retained
+diagnostic omitted summary height/hash, so this two-block case is not proven
+to have caused that particular stop. Its terminal is retained at
+`/data/amo-implementation-tests-20261201-xm9w4mzq/private-v2-plan-a3789ba8c4f7-20261201T161928Z/prepare-supervisor-20261201T162820Z.json`,
+digest `1cf8f8c284200df13d04183f252ba19cccf96b3a270649e78f5b90ca6ce4d333`.
+Independent recovery found no remaining native process, cgroup, owned database
+session or maintenance hold, with production ready and service identities
+unchanged. No completed P0, physical-capacity or cutover-timing claim follows
+from that failed prefix pass or the separate successful two-frame diagnostic.
 
 Prepared payloads are generated on the VPS during the authenticated corrected
 native-wire pass. The ordered chunk census records actual present-chunk versions

@@ -1,9 +1,31 @@
 """Tiny VPS-only actual spool roundtrip; no service, DB or authority execution."""
 import ast,copy,gzip,hashlib,json,os,re,runpy,shutil,stat,tempfile,time,types,unittest,zlib
 from pathlib import Path
+from unittest.mock import patch
 HERE=Path(__file__).resolve().parent
 TMP=Path('/data/amo-implementation-tests-20261201-xm9w4mzq/tmp')
 codec=types.SimpleNamespace(**runpy.run_path(str(HERE.parent/'native-admission/chunk_census.py')))
+def allocation_contract(test,raw,root_name):
+    nodes=[n for n in ast.parse(raw).body if isinstance(n,ast.FunctionDef) and n.name=='allocation' or
+           isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='MAX_FRAMES' for t in n.targets)]
+    root=Path('/fixture/prepared');ns={'os':os,'need':codec.need,'need_dir':lambda p:Path(p),root_name:str(root),
+        'spool_stat':lambda p:{'allocatedBytes':512}}
+    exec(compile(ast.Module(body=nodes,type_ignores=[]),'<actual-tail-allocation>','exec'),ns)
+    test.assertEqual(ns['MAX_FRAMES'],1344)
+    def run(count,nested=False,blocks=1):
+        names=['namespace-'+str(i) for i in range(count)]
+        rows=[(str(root),names,[])]+[(str(root/n),['foreign-nested'] if nested else [],['payload']) for n in names]
+        with patch.object(os,'walk',return_value=iter(rows)),patch.object(Path,'lstat',return_value=types.SimpleNamespace(st_blocks=blocks)):
+            return ns['allocation']()
+    test.assertEqual(run(1344),(2*1344+1)*512)
+    with test.assertRaisesRegex(ValueError,'segment count'):run(1345)
+    with test.assertRaisesRegex(ValueError,'nesting'):run(1,nested=True)
+    with test.assertRaisesRegex(ValueError,'physical policy'):run(0,blocks=48*1024**3//512+1)
+
+class MemoryAllocation(unittest.TestCase):
+    def test_continued_namespaces_and_actual_allocation_remain_finite(self):
+        allocation_contract(self,(HERE/'production_tail.py').read_bytes(),'PRODUCTION_PREPARED_ROOT')
+
 @unittest.skipUnless(TMP.is_dir(),'approved isolated VPS scratch required')
 class TailFiles(unittest.TestCase):
     def setUp(self):

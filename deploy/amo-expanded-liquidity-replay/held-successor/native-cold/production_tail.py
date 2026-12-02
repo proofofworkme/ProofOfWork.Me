@@ -7,6 +7,8 @@ import disk_source
 from tail_files import need_dir,save,spool_stat,protected,fsync_dir
 from candidate_profile import SOURCE,N,RELEASE,PRODUCTION_PREPARED_ROOT,PRODUCTION_PRIVATE_INVOCATION
 need=codec.need;sha=codec.sha;canonical=codec.canonical
+# The authenticated tail codec caps all distinct payload heights at LAST.
+MAX_FRAMES=1344
 
 def paths(plan,key):
     folder=Path(N)/('production-owner-'+plan['held']['supervisorInvocationId']);need_dir(folder)
@@ -18,11 +20,12 @@ def allocation():
     total=count=0;root=need_dir(PRODUCTION_PREPARED_ROOT)
     for current,dirs,files in os.walk(root,followlinks=False):
         p=need_dir(current);total+=p.lstat().st_blocks*512
-        need(len(dirs)<=80,'Prepared segment count exceeds policy')
+        need(len(dirs)<=MAX_FRAMES and (p==root or not dirs),'Prepared segment count or nesting exceeds policy')
+        need(total<=48*1024**3,'Actual prepared tree exceeds complete physical policy')
         for name in dirs:need_dir(p/name)
         for name in files:
             total+=spool_stat(p/name)['allocatedBytes'];count+=1
-            need(count<=6*1152+10 and total<=48*1024**3,'Actual prepared tree exceeds complete physical policy')
+            need(count<=6*MAX_FRAMES+10 and total<=48*1024**3,'Actual prepared tree exceeds complete physical policy')
     return total
 
 def write_frame(row,wire,qualification_sha,guard):

@@ -9,6 +9,7 @@ import runpy
 HERE=Path(__file__).resolve().parent
 RESOURCE=runpy.run_path(str(HERE.parent.parent/'replay_policy.py'))
 MAX_BLOCKS,LAST_HEIGHT=(RESOURCE[k] for k in ('MAX_BLOCKS','LAST_HEIGHT'))
+MAX_PROOF_BYTES=runpy.run_path(str(HERE/'pointer_readback.py'))['MAX_PROOF_BYTES']
 def current_geometry(text):
     return text.replace('978253',str(LAST_HEIGHT)).replace('-1024','-'+str(MAX_BLOCKS)).replace('_1024','_'+str(MAX_BLOCKS)).replace('<=1024','<='+str(MAX_BLOCKS))
 PINS={
@@ -124,8 +125,8 @@ def render_parent(e,entry_pin):
     s=original(e,'supervisor')
     s=sub(s,'amo-held-postwriter-entry-v2.mjs','amo-held-postwriter-entry-1024.mjs')
     s=sub(s,PINS['entry'][1],entry_pin)
-    s=sub(s,'0<x.st_size<=65536,','0<x.st_size<=256*1024,')
-    return sub(s,'b=f.read(65537)','b=f.read(256*1024+1)')
+    s=sub(s,'0<x.st_size<=65536,','0<x.st_size<='+str(MAX_PROOF_BYTES)+',')
+    return sub(s,'b=f.read(65537)','b=f.read('+str(MAX_PROOF_BYTES+1)+')')
 
 # Source and module pin values here are materialized only after an independently reviewed candidate exists.
 OLD_RELEASE='eb1c7b45063c-20261129T002239Z'
@@ -219,7 +220,7 @@ def render_entries(e,source,release,stock_pins,private_pins,guarded_pin,advance,
     open_line='  const f=fs.openSync(scope+"/held-no-native-commit.json",fs.constants.O_WRONLY|fs.constants.O_EXCL|fs.constants.O_CREAT|fs.constants.O_NOFOLLOW,0o600);'
     entry=sub(entry,open_line+'\n','')
     entry=sub(entry,'  try{fs.writeFileSync(f,output);',
-       '  need(output.length<=256*1024,"Bounded native pointer proof too large");\n'+open_line+'\n  try{fs.writeFileSync(f,output);')
+       '  need(output.length<='+str(MAX_PROOF_BYTES)+',"Bounded native pointer proof too large");\n'+open_line+'\n  try{fs.writeFileSync(f,output);')
     # Subdirectory for the separately sealed private package; preserve predecessor artifacts.
     entry=sub(entry,'N+"/private-held-writer-tools-v1"', 'N+"/private-held-restoration-'+release+'"')
     entry=current_scope(entry,release,roots=1,units=1)

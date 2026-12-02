@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { nextDetachedSegment } from "./amo-offlock-segment-admission.mjs";
-import {MAX_AMO_REPLAY_BLOCKS} from "../limits.mjs";
+import {MAX_AMO_REPLAY_BLOCKS,MAX_AMO_NATIVE_BYTES} from "../limits.mjs";
 const h=x=>createHash("sha256").update(String(x)).digest("hex");
 function fixture(count=4){
  const baseline={height:977229,hash:h("anchor")};
@@ -55,6 +55,6 @@ test("explicit segment bounds and the finite logical native cap fail closed",()=
  const q=fixture(33);assert.throws(()=>nextDetachedSegment(q),/bounded segment/);
  assert.throws(()=>nextDetachedSegment(fixture(MAX_AMO_REPLAY_BLOCKS+1)),/bounded qualification/);
  assert.throws(()=>nextDetachedSegment({...q,segmentLimit:33}),/suffix limit/);
- const huge=fixture(449);huge.qualification.blocks.forEach(b=>{b.newNativeBytes=128*1024**2;});
+ const huge=fixture(MAX_AMO_NATIVE_BYTES/(128*1024**2)+1);huge.qualification.blocks.forEach(b=>{b.newNativeBytes=128*1024**2;});
  assert.throws(()=>nextDetachedSegment(huge),/native byte budget/);
 });

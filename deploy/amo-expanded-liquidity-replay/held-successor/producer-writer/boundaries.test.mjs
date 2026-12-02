@@ -8,6 +8,8 @@ import {isDeepStrictEqual} from "node:util";
 import {resolve} from "node:path";
 import {digest,renderOperations} from "./render.mjs";
 import {originalQ5} from "./q5-continuation.mjs";
+import {operationalVerifierFiles,admittedContinuationChanges} from "../../preflight.mjs";
+import {verifyPrefixSourceBridge} from "../../prefix-source-bridge.mjs";
 
 const inputs=process.env.AMO_HELD_REVIEW_INPUTS, stage=new URL("../../",import.meta.url);
 const H=(x,n=64)=>x.repeat(n);
@@ -19,7 +21,7 @@ function context(){
   // Compute the actual verifier-file delta from the real historical manifest and
   // the current local candidate. This synthetic next manifest has no source or release authority.
   const next={...old,sourceCommit:H("a",40),sourceTree:H("b",40),dependencySha256:H("c"),verifier:{...old.verifier}};
-  for(const k of [...Object.keys(next.verifier),...["qualification-segments.mjs","publication-input.mjs","limits.json","resource-policy.mjs","replay_policy.py"].map(n=>"deploy/amo-expanded-liquidity-replay/"+n)])
+  for(const k of new Set([...Object.keys(next.verifier),...["qualification-segments.mjs","publication-input.mjs","limits.json","resource-policy.mjs","replay_policy.py",...operationalVerifierFiles].map(n=>"deploy/amo-expanded-liquidity-replay/"+n),"server/work-amo-v8-worker-readiness.mjs"]))
     next.verifier[k]=digest(readFileSync(new URL(k,new URL("../../",stage))));
   const bytes=Buffer.from(JSON.stringify(next));
   function binding(m,raw){
@@ -155,6 +157,18 @@ test("successor held Q5 continuation uses original native-success identity, fres
     const check=(prefix=c.prefix,current=c.current,event=journal)=>pf.verifyHeldQ5Source(prefix,current,event);
     assert.equal(await check(),true);
     assert.equal(roots.length,2);assert.equal(deps.length,2);assert.equal(ancestry.length,1);
+    for(const removed of [false,true]) {
+      const changed=structuredClone(c.next);
+      if(removed)delete changed.verifier["deploy/amo-expanded-liquidity-replay/preflight.mjs"];
+      else changed.verifier["deploy/amo-expanded-liquidity-replay/unreviewed-fixture-only.mjs"]=H("7");
+      const bytes=Buffer.from(JSON.stringify(changed));
+      await assert.rejects(verifyPrefixSourceBridge({priorBinding:c.prefix.sourceBinding,
+        currentBinding:{...c.current,sourceManifestSha256:digest(bytes)},priorManifestBytes:c.prior,currentManifestBytes:bytes,
+        qualificationSha256:originalQ5.qualificationSha256,historicalSuccess:c.terminal,
+        observedInvocation:originalQ5.invocation,expectedInvocation:originalQ5.invocation,
+        reviewedVerifierChanges:admittedContinuationChanges(originalQ5.sourceCommit),
+        verifyDependencyEquivalence:async()=>true,checkDescendant:async()=>true}),/unexpected verifier helper changes/);
+    }
     for(const [failure,msg] of [["old-manifest",/manifest bytes/],["new-manifest",/manifest bytes/],
       ["active",/installed source/],["dependencies",/engine or dependency/],["ancestry",/not descendant/]]) {
       fault=failure;await assert.rejects(check(),msg);
@@ -172,7 +186,7 @@ test("successor held Q5 continuation uses original native-success identity, fres
   }finally{delete globalThis.heldBridgeTest;loader.deregister();}
 });
 
-test("native writer arm, terminal and verifier agree through row 1152, reject row 1153 and retain exact restoration reserve",options,()=>{
+test("native writer arm, terminal and verifier agree through row 1344, reject row 1345 and retain exact restoration reserve",options,()=>{
   const c=context();
   const py=String.raw`import sys,json
 v=json.loads(sys.argv[1])
@@ -180,8 +194,8 @@ def mod(name):
     ns={}; exec(compile(v[name],name,'exec'),ns); return ns
 a=mod("amo-held-writer-arm.py"); t=mod("amo-held-writer-terminal.py")
 h='1'*64; inv='a'*32; owner='Sentinel_'+'b'*32; now=1000; deadline=now+4500000
-for n in [796,797,896,897,1024,1025,1152,1153]:
-    tip={'height':977229+n,'hash':h}; ok=797<=n<=1152
+for n in [796,797,896,897,1024,1025,1152,1153,1202,1344,1345]:
+    tip={'height':977229+n,'hash':h}; ok=797<=n<=1344
     try:
         permit=a["build_permit"](receipts=dict.fromkeys(a['PINS'],h),tip=tip,invocation=inv,
           owner_message_id=owner,now_ms=now,writer_not_after_ms=deadline,restoration_by_ms=deadline+900000)
@@ -193,8 +207,8 @@ for n in [796,797,896,897,1024,1025,1152,1153]:
     try: verified=t['read_ack'](raw,0,ack,h)
     except ValueError: assert not ok
     else: assert ok and verified['independentRollbackProofRequired'] and not verified['publicationAuthority']
-print('eight exact frame boundaries verified')`;
+print('eleven exact frame boundaries verified')`;
   const fixture=Object.fromEntries(["amo-held-writer-arm.py","amo-held-writer-terminal.py"].map(k=>[k,c.outputs[k]]));
   const run=spawnSync("/usr/bin/python3",["-IB","-c",py,JSON.stringify(fixture)],{stdio:["ignore","pipe","pipe"],timeout:10000,encoding:"utf8"});
-  assert.equal(run.status,0,run.stderr);assert.match(run.stdout,/eight exact frame boundaries/);
+  assert.equal(run.status,0,run.stderr);assert.match(run.stdout,/eleven exact frame boundaries/);
 });

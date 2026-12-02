@@ -17,8 +17,9 @@ import zlib
 from collections.abc import Sequence
 
 MIB=1024**2
+MAX_HEADER_BYTES=1152*1024
 MAGIC=b'POWAMOPA'
-MAX_BLOCKS=1152
+MAX_BLOCKS=1344
 
 
 def need(ok,why):
@@ -59,8 +60,8 @@ def indexed_rows(raw,verified,pin):
     def u32(pos):
         need(pos+4<=len(raw),'Truncated production row descriptor')
         return struct.unpack_from('>I',raw,pos)[0]
-    pos=45+u32(9)
-    need(pos<=len(raw),'Truncated production wire header')
+    size=u32(9);pos=45+size
+    need(0<size<=MAX_HEADER_BYTES and pos<=len(raw),'Truncated or unbounded production wire header')
     logical=json.loads(raw[45:pos])['logical']
     need(type(logical) is int and 0<logical<=192*MIB,'Expanded production receipt exceeds bound')
     rows=[]
@@ -93,6 +94,6 @@ def read_production(raw,pin,*,node,inspect_entry,inspect_sha256,owner_invocation
     result=subprocess.run([node,str(entry),owner_invocation,pin],stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,check=True,timeout=min(60,deadline-time.monotonic()),
         env={'PATH':'/usr/bin:/bin','LC_ALL':'C'})
-    need(0<len(result.stdout)<=MIB+512 and guard() is True and time.monotonic()<deadline,
+    need(0<len(result.stdout)<=MAX_HEADER_BYTES+512 and guard() is True and time.monotonic()<deadline,
          'Production inspection failed to return inside original owner interval')
     return indexed_rows(raw,json.loads(result.stdout),pin)

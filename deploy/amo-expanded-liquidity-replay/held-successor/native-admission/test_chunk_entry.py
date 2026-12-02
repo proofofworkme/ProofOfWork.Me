@@ -1,5 +1,7 @@
 """Memory-only native source/terminal contracts; no host or payload mutation."""
-import copy,hashlib,importlib.util,json,unittest
+import ast,copy,hashlib,importlib.util,json,unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 from pathlib import Path
 HERE=Path(__file__).resolve().parent
 def module(name):
@@ -10,8 +12,41 @@ def canonical(x):return (json.dumps(x,sort_keys=True,separators=(',',':'))+'\n')
 class NativeContracts(unittest.TestCase):
  def test_segment_boundaries_match_retained_namespace_without_history_claims(self):
   p={'replay':{'qualificationSha256':'a'*64}};b={'releaseId':'b'*12+'-20261201T120000Z'}
-  for i,want in ((0,0),(15,0),(16,16),(735,720),(736,736),(741,736),(742,742),(757,742),(758,758),(1151,1142)):
+  for i,want in ((0,0),(15,0),(16,16),(735,720),(736,736),(741,736),(742,742),(757,742),(758,758),(1151,1142),(1343,1334)):
    self.assertEqual(c.segment({'height':977230+i},p,b),'detached-spool-release-'+'a'*12+'-segment-'+str(want).zfill(3)+'-20261201')
+ def test_shared_policy_matches_copied_runtime_native_bounds(self):
+  policy=json.loads((HERE.parent.parent/'limits.json').read_text())
+  self.assertEqual((policy['maxReplayBlocks'],policy['maxNativeBytes']),(1344,72*1024**3))
+  checks={'native-admission/chunk_census.py':{'LAST':policy['anchorHeight']+policy['maxReplayBlocks'],'NATIVE':policy['maxNativeBytes'],'FRAME':policy['maxNativeFrameBytes']},
+   'native-cold/chunk_source.py':{'MAX_NATIVE':policy['maxNativeBytes']},
+   'native-cold/chunk_observer.py':{'MAX_CHUNKS':policy['maxNativeBytes']//65536+policy['maxReplayBlocks']},
+   'activation/wire.py':{'MAX_BLOCKS':policy['maxReplayBlocks']},
+   'activation/prepared_stage.py':{'MAX_FRAMES':policy['maxReplayBlocks'],'MAX_NATIVE':policy['maxNativeBytes'],'MAX_ALLOCATED':policy['maxAllocatedStageBytes']}}
+  for relative,wanted in checks.items():
+   found={}
+   for node in ast.parse((HERE.parent/relative).read_text()).body:
+    if isinstance(node,ast.Assign) and len(node.targets)==1 and isinstance(node.targets[0],ast.Name) and node.targets[0].id in wanted:
+     found[node.targets[0].id]=eval(compile(ast.Expression(node.value),relative,'eval'),{'__builtins__':{}},{})
+   self.assertEqual(found,wanted,relative)
+  self.assertEqual(c.MAX_FRAMES,policy['maxReplayBlocks'])
+  self.assertEqual(c.MAX_HELD_TAIL_FRAMES,policy['maxContinuationBlocks'])
+  self.assertEqual(c.MAX_ALLOCATED,policy['maxAllocatedStageBytes'])
+ def test_allocation_accepts_every_frame_namespace_and_bounded_tail_but_refuses_foreign_or_excess(self):
+  # Every continuation may add one height under a fresh qualification. Seals
+  # share its payload directory; the compiled held-tail port adds at most16.
+  maximum=c.MAX_FRAMES+c.MAX_HELD_TAIL_FRAMES
+  self.assertEqual(c.MAX_PAYLOAD_DIRECTORIES,maximum)
+  root=Path('/fixture/prepared')
+  def run(count,foreign=False,allocation=512):
+   names=['namespace-'+str(i) for i in range(count)];allowed={n+'/payload.jsonb.gz' for n in names}
+   rows=[(str(root),names+(['foreign-empty'] if foreign else []),[])]+[(str(root/n),[],['payload.jsonb.gz']) for n in names]
+   with patch.object(c.os,'walk',return_value=iter(rows)),patch.object(c,'need_dir',side_effect=lambda p:Path(p)),\
+        patch.object(Path,'lstat',return_value=SimpleNamespace(st_blocks=1)),patch.object(c,'spool_stat',return_value={'allocatedBytes':allocation}):
+    return c.allocation(root,allowed)
+  self.assertEqual(run(maximum),(2*maximum+1)*512)
+  with self.assertRaisesRegex(ValueError,'namespace count'):run(maximum+1)
+  with self.assertRaisesRegex(ValueError,'Unreviewed directory'):run(1,foreign=True)
+  with self.assertRaisesRegex(ValueError,'physical policy'):run(1,allocation=c.MAX_ALLOCATED)
  def terminal_fixture(self):
   root=Path('/var/lib/proofofwork/amo-standby/native-replay-aaaaaaaa-20261201/private-current-chunk-census-v1')
   b={'bootId':'b'*32,'sourceBinding':{'sourceCommit':'a'*40}};runtime,plan,result=h(1),h(2),h(3);invocation='c'*32

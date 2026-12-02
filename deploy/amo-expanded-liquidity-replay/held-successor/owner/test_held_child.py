@@ -57,7 +57,7 @@ class HeldChildTests(unittest.TestCase):
         with self.assertRaises(ValueError): self.check(v)
         v=fixture(); v['owner']['supervisorPid']='0'
         with self.assertRaises(ValueError): self.check(v)
-        v=fixture(); v['tip']['height']=978382
+        v=fixture(); v['tip']['height']=978574
         with self.assertRaises(ValueError): self.check(v)
 
     def test_kernel_lock_requires_original_pid_and_exact_inode(self):
