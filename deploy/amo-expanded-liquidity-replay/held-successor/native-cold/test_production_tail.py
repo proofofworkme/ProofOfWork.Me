@@ -11,14 +11,14 @@ def allocation_contract(test,raw,root_name):
     root=Path('/fixture/prepared');ns={'os':os,'need':codec.need,'need_dir':lambda p:Path(p),root_name:str(root),
         'spool_stat':lambda p:{'allocatedBytes':512}}
     exec(compile(ast.Module(body=nodes,type_ignores=[]),'<actual-tail-allocation>','exec'),ns)
-    test.assertEqual(ns['MAX_FRAMES'],1344)
+    test.assertEqual(ns['MAX_FRAMES'],2048)
     def run(count,nested=False,blocks=1):
         names=['namespace-'+str(i) for i in range(count)]
         rows=[(str(root),names,[])]+[(str(root/n),['foreign-nested'] if nested else [],['payload']) for n in names]
         with patch.object(os,'walk',return_value=iter(rows)),patch.object(Path,'lstat',return_value=types.SimpleNamespace(st_blocks=blocks)):
             return ns['allocation']()
-    test.assertEqual(run(1344),(2*1344+1)*512)
-    with test.assertRaisesRegex(ValueError,'segment count'):run(1345)
+    test.assertEqual(run(2048),(2*2048+1)*512)
+    with test.assertRaisesRegex(ValueError,'segment count'):run(2049)
     with test.assertRaisesRegex(ValueError,'nesting'):run(1,nested=True)
     with test.assertRaisesRegex(ValueError,'physical policy'):run(0,blocks=48*1024**3//512+1)
 

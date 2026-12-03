@@ -15,5 +15,5 @@ test('fresh tuple census preserves missing chunk math and refuses formerly absen
 test('data and inode reservation uses original measured formula and finite positive data',()=>{
  const value={missingWireBytes:1001,missingChunks:2,uniqueChunks:4,last128WireBytes:2001,qualificationFileBytes:30};
  assert.deepEqual(dataReservation(value),{additionalDataBytes:Math.ceil(5*1001/4)+1024+Math.ceil(5*2001/4)+128*8192+64*1024**2+4*1024**3,requiredDataInodes:16384,requiredWalInodes:256});
- for(const patch of [{missingChunks:0},{missingChunks:5},{missingWireBytes:72*1024**3+1},{qualificationFileBytes:128*1024**2+1}])assert.throws(()=>dataReservation({...value,...patch}));
+ for(const patch of [{missingChunks:0},{missingChunks:5},{missingWireBytes:128*1024**3+1},{qualificationFileBytes:128*1024**2+1}])assert.throws(()=>dataReservation({...value,...patch}));
 });

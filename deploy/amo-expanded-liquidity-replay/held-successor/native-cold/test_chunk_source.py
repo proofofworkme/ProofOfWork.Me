@@ -10,7 +10,7 @@ def digest(value):return hashlib.sha256(value).hexdigest()
 class Stream(unittest.TestCase):
     def setUp(self):
         tree=ast.parse((HERE/'chunk_source.py').read_text());nodes=[n for n in tree.body if isinstance(n,ast.ClassDef)]
-        self.ns={'hashlib':hashlib,'time':time,'need':need,'canonical':canonical,'digest':digest,'ANCHOR':977229,'LAST':978573,'MAX_NATIVE':77309411328,
+        self.ns={'hashlib':hashlib,'time':time,'need':need,'canonical':canonical,'digest':digest,'ANCHOR':977229,'LAST':979277,'MAX_NATIVE':137438953472,
                  'FORMAT':'work-amo-private-native-preparation-v2','SOURCE':{'fixtureOnly':True},'pin':lambda x:type(x) is str and len(x)==64,
                  'wal_suffix_wire':types.SimpleNamespace(read_wires=lambda row,**kw:(b'\x01old',b'\x01new'))}
         exec(compile(ast.Module(body=nodes,type_ignores=[]),'<fixture-small-wires-only>','exec'),self.ns)

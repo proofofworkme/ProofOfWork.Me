@@ -19,12 +19,12 @@ once('Buffer.from("POWAMOQS", "ascii")','Buffer.from("POWAMOPA", "ascii")');
 once('from "./resource-policy.mjs"','from '+JSON.stringify(pathToFileURL(root+'/resource-policy.mjs').href));
 const codec=await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'));
 const q={format:'work-amo-production-qualification-v1',qualified:true,publicationAuthority:false,
- anchor:{height:977229,hash:'0'.repeat(64)},tip:{height:978573,hash:(1344).toString(16).padStart(64,'0')},
- physicalGeneration:{format:'test-preserved-physical-witnesses',rows:Array.from({length:1345},(_,i)=>({
+ anchor:{height:977229,hash:'0'.repeat(64)},tip:{height:979277,hash:(2048).toString(16).padStart(64,'0')},
+ physicalGeneration:{format:'test-preserved-physical-witnesses',rows:Array.from({length:2049},(_,i)=>({
   height:977229+i,hash:i.toString(16).padStart(64,'0'),mainSha256:'1'.repeat(64),nativeSha256:'2'.repeat(64),
   nativeBytes:134217728,manifestSha256:'3'.repeat(64),parts:2048,generationSha256:'4'.repeat(64),
   archiveGenerationSha256:'5'.repeat(64),mainGenerationSha256:'6'.repeat(64),canonicalGenerationSha256:'7'.repeat(64),chunksGenerationSha256:'8'.repeat(64)}))},
- blocks:Array.from({length:1344},(_,i)=>({height:977230+i,hash:(i+1).toString(16).padStart(64,'0'),previousBlockHash:i.toString(16).padStart(64,'0'),value:'actual-row-'+i}))};
+ blocks:Array.from({length:2048},(_,i)=>({height:977230+i,hash:(i+1).toString(16).padStart(64,'0'),previousBlockHash:i.toString(16).padStart(64,'0'),value:'actual-row-'+i}))};
 const raw=codec.encodeSegmentedQualification(q),decoded=codec.decodeSegmentedQualification(raw);
 const header=Object.fromEntries(Object.entries(decoded).filter(([key])=>key!=='blocks'));
 process.stdout.write(JSON.stringify({packed:raw.toString('base64'),header}));
@@ -36,14 +36,14 @@ class Wire(unittest.TestCase):
             check=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=20)
         value=json.loads(result.stdout);cls.raw=base64.b64decode(value['packed']);cls.pin=M['sha'](cls.raw)
         cls.verified={'phase':'production-inspection-complete','format':'pow-amo-production-inspection-v1',
-                      'filePin':cls.pin,'count':1344,'header':value['header'],'publicationAuthority':False}
+                      'filePin':cls.pin,'count':2048,'header':value['header'],'publicationAuthority':False}
     def test_actual_codec_wire_indexes_lazily_and_preserves_authenticated_header(self):
         q=M['indexed_rows'](self.raw,self.verified,self.pin)
-        self.assertEqual(len(q['blocks']),1344);self.assertEqual(q['blocks'][1343]['height'],978573);self.assertEqual(q['blocks'][1343]['value'],'actual-row-1343')
+        self.assertEqual(len(q['blocks']),2048);self.assertEqual(q['blocks'][2047]['height'],979277);self.assertEqual(q['blocks'][2047]['value'],'actual-row-2047')
         self.assertEqual(q['physicalGeneration'],self.verified['header']['physicalGeneration'])
         self.assertGreater(len(json.dumps(self.verified,separators=(',',':')).encode()),1024**2)
         self.assertLessEqual(int.from_bytes(self.raw[9:13],'big'),M['MAX_HEADER_BYTES'])
-        self.assertEqual(M['MAX_HEADER_BYTES'],1152*1024)
+        self.assertEqual(M['MAX_HEADER_BYTES'],2 * 1024 ** 2)
         self.assertIsInstance(q['blocks'][12:16],M['Rows'])
         self.assertEqual([r['height'] for r in q['blocks'][12:16]],[977242,977243,977244,977245])
     def test_metadata_limit_plus_one_refuses(self):

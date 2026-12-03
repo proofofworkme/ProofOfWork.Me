@@ -14,7 +14,7 @@ from original_canonical import chain_guard,native_rpc,native_snapshot,identity_o
 from disk_split import canonical,digest
 from disk_plan import need,pin
 ANCHOR=977229
-MAX_NATIVE=77309411328
+MAX_NATIVE=137438953472
 FORMAT='work-amo-private-native-preparation-v2'
 
 class PreparedChunkSource:

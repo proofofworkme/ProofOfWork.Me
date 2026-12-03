@@ -121,6 +121,6 @@ class ControlBounds(unittest.TestCase):
         for expression in limits:
             code=compile(ast.Expression(expression),'<actual-rehearsal-proof-open-and-close>','eval')
             for key in [*M['FILES'],*M['TAIL_FILE']]:
-                self.assertEqual(eval(code,{},dict(key=key)),128*1024**2 if key=='qualification' else 288*1024 if key=='noCommit' else 256*1024)
+                self.assertEqual(eval(code,{},dict(key=key)),128*1024**2 if key=='qualification' else 448 * 1024 if key=='noCommit' else 256*1024)
 
 if __name__=='__main__':unittest.main()

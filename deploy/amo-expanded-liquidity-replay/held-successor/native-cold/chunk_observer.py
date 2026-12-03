@@ -10,7 +10,7 @@ from disk_plan import need,pin
 from chunk_source import PreparedChunkSource
 
 BATCH=128
-MAX_CHUNKS=77309411328//65536+1344
+MAX_CHUNKS=137438953472//65536+2048
 GUARD="json_build_object('role',current_user,'session',session_user,'backendRole',(SELECT usename FROM pg_stat_activity WHERE pid=pg_backend_pid()),'pid',pg_backend_pid(),'startedUs',(SELECT (extract(epoch FROM backend_start)*1000000)::numeric::text FROM pg_stat_activity WHERE pid=pg_backend_pid()),'database',current_database(),'readOnly',current_setting('transaction_read_only'),'defaultReadOnly',current_setting('default_transaction_read_only'),'spill',current_setting('temp_file_limit'),'workMem',current_setting('work_mem'),'parallel',current_setting('max_parallel_workers_per_gather'),'statement',current_setting('statement_timeout'),'lock',current_setting('lock_timeout'),'search',current_setting('search_path'))"
 
 def request_sql(chunks,physical):

@@ -253,7 +253,7 @@ def render(evidence_root, codec_path, codec_sha256, *, source, release, stock_pi
             # Preserve every historical control charge and add the full bounded
             # original-pointer proof independently, on its actual control device.
             new=once(new,'controls = 128*M + M + 4*256*1024 + controls_inodes*65536 + 2*65536',
-                'controls = 128*M + M + 4*256*1024 + controls_inodes*65536 + 2*65536 + 294912',name)
+                'controls = 128*M + M + 4*256*1024 + controls_inodes*65536 + 2*65536 + 458752',name)
         if leaf == 'incremental_capacity.py':
             new=once(new,'import hot_suffix', (HERE/'historical_measurement.py').read_text()+chr(10)+'import evidence_paths'+chr(10)+'import hot_suffix',name)
         if leaf == 'physical_scope.py':

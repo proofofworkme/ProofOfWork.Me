@@ -28,7 +28,7 @@ function fixtureSource(revision) {
   return {bytes,binding};
 }
 
-for (const blockCount of [1152,1344]) test(`a verified legacy 742-frame prefix continues through ${blockCount} governed blocks and reopens in the publisher`, async () => {
+for (const blockCount of [1152,1344,2048]) test(`a verified legacy 742-frame prefix continues through ${blockCount} governed blocks and reopens in the publisher`, async () => {
   const lastHeight=977229+blockCount;
   const fixture = scenario({blockCount,occupied:true,occupiedHeights:new Set([lastHeight])});
   const {options,rows,hashes} = fixture;

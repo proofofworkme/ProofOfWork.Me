@@ -9,8 +9,8 @@ import runpy
 ANCHOR = 977229
 MAX_TARGET = runpy.run_path(str(Path(__file__).resolve().parents[2] / 'replay_policy.py'))['LAST_HEIGHT']
 MAX_APPEND = 16
-# 1345 exact pointer triples plus their original proof envelope fit this fixed control bound.
-MAX_PROOF_BYTES = 288 * 1024
+# 2049 exact pointer triples plus their original proof envelope fit this fixed control bound.
+MAX_PROOF_BYTES = 448 * 1024
 ANCHOR_HASH = '0000000000000000000113f979011a14bdcecdb509671b763fc60a02ebaccbc9'
 HEX = re.compile(r'[0-9a-f]{64}\Z')
 def require(ok, reason):

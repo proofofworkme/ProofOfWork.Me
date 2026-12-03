@@ -1,40 +1,57 @@
 # ProofOfWork OP_RETURN Infrastructure
 
-## AMO bounded-continuation preparation — 2026-12-02
+## AMO bounded-continuation preparation — 2026-12-03
 
 The prepared successor uses one source-bound resource policy in
 `deploy/amo-expanded-liquidity-replay/limits.json`. JavaScript and Python
 consumers validate the same canonical bytes. Its full replay range starts at
-977230 and admits at most 1,344 frames, through 978573. Incumbent logical
-native bytes must be strictly below 72 GiB; proposed logical bytes may equal
-72 GiB. The separately measured allocated staging ceiling remains 48 GiB.
+977230 and admits at most 2,048 frames, through 979277. Incumbent logical
+native bytes must be strictly below 128 GiB; proposed logical bytes may equal
+128 GiB. The separately measured allocated staging ceiling remains 48 GiB.
 Raw bytes, aggregate qualification receipt sizes, piece sizes, free-space floors and
-native frame limits retain their existing independent bounds. This is a
-finite candidate window, not permission to raise a limit during execution.
+native frame limits retain their existing independent bounds. A running job
+cannot raise this finite candidate window.
 
-The owner approved this finite successor after the December 2 read-only census
-found 1,202 frames through 978431 and 62,524,030,941 incumbent native bytes.
-The December 1 envelope of 1,152 frames through 978381 and 56 GiB had been
-exceeded by 50 frames and 2,394,488,797 bytes. Its failed attempts and original
-receipts remain historical evidence. At the observed checkpoint, the successor
-leaves 142 count slots and 14,785,380,387 logical bytes. The byte allowance covers
-only 110 worst-case 128 MiB frames, so count headroom alone is not a guarantee.
+The owner approved the December 3 successor after the 07:51:37 UTC read-only
+census found 1,362 complete frames through 978591 and 71,799,310,038 incumbent
+native bytes. This exceeded the December 2 count limit by eighteen frames.
+The new window leaves 686 count slots and 65,639,643,434 logical bytes at that
+observation. The byte allowance covers only 489 worst-case 128 MiB frames;
+it does not guarantee all count slots fit. A fresh checkpoint, physical fit and
+full-origin runtime completion remain unproved until actual native execution.
 The 48 GiB allocated-stage ceiling, physical free-space floors, CPU and memory
 limits, six-hour replay deadline, and sixteen-frame continuation limit do not
-increase. Current producer, admission, cold, owner and restoration consumers
-must agree on the new source-bound policy before another native attempt.
-The complete 1,344-frame original-pointer fixture is 274,728 bytes and no longer
-fits the old 256 KiB restoration control bound. Its writer, supervisor and
-independent reader use one finite 288 KiB control bound; exact pointer evidence
-is preserved. This derived metadata allowance does not raise native payload,
-qualification, physical allocation or phase limits.
-The actual Node 24 full-range physical-generation header fixture measured 1,121,271
-bytes, exceeding the old 1 MiB header bound. Its shared private, held and
-production qualification codec and inspection readers use a finite 1,152 KiB
-header bound (1,179,648 bytes), leaving 58,377 bytes above that measured maximum
-row fixture. The overall 128 MiB encoded and 192 MiB logical qualification
-limits remain unchanged, as do the separate 1 MiB census-result and 128 MiB
-aggregate census-ancestry bounds. Historical smaller headers remain readable.
+increase. The original thirty-two-block bootstrap and sixteen-block freshness
+fences remain exact. The first complete census starts from genuine P1; later
+preparation and census generations must advance together.
+
+The December 2 envelope of 1,344 frames through 978573 and 72 GiB remains
+historical evidence, as does the December 1 envelope of 1,152 frames through
+978381 and 56 GiB. The December 2 census measured 1,202 frames through 978431
+and 62,524,030,941 native bytes. Original receipts and failed attempts retain
+their exact resource limits and outcomes; they are not relabeled.
+
+The actual 2,048-frame original-pointer fixture occupies 417,640 bytes; the
+conservative three-block restoration extension plus anchor occupies 418,249.
+The writer, supervisor and independent reader use one finite 448 KiB control
+bound (458,752 bytes). The prior 1,344-frame fixture measured 274,728 bytes
+under its 288 KiB allowance. Exact pointer evidence is preserved. The complete
+2,048-frame production physical-generation header fixture measured 1,706,295
+bytes, so the shared private, held and production codec and inspection readers
+use a 2 MiB header bound, leaving 390,857 bytes. The prior 1,344-frame fixture
+measured 1,121,271 bytes under its 1,152 KiB allowance. Overall 128 MiB encoded
+and 192 MiB logical qualifications, separate 1 MiB census results and 128 MiB
+aggregate census ancestry remain unchanged. Historical smaller forms remain readable.
+
+The historical-range SQL has a finite 2,305-row limit: 2,048 replay frames plus
+the unchanged 256 observed-advance bound and one anchor. The completed census
+admits at most 2,064 exact payload directories, covering one namespace per frame
+plus the unchanged sixteen-frame held-tail interface; foreign or nested paths
+still refuse. Its metadata reserve is `2 * 2048 * 8192 + 4 MiB = 36 MiB`, charged
+inside the unchanged 48 GiB allocation guard. This larger reserve reduces room
+for payloads. Prepared-stage reuse separately charges its actual existing tree
+plus `2048 * 8192 + 4 MiB`, because existing seals are already included. None of
+these metadata bounds grants additional physical allocation or phase time.
 The earlier isolated helper-source transfer ceiling was 2,150,000 bytes. The
 owner approved the measured maintenance plan with a 3,100,000-byte allowance,
 then explicitly approved a 3,200,000-byte ceiling for the required historical

@@ -7,7 +7,7 @@ python3 -I -B local_review.py verify-local "$evidence" "$manifest" "$selection" 
   --dry-request "$request" --dry-request-sha256 "$request_sha256"
 ```
 
-The historical selection is a JSON object with `format` equal to `pow-amo-held-owner-package-review-selection-v4`, `sourceBinding` (the seven observed stock fields), `releaseId`, `advance`, `baselineSha256` (the independently reviewed Node baseline) and `componentInventories` (the producer, custody and restoration inventory digests). The dry request uses the original canonical private v1 syntax, digest, disjoint WAL selectors beginning with ds105b, and distinct closing hot selector. A current dry request fits the shared 1,344-frame envelope; historical requests keep their original admitted bounds. A successful selection verifies identifiers and the engine scope. Both `physicalEvidenceVerified` and `nativeDependencyEquivalenceVerified` remain false. The phase-plan reviewer separately checks the selected owner message, newly observed invocation and boot, attempt, supervisor, absolute window, and 900-second restoration reserve.
+The historical selection is a JSON object with `format` equal to `pow-amo-held-owner-package-review-selection-v4`, `sourceBinding` (the seven observed stock fields), `releaseId`, `advance`, `baselineSha256` (the independently reviewed Node baseline) and `componentInventories` (the producer, custody and restoration inventory digests). The dry request uses the original canonical private v1 syntax, digest, disjoint WAL selectors beginning with ds105b, and distinct closing hot selector. A current dry request fits the shared 2,048-frame envelope; historical requests keep their original admitted bounds. A successful selection verifies identifiers and the engine scope. Both `physicalEvidenceVerified` and `nativeDependencyEquivalenceVerified` remain false. The phase-plan reviewer separately checks the selected owner message, newly observed invocation and boot, attempt, supervisor, absolute window, and 900-second restoration reserve.
 
 ## Historical native provider boundary
 
@@ -68,7 +68,7 @@ The current plan binds one independently authenticated full private native prepa
 invocation, plan, result and qualification digests, and the complete current cold
 lineage by request and verified selection digests. A single replay can support
 many distinct disjoint cold physical jobs. No fabricated replay segmentation is
-needed. The selected tip is finite through 978573. Source preparation must return
+needed. The selected tip is finite through 979277. Source preparation must return
 actual verified private rows, source binding and cold selection; historical logical
 sizing counters cannot satisfy it. The source adapter reopens actual live source,
 database and canonical ancestry before and after native wire reads. Its
@@ -99,7 +99,7 @@ backup and no-release-hold fences remain unchanged. WAL allocation is sampled at
 two-second intervals through postmaster stop. Native results require actual seed
 and pair receipts, exact physical predecessors, durable custody, application
 terminals and PID1 terminals. Neither current source authority nor the logical
-72 GiB budget substitutes for the separate allocated-stage 48 GiB admission gate.
+128 GiB budget substitutes for the separate allocated-stage 48 GiB admission gate.
 
 Run the source regression suite entirely in memory and stdout:
 
@@ -223,7 +223,7 @@ The runtime source contract therefore bounds each file at 4 MiB, each original
 or candidate source set at 8 MiB, and the canonical inline plan at 12 MiB. The
 owner, writer and reconciliation readers use the same plan bound. Exact approved
 metadata and original bytes remain independently checked; this changes no native
-72 GiB logical, 48 GiB allocated-stage or maintenance-phase allowance.
+128 GiB logical, 48 GiB allocated-stage or maintenance-phase allowance.
 
 Runtime plan v2 additionally binds only `sourceDirectories.declarations`. An
 existing parent retains its observed device, inode and reviewed metadata. If

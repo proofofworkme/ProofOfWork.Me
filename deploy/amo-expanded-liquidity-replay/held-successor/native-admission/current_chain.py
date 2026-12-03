@@ -39,7 +39,7 @@ def _join(held,historical,private,source_binding,private_terminal,held_selection
              all(held[k] is False for k in ('qualified','publishAdmission','publicationAuthority')),
              'Actual current held rollback qualification required')
     need(held['sourceBinding']==source_binding and point(held['tip']),'Actual current source and checkpoint differ')
-    rows=held['blocks'];need(len(rows)==held['tip']['height']-ANCHOR and 889<=len(rows)<=1344,'Finite held range differs')
+    rows=held['blocks'];need(len(rows)==held['tip']['height']-ANCHOR and 889<=len(rows)<=2048,'Finite held range differs')
     need(type(historical) is dict and set(historical) in ({'review','physicalTerminals'},{'review','physicalTerminals','historicalMeasurements','historicalRowsSha256'}),'Separately reopened original review and physical terminals required')
     if production:
         need('historicalRowsSha256' in historical and historical['historicalRowsSha256']==[digest(row) for row in rows[:BASE]],
@@ -115,7 +115,7 @@ def _join(held,historical,private,source_binding,private_terminal,held_selection
 def measured_wal_bytes(census,historical,chain,hot):
     """Preserve the original measured 64 GiB WAL inequality and physical coverage."""
     wal=historical['segmentWalBytes'];moving=[r['generatedWalBytes'] for r in chain['records']]
-    need(len(wal)==6 and wal[0]==4464820784 and 1<=len(moving)<=1344-BASE and
+    need(len(wal)==6 and wal[0]==4464820784 and 1<=len(moving)<=2048-BASE and
          all(type(v) is int and 0<v<=4*G for v in [*wal[1:],*moving]),'Missing genuine disjoint WAL measurements')
     need(hot['measuredWhileHeld'] is True and hot['publicationAuthority'] is False and
          0<census['realPredecessorStoredBytes']<=hot['predecessorCoverBytes'] and 0<census['realOldMainJsonBytes']<=96*M,

@@ -34,7 +34,7 @@ def validate(q,scope,cfg):
          q['publicationAuthority'] is False and not any(k in q for k in ('rollbackOnly','heldRollbackOnly','publishAdmission')) and
          q['sourceBinding']==cfg['sourceBinding'] and q['tip']==scope['tip'] and q['attempt']==scope['attempt'] and
          q['holdSha256']==scope['holdSha256'] and q['ownerAuthoritySha256']==scope['authorizationSha256'] and
-         len(q['blocks'])==q['tip']['height']-977229 and 797<=len(q['blocks'])<=1344,
+         len(q['blocks'])==q['tip']['height']-977229 and 797<=len(q['blocks'])<=2048,
          'Genuine fresh production source scope differs')
     return q
 

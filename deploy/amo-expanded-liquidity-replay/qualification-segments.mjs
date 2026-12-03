@@ -4,8 +4,8 @@ import { isUtf8 } from "node:buffer";
 import { deflateRawSync, inflateRawSync } from "node:zlib";
 
 const maxFile = policy.maxQualificationBytes, maxRow = policy.maxQualificationBytes, maxLogical = policy.maxQualificationLogicalBytes;
-// 1345 anchor-inclusive physical witnesses require 1,117,696 bytes before fixed metadata.
-export const MAX_QUALIFICATION_HEADER_BYTES = 1152 * 1024;
+// 2049 anchor-inclusive physical witnesses require 1,702,720 bytes before fixed metadata.
+export const MAX_QUALIFICATION_HEADER_BYTES = 2 * 1024 ** 2;
 const maxPiece = policy.maxQualificationPieceBytes, maxPackedPiece = maxPiece + 65536, maxHeader = MAX_QUALIFICATION_HEADER_BYTES;
 const maxFrames = policy.maxReplayBlocks, anchorHeight = policy.anchorHeight;
 const stock = "work-amo-expanded-liquidity-replay-qualification-v3", held = "work-amo-held-rollback-evidence-v1";

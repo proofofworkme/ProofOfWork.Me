@@ -6,9 +6,9 @@ Only hashes, lengths and tuple identities are retained; native payloads are not.
 """
 import gzip,hashlib,json,re,zlib
 ANCHOR=977229
-LAST=978573
+LAST=979277
 FRAME=128*1024**2
-NATIVE=72*1024**3
+NATIVE=128*1024**3
 PIECE=16*1024**2
 ENCODED=128*1024**2
 DECODED=192*1024**2

@@ -25,7 +25,7 @@ test('current source binding rejects missing fields, inherited producer identity
 });
 test('plan binds finite policy and independent exact source control',()=>{
  assert.equal(validatePlan(plan,binding,h(10),policy),plan);
- for(const mutate of [x=>x.tip.height=977229,x=>x.tip.height=978574,x=>x.tip.height=978285.5,x=>x.bindingSha256=h(99),x=>x.publicationAuthority=true,x=>x.extra=true]){
+ for(const mutate of [x=>x.tip.height=977229,x=>x.tip.height=979278,x=>x.tip.height=978285.5,x=>x.bindingSha256=h(99),x=>x.publicationAuthority=true,x=>x.extra=true]){
   const value=structuredClone(plan);mutate(value);assert.throws(()=>validatePlan(value,binding,h(10),policy));
  }
 });
@@ -103,7 +103,7 @@ test('distinct continuation plans/results preserve exact private origin and refu
  assert.equal(validateContinuationPlan(next,binding,h(10),policy),next);assert.throws(()=>validatePlan(next,binding,h(10),policy));
  const p=q();p.prefix={kind:'private-native-generation',tip:{height:next.tip.height-16,hash:h(100)},preparationSha256:h(22),resultSha256:h(21),counters:[1040,1,1,1]};
  assert.equal(preparationResult(p,{...args,plan:next}).qualified,false);
- for(const mutate of [x=>x.tip.height=978574,x=>x.previous.qualificationSha256='bad',x=>x.previous.mode='publish',x=>x.publicationAuthority=true]){
+ for(const mutate of [x=>x.tip.height=979278,x=>x.previous.qualificationSha256='bad',x=>x.previous.mode='publish',x=>x.publicationAuthority=true]){
   const changed=structuredClone(next);mutate(changed);assert.throws(()=>validateContinuationPlan(changed,binding,h(10),policy));
  }
  for(const mutate of [x=>x.prefix.kind='qualification',x=>x.prefix.tip.height--,x=>x.prefix.preparationSha256=h(23),x=>x.prefix.resultSha256=h(24)]){

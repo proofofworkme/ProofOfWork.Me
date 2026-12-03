@@ -17,9 +17,9 @@ import zlib
 from collections.abc import Sequence
 
 MIB=1024**2
-MAX_HEADER_BYTES=1152*1024
+MAX_HEADER_BYTES=2 * 1024 ** 2
 MAGIC=b'POWAMOPA'
-MAX_BLOCKS=1344
+MAX_BLOCKS=2048
 
 
 def need(ok,why):

@@ -16,7 +16,7 @@ import zlib
 from collections.abc import Sequence
 
 MIB = 1 << 20
-MAX_HEADER_BYTES = 1152*1024
+MAX_HEADER_BYTES = 2 * 1024 ** 2
 MAGIC = b'POWAMOQS'
 VERIFY = """
 import fs from 'node:fs';

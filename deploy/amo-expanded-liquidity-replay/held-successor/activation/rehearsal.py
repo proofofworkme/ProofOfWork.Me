@@ -88,7 +88,7 @@ def verify_chain(selection,documents,qualification,current_source,current_prefix
     inv=o['invocationId'];attempt=o['attempt'];tip=q['tip'];hold=q['holdSha256'];qsha=pins['qualification']
     need(q['format']=='work-amo-held-rollback-evidence-v1' and q['qualified'] is False and q['rollbackOnly'] is True
          and q['publishAdmission'] is False and q['publicationAuthority'] is False and q['attempt']==attempt
-         and 797<=len(q['blocks'])<=1344 and q['databaseIdentity']['databaseName']=='proof_indexer'
+         and 797<=len(q['blocks'])<=2048 and q['databaseIdentity']['databaseName']=='proof_indexer'
          and q['databaseIdentity']['systemIdentifier']=='7652445986754609384' and q['databaseIdentity']['port']==5432,
          'Completed rehearsal lacks exact held rollback qualification')
     prefix=current_prefix['rows'];gap=len(q['blocks'])-len(prefix)
@@ -236,7 +236,7 @@ class RehearsalReader:
         selected_files={**FILES,**(TAIL_FILE if 'coldCompletion' in s['files'] else {})}
         for key,name in selected_files.items():
             self.check(deadline)
-            raw=protected(scope/name,s['files'][key],128*1024**2 if key=='qualification' else 288*1024 if key=='noCommit' else 256*1024)
+            raw=protected(scope/name,s['files'][key],128*1024**2 if key=='qualification' else 448 * 1024 if key=='noCommit' else 256*1024)
             raws[key]=raw
             if key!='qualification':documents[key]=document(raw)
         q=self.wire(raws['qualification'],s['files']['qualification'],deadline)
@@ -277,7 +277,7 @@ class RehearsalReader:
             result['heldTail']['completionSha256']=s['files']['coldCompletion']
         else:self.completed_tail=None
         for key,name in selected_files.items():
-            protected(scope/name,s['files'][key],128*1024**2 if key=='qualification' else 288*1024 if key=='noCommit' else 256*1024)
+            protected(scope/name,s['files'][key],128*1024**2 if key=='qualification' else 448 * 1024 if key=='noCommit' else 256*1024)
         self.check(deadline)
         return {**result,'rehearsalEvidenceSha256':request_sha,'terminalRefs':dict(s['files']),
                 'ownerInvocationId':o['invocationId'],'ownerRuntimeSha256':o['runtimeSha256'],

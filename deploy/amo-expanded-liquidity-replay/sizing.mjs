@@ -30,7 +30,7 @@ export const HISTORICAL_RANGE_SQL = `SELECT b.height,b.block_hash,b.previous_blo
   FROM proof_indexer.blocks b
   LEFT JOIN proof_indexer.work_amo_block_transitions t ON (t.network,t.block_height,t.block_hash)=(b.network,b.height,b.block_hash)
   LEFT JOIN proof_indexer.work_transition_archive_v1 a ON (a.network,a.block_height,a.block_hash)=(b.network,b.height,b.block_hash)
-  WHERE b.network='livenet' AND b.canonical AND b.height BETWEEN $1 AND $2 ORDER BY b.height LIMIT 1410`;
+  WHERE b.network='livenet' AND b.canonical AND b.height BETWEEN $1 AND $2 ORDER BY b.height LIMIT ${AMO_REPLAY_POLICY.maxReplayBlocks + MAX_OBSERVED_ADVANCE + 1}`;
 
 export function sizingTotals(rows) {
   const total = [0, 0, 0, 0];

@@ -66,7 +66,7 @@ class Owner(unittest.TestCase):
                        {"candidateSourceSha256":"a"*64},{"dependencySha256":"e"*64}):
             with self.assertRaises(ValueError):c.checked_source(self.manifest,{**self.source,**update},self.release)
         for group,key in (("custody",c.PREFIX+"stage-main-v3.mjs"),("producer","amo-held-native-qualifier-entry-v2.mjs"),
-                          ("restoration","amo-held-postwriter-entry-1344.mjs")):
+                          ("restoration","amo-held-postwriter-entry-2048.mjs")):
             parts={k:dict(v) for k,v in self.parts.items()};parts[group][key]+=b"\n"
             with self.assertRaises(ValueError):c.build(E,**self.args,parts=parts,reviewed_parts=self.pins,stage_members=self.members)
         members=dict(self.members);name=next(iter(members));members[name]+=b"x"
@@ -125,14 +125,14 @@ class Owner(unittest.TestCase):
         first={"invocationId":env["DS105B_INV"],"planSha256":env["DS105B"],"receiptSha256":"3"*64}
         hot={"invocationId":"c"*32,"planSha256":"4"*64,"receiptSha256":"5"*64}
         req={"format":"pow-amo-private-pre-admission-request-v1","releaseId":self.release,
-             "sourceManifestSha256":self.source["sourceManifestSha256"],"tip":{"height":978573,"hash":"d"*64},
+             "sourceManifestSha256":self.source["sourceManifestSha256"],"tip":{"height":979277,"hash":"d"*64},
              "lineage":{"wal":[first],"hot":hot}}
         def inspect(r,pkg=self.basis):
             raw=c.canonical(r)
             return c.review_selection(E,pkg,raw,c.sha(raw),reviewed_package=psha)
         self.assertFalse(inspect(req)["physicalEvidenceVerified"])
         for reject in ({**req,"sourceManifestSha256":c.OLD_SOURCE},
-                       {**req,"tip":{**req["tip"],"height":978574}},{**req,"lineage":{"wal":[first],"hot":first}}):
+                       {**req,"tip":{**req["tip"],"height":979278}},{**req,"lineage":{"wal":[first],"hot":first}}):
             with self.assertRaises(ValueError):inspect(reject)
         with self.assertRaisesRegex(ValueError,"Owner package changed"):
             inspect(req,{**self.basis,"owner-historical-frame-link-v4.py":b"pass"})

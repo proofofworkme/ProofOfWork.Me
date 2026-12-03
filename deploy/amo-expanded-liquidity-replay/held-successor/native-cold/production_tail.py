@@ -8,7 +8,7 @@ from tail_files import need_dir,save,spool_stat,protected,fsync_dir
 from candidate_profile import SOURCE,N,RELEASE,PRODUCTION_PREPARED_ROOT,PRODUCTION_PRIVATE_INVOCATION
 need=codec.need;sha=codec.sha;canonical=codec.canonical
 # The authenticated tail codec caps all distinct payload heights at LAST.
-MAX_FRAMES=1344
+MAX_FRAMES=2048
 
 def paths(plan,key):
     folder=Path(N)/('production-owner-'+plan['held']['supervisorInvocationId']);need_dir(folder)

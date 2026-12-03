@@ -11,12 +11,12 @@ const encoded = value => JSON.stringify(value, null, 2) + "\n";
 test("committed AMO policy is finite, canonical, and separate from allocated staging", () => {
   assert.ok(Object.isFrozen(policy));
   assert.deepEqual(parseAmoReplayPolicy(bytes), policy);
-  assert.equal(policy.anchorHeight + policy.maxReplayBlocks, 978573);
+  assert.equal(policy.anchorHeight + policy.maxReplayBlocks, 979277);
   assert.equal(policy.maxContinuationBlocks, 16);
-  assert.equal(MAX_AMO_NATIVE_BYTES, 72 * 1024 ** 3);
+  assert.equal(MAX_AMO_NATIVE_BYTES, 128 * 1024 ** 3);
   assert.equal(MAX_AMO_ALLOCATED_STAGE_BYTES, 48 * 1024 ** 3);
   assert.equal(MAX_AMO_NATIVE_READ_BYTES, MAX_AMO_NATIVE_BYTES + 128 * 1024 ** 2);
-  for (const value of [null, [], {...policy, unexpected: 1}, {...policy, maxReplayBlocks: 1345},
+  for (const value of [null, [], {...policy, unexpected: 1}, {...policy, maxReplayBlocks: 2049},
     {...policy, maxNativeBytes: Number.MAX_SAFE_INTEGER}, {...policy, maxAllocatedStageBytes: 49 * 1024 ** 3},
     {...policy, maxContinuationBlocks: 32}, {...policy, maxRawBytes: "4294967296"}])
     assert.throws(() => parseAmoReplayPolicy(encoded(value)));
@@ -34,10 +34,10 @@ test("strict incumbent and inclusive proposed bounds never reset across slices",
   assert.equal(nativeSuffixCensusReady({...at, native_bytes: String(MAX_AMO_NATIVE_BYTES)}, 1056), false);
   assert.equal(nativeSuffixCensusReady({...at, native_bytes: "1056", largest_frame_bytes: "1057"}, 1056), false);
   assert.equal(nativeSuffixCensusReady({...at, native_bytes: "2113", largest_frame_bytes: "2"}, 1056), false);
-  assert.ok(validAmoReplaySpan(1344));
-  assert.equal(validAmoReplaySpan(1345), false);
-  assert.deepEqual(plannedTip(978573, "a".repeat(64)), {height: 978573, hash: "a".repeat(64)});
-  assert.throws(() => plannedTip(978574, "a".repeat(64)));
+  assert.ok(validAmoReplaySpan(2048));
+  assert.equal(validAmoReplaySpan(2049), false);
+  assert.deepEqual(plannedTip(979277, "a".repeat(64)), {height: 979277, hash: "a".repeat(64)});
+  assert.throws(() => plannedTip(979278, "a".repeat(64)));
 });
 
 test("native decode work includes the anchor and charges repeated reads", async () => {

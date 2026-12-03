@@ -8,7 +8,7 @@ import ast,hashlib,importlib.util,json,os,re,selectors,socket,stat,subprocess,sy
 from pathlib import Path
 SUCCESS='7ad2d189f7e94e70a38c781354912448'
 FAILURE='d9b373ed55a64feb8242e02dbe79a49c'
-MAX_FRAMES=1344
+MAX_FRAMES=2048
 MAX_HELD_TAIL_FRAMES=16
 # A continuation preserves every prior payload and adds at least one height.
 # Even a fresh namespace for every height uses at most one directory per frame;
@@ -113,7 +113,7 @@ def validate_plan(p,b):
          p['publicationAuthority'] is False and type(p['replay']) is dict and
          set(p['replay'])=={'invocationId','planSha256','resultSha256','qualificationSha256'} and inv(p['replay']['invocationId']) and
          all(pin(v) for k,v in p['replay'].items() if k!='invocationId') and type(p['selected']) is dict and set(p['selected'])=={'height','hash'} and
-         type(p['selected']['height']) is int and 977229<p['selected']['height']<=978573 and pin(p['selected']['hash']),
+         type(p['selected']['height']) is int and 977229<p['selected']['height']<=979277 and pin(p['selected']['hash']),
          'Wrong exact completed-preparation census request')
     if continued:
         need(selector(p['previous']) and type(p['rehearsals']) is list and len(p['rehearsals'])<=4 and

@@ -186,7 +186,7 @@ test("successor held Q5 continuation uses original native-success identity, fres
   }finally{delete globalThis.heldBridgeTest;loader.deregister();}
 });
 
-test("native writer arm, terminal and verifier agree through row 1344, reject row 1345 and retain exact restoration reserve",options,()=>{
+test("native writer arm, terminal and verifier agree through row 2048, reject row 2049 and retain exact restoration reserve",options,()=>{
   const c=context();
   const py=String.raw`import sys,json
 v=json.loads(sys.argv[1])
@@ -194,8 +194,8 @@ def mod(name):
     ns={}; exec(compile(v[name],name,'exec'),ns); return ns
 a=mod("amo-held-writer-arm.py"); t=mod("amo-held-writer-terminal.py")
 h='1'*64; inv='a'*32; owner='Sentinel_'+'b'*32; now=1000; deadline=now+4500000
-for n in [796,797,896,897,1024,1025,1152,1153,1202,1344,1345]:
-    tip={'height':977229+n,'hash':h}; ok=797<=n<=1344
+for n in [796,797,896,897,1024,1025,1152,1153,1202,2048,2049]:
+    tip={'height':977229+n,'hash':h}; ok=797<=n<=2048
     try:
         permit=a["build_permit"](receipts=dict.fromkeys(a['PINS'],h),tip=tip,invocation=inv,
           owner_message_id=owner,now_ms=now,writer_not_after_ms=deadline,restoration_by_ms=deadline+900000)

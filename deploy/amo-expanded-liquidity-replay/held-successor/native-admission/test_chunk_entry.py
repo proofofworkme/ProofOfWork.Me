@@ -12,11 +12,11 @@ def canonical(x):return (json.dumps(x,sort_keys=True,separators=(',',':'))+'\n')
 class NativeContracts(unittest.TestCase):
  def test_segment_boundaries_match_retained_namespace_without_history_claims(self):
   p={'replay':{'qualificationSha256':'a'*64}};b={'releaseId':'b'*12+'-20261201T120000Z'}
-  for i,want in ((0,0),(15,0),(16,16),(735,720),(736,736),(741,736),(742,742),(757,742),(758,758),(1151,1142),(1343,1334)):
+  for i,want in ((0,0),(15,0),(16,16),(735,720),(736,736),(741,736),(742,742),(757,742),(758,758),(1151,1142),(2047,2038)):
    self.assertEqual(c.segment({'height':977230+i},p,b),'detached-spool-release-'+'a'*12+'-segment-'+str(want).zfill(3)+'-20261201')
  def test_shared_policy_matches_copied_runtime_native_bounds(self):
   policy=json.loads((HERE.parent.parent/'limits.json').read_text())
-  self.assertEqual((policy['maxReplayBlocks'],policy['maxNativeBytes']),(1344,72*1024**3))
+  self.assertEqual((policy['maxReplayBlocks'],policy['maxNativeBytes']),(2048,128*1024**3))
   checks={'native-admission/chunk_census.py':{'LAST':policy['anchorHeight']+policy['maxReplayBlocks'],'NATIVE':policy['maxNativeBytes'],'FRAME':policy['maxNativeFrameBytes']},
    'native-cold/chunk_source.py':{'MAX_NATIVE':policy['maxNativeBytes']},
    'native-cold/chunk_observer.py':{'MAX_CHUNKS':policy['maxNativeBytes']//65536+policy['maxReplayBlocks']},

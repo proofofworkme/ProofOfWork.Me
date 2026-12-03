@@ -15,7 +15,7 @@ test("JS and Python admit exactly the same source-bound finite policy",()=>{
  const old=JSON.parse(raw);
  const bad=[raw.trim(),raw.replace('"model":','"model":"duplicate", "model":'),
   JSON.stringify({...old,unknown:1},null,2)+"\n"];
- for(const [key,value] of [["maxReplayBlocks",1345],["maxContinuationBlocks",32],["maxNativeBytes",0],
+ for(const [key,value] of [["maxReplayBlocks",2049],["maxContinuationBlocks",32],["maxNativeBytes",0],
   ["maxAllocatedStageBytes",56*1024**3],["maxQualificationBytes",256*1024**2],["maxRawBytes",true]])
   bad.push(JSON.stringify({...old,[key]:value},null,2)+"\n");
  for(const bytes of bad){assert.throws(()=>parseAmoReplayPolicy(bytes));assert.equal(python(bytes),null);}

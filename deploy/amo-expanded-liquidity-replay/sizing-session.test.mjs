@@ -6,6 +6,7 @@ import {spawn} from 'node:child_process';
 import {SIZING_PG_OPTIONS,SIZING_IDENTITY_SQL,sizingRequestSql,checkSizingGuard,decodeSizingRows,sizingTransport} from './sizing-session.mjs';
 import {NATIVE_DIGEST_SQL,HEADER,peerIdentitySql} from './preflight.mjs';
 import {HISTORICAL_RANGE_SQL} from './sizing.mjs';
+assert.match(HISTORICAL_RANGE_SQL,/LIMIT 2305$/u);
 const guard={database:'proof_indexer',effectiveRole:'postgres',loginRole:'postgres',backendPid:123,backendRole:'postgres',
  readOnly:'on',defaultReadOnly:'on',spill:'0',workMem:'64MB',parallel:'0',statementTimeout:'40s',lockTimeout:'1s',standardStrings:'on',idleTransactionTimeout:'5min',idleSessionTimeout:'5min'};
 const cell=(oid,value)=>({oid,value});
@@ -85,7 +86,7 @@ test('physical generation catalog admits only exact bounded metadata requests',(
  const rows=Array.from({length:16},(_,i)=>[977229+i,'a'.repeat(64)]);
  assert.match(sizingRequestSql(GENERATION_ROWS_SQL,[JSON.stringify(rows)]),/generation_sha/u);
  for(const values of [[],Array.from({length:17},(_,i)=>[977229+i,'a'.repeat(64)]),[[977228,'a'.repeat(64)]],
-  [[978574,'a'.repeat(64)]],[[977229,'a'.repeat(64)],[977231,'b'.repeat(64)]],[[977229,'a'.repeat(63)]],[[977229,'a'.repeat(64),1]]])
+  [[979278,'a'.repeat(64)]],[[977229,'a'.repeat(64)],[977231,'b'.repeat(64)]],[[977229,'a'.repeat(63)]],[[977229,'a'.repeat(64),1]]])
   assert.throws(()=>sizingRequestSql(GENERATION_ROWS_SQL,[JSON.stringify(values)]));
  assert.throws(()=>sizingRequestSql(GENERATION_ROWS_SQL,[' '.repeat(4097)]));
  assert.throws(()=>sizingRequestSql(GENERATION_CATALOG_SQL,['unexpected']));
@@ -122,5 +123,5 @@ test('capacity catalog accepts only complete finite rows and sorted unique chunk
   [['b'.repeat(64),1],['a'.repeat(64),1]],Array.from({length:513},(_,i)=>[i.toString(16).padStart(64,'0'),1])])
   assert.throws(()=>sizingRequestSql(CAPACITY_CHUNKS_SQL,[JSON.stringify(v)]));
  for(const v of [[],[[977230,'a'.repeat(64)]],[[977229,'a'.repeat(64)],[977231,'b'.repeat(64)]],
-  Array.from({length:1346},(_,i)=>[977229+i,'a'.repeat(64)])])assert.throws(()=>sizingRequestSql(CAPACITY_METADATA_SQL,[JSON.stringify(v)]));
+  Array.from({length:2050},(_,i)=>[977229+i,'a'.repeat(64)])])assert.throws(()=>sizingRequestSql(CAPACITY_METADATA_SQL,[JSON.stringify(v)]));
 });
