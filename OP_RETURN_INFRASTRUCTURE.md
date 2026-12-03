@@ -9592,6 +9592,48 @@ adds the exact new storage-code digest. The original 343/345/347 recovery chain
 and all earlier evidence remain authenticated. A future configured monthly
 rotation uses v3 semantics without requiring another inode-specific upgrade.
 
+The December 2 monthly maintenance completed at revision 349 with its native
+completion and normal-status seal. A later installed-proof attempt refused
+because systemd had cleared the December 1 dmesg pre-command fields; the
+existing historical fallback recognizes only the exact November 3 execution.
+The failed proof remains failed. Successful maintenance does not substitute for
+the still-required installed proof or AMO production qualification.
+
+The proposed `--reconcile-boot-execution-completion` successor admits one typed
+`pow-ui-boot-execution-completion-attestation-v1` for the exact December 1
+execution. Its basis is indirect source-bound native completion, and
+`rawExecStartPreRecovered` remains false. It reopens the exact cdae package,
+intent, completed receipt, status seal and captured native terminal, verifies
+all thirty historical source members, and proves that all four held boot-log
+paths were checked by that source. Retained PID1 observations place the genuine
+completion after the same boot and execution interval. Current unit authority,
+boot ID, invocation, D-Bus times, rotation controls and all four log metadata
+identities are checked before and after those evidence reads. No missing raw
+pre-command field is reconstructed, and dmesg, logs and their configuration are
+not changed. The original live, November 3, expired-journal and v1/v2/v3 paths
+retain their semantics.
+
+The exact five-module bridge preserves completed revision 349 through native
+active revision 350 to a verified successor. Its candidate verifier reopens the
+historical config and reconstructs the historical state from the pinned intent;
+it does not demand that live config/state stay at 349 after activation. Both
+ancestry walkers authenticate the new edge and retain the single original
+monthly migration. The separate source-review v4/owner v8 selection first binds
+a real committed repaired thirty-file package, then its final AMO descendant;
+future commit identities are never invented or made self-referential. Existing
+cdae forms and the two exact historical fixture corrections remain replayable.
+
+The small read-only December 3 document check passed the real retained inputs
+and closed its native invocation with unchanged config/state. It is not a full
+successor runtime-status, installation or retirement result. Those operations
+still require the genuine native plan, fresh full verification and explicit
+maintenance authority. The proposed 3,400,000-byte verification-source ceiling
+covers a measured 3,277,963-byte source set plus a finite 65,536-byte control
+reserve. At the time this amendment was drafted, the recorded source grant
+was 3,200,000 bytes; this proposal itself does not enlarge that grant. All replay,
+staging, free-space, CPU, memory and phase limits retain their separately
+approved bounds.
+
 This transition changes release-tooling verification only. It grants no
 retirement, publication, AMO activation or database-write authority. The
 existing live/rollback pair, capacity floors, source/archive preservation,

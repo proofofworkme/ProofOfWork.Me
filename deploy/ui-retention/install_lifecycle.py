@@ -751,6 +751,50 @@ def monthly_rotation_verifier(payload,old_runtime,descriptor):
     runtime.monthly_companion_bindings=companions
     return runtime
 
+def boot_execution_completion_verifier(payload, old_runtime, descriptor):
+    """One exact sealed349 enters a source-bound indirect execution attestation."""
+    validate_payload(payload)
+    require(payload['config'].get('retentionPolicy') == VPS_POLICY
+            and old_runtime.config.get('retentionPolicy') == VPS_POLICY,
+            'Boot completion requires the unchanged VPS policy')
+    recovery_bindings={
+        '_BOUND_AMO_341_SOURCE':base64.b64decode(payload['files']['deploy/ui-retention/amo_341_recovery.py']['base64'],validate=True),
+        '_BOUND_AMO_341_EXCHANGE_SOURCE':base64.b64decode(payload['files']['deploy/ui-retention/recovery_exchange.py']['base64'],validate=True)}
+    controller=verifier_module(payload,'boot_completion_controller','deploy/ui-retention/lifecycle_remote.py',recovery_bindings)
+    storage=verifier_module(payload,'boot_completion_storage','deploy/audit30/ui-storage.py')
+    require(descriptor == storage.BOOT_EXECUTION_COMPLETION_DESCRIPTOR,
+            'Boot completion descriptor differs')
+    package=Path(old_runtime.config['package']['path'])
+    old=json.loads(read_bound(package/'package.json',old_runtime.config['package']['sha256']))
+    allowed={'deploy/audit30/ui-storage.py','deploy/audit30/ui-release-policy.py','deploy/ui-retention/lifecycle_remote.py',
+             'deploy/ui-retention/install_lifecycle.py','deploy/ui-retention/retirement_receipt.py'}
+    require(set(payload['files'])==set(old['files'])
+            and {name for name in old['files'] if payload['manifest']['files'][name]!=old['files'][name]}==allowed,
+            'Boot completion verifier changed unrelated package bytes')
+    controller.load_module,companions=monthly_companion_loader(package,old,allowed)
+    retirement_module=verifier_module(payload,'boot_completion_retirement','deploy/ui-retention/retirement_receipt.py',{
+        **recovery_bindings,
+        '_BOUND_FAILED_PREPARE_REPAIR':controller.load_module('boot_completion_failed_prepare_repair',
+            Path('/bound/deploy/ui-retention/failed_prepare_repair.py'))})
+    pin=retirement_module.SEALED_349
+    state,state_sha=old_runtime.state()
+    require(old_runtime.config_sha==pin['config'] and state_sha==pin['state']
+            and state['revision']==349 and state['configSha256']==pin['config']
+            and old_runtime.config['package']['sha256']==pin['package']
+            and all(old_runtime.config[k]==old[k] for k in ('sourceCommit','sourceTree')),
+            'Boot completion verifier requires exact sealed349')
+    policy=verifier_module(payload,'boot_completion_policy','deploy/audit30/ui-release-policy.py',
+        {'_BOUND_STORAGE':storage,'_BOUND_RETIREMENT':retirement_module})
+    retirement=retirement_module.load_verified_retirement(old_runtime.config.get('payloadRetirement'),
+        old_runtime.layout,lambda layout:storage.protected_pair(layout,{}))
+    runtime=controller.Runtime(old_runtime.config,old_runtime.config_sha,storage,policy,
+             old_runtime.C,layout=old_runtime.layout,retirement=retirement)
+    runtime.lock_fd=old_runtime.lock_fd
+    runtime.boot_completion_companion_bindings=companions
+    runtime.boot_execution_completion=storage.verify_boot_execution_completion(old_runtime.layout.prefix)
+    return runtime
+
+
 def expired_journal_verifier(payload, old_runtime):
     """Admit only the approved completed state using committed new proof code."""
     validate_payload(payload)
@@ -927,7 +971,17 @@ def completed_package_review(payload, package, old_runtime, review):
         attestation = storage.verify_expired_boot_journal(storage.EXPIRED_BOOT_JOURNAL['invocation'])
         require(attestation == review['journalEvidenceMigration'], 'Journal migration attestation changed')
         boot_proofs['journalEvidenceMigration'] = attestation
-    if 'bootLogRotation' in review:
+    if 'bootExecutionCompletion' in review:
+        attestation=storage.verify_boot_execution_completion(runtime.layout.prefix)
+        require(encoded(attestation)==encoded(review['bootExecutionCompletion']),'Boot completion changed before activation')
+        original=module.Runtime(old_runtime.config,old_runtime.config_sha,storage,policy,custody,
+                                layout=old_runtime.layout,retirement=retirement)
+        original.lock_fd=old_runtime.lock_fd
+        require(encoded(original.completed_monthly_rotation(state,review['stateSha256'],context))==encoded(review.get('monthlyLogRotation'))
+                and review.get('monthlyLogRotation') is not None,
+                'Boot completion changed the preserved monthly projection')
+        boot_proofs['bootExecutionCompletion']=attestation
+    elif 'bootLogRotation' in review:
         original = module.Runtime(old_runtime.config, old_runtime.config_sha, storage, policy, custody, layout=old_runtime.layout)
         require(original.completed_boot_rotation(state, review['stateSha256'], context) == review['bootLogRotation'],
                 'Reviewed boot-log transition changed before package activation')
@@ -1159,6 +1213,9 @@ def upgrade_inventory_locked(request, prefix):
                 'evidence': evidence_inventory(prefix / EVIDENCE.lstrip('/'))}
     if request.get('mode') in ('completed-cycle', 'completed-config-repair', 'completed-boot-log-rotation', 'completed-expired-boot-journal'):
         monthly = 'monthlyLogRotation' in request
+        boot_completion = 'bootExecutionCompletion' in request
+        require(not boot_completion or (request['mode']=='completed-cycle' and not monthly
+                and 'priorStageApprovalSha256' not in request), 'Choose one boot completion migration')
         require(not monthly or request['mode']=='completed-cycle','Monthly migration requires completed-cycle mode')
         repair = request['mode'] == 'completed-config-repair'
         boot = request['mode'] == 'completed-boot-log-rotation'
@@ -1171,6 +1228,7 @@ def upgrade_inventory_locked(request, prefix):
                 prior_reversal['sourcePartialStage'] = source_partial_stage(prefix)
         require(set(request) == {'mode', 'configSha256', 'stateSha256'}
                 | ({'priorStageApprovalSha256'} if prior_reversal else set()) | ({'verificationPayload', 'guardRefusal'} if repair
+                else {'verificationPayload','bootExecutionCompletion'} if boot_completion
                 else {'verificationPayload','monthlyLogRotation'} if monthly else {'verificationPayload'} if boot or journal else set()),
                 'Expanded completed upgrade request')
         if repair:
@@ -1186,9 +1244,16 @@ def upgrade_inventory_locked(request, prefix):
             runtime = expired_journal_verifier(request['verificationPayload'], runtime)
         if monthly:
             runtime=monthly_rotation_verifier(request['verificationPayload'],runtime,request['monthlyLogRotation'])
+        if boot_completion:
+            runtime=boot_execution_completion_verifier(request['verificationPayload'],runtime,request['bootExecutionCompletion'])
         config_raw = read_bound(prefix / CONFIG.lstrip('/'), request['configSha256'])
         state_raw = read_bound(prefix / STATE.lstrip('/'), request['stateSha256'])
         review = completed_review(runtime, request)
+        if boot_completion:
+            attestation=runtime.S.verify_boot_execution_completion(runtime.layout.prefix)
+            require(encoded(attestation)==encoded(runtime.boot_execution_completion),'Boot completion changed during inventory')
+            review['bootExecutionCompletion']=attestation
+            review['preSwitchGuards'],_=runtime.S.safeguards(runtime.layout,model=runtime.S.MONTHLY_ROTATING_LOG_GUARD_MODEL)
         if journal:
             review['journalEvidenceMigration'] = runtime.S.verify_expired_boot_journal(runtime.S.EXPIRED_BOOT_JOURNAL['invocation'])
         if boot:
@@ -1286,8 +1351,12 @@ def upgrade_remote(plan, prefix=Path('/')):
     with deploy_lock(prefix):
         before = upgrade_inventory_locked(plan['request'], prefix)
         require(before == plan['before'], 'Upgrade config/state/guards/evidence changed after review')
-        if 'monthlyLogRotation' in plan['request']:
-            require(all(plan['request']['verificationPayload'][k]==payload[k] for k in ('files','manifest')),'Monthly verifier source differs from install payload')
+        boot_completion_runtime=None
+        if 'bootExecutionCompletion' in plan['request']:
+            boot_completion_runtime=boot_execution_completion_verifier(payload,
+                existing_runtime(plan['request']['configSha256'],prefix),plan['request']['bootExecutionCompletion'])
+        if 'monthlyLogRotation' in plan['request'] or 'bootExecutionCompletion' in plan['request']:
+            require(all(plan['request']['verificationPayload'][k]==payload[k] for k in ('files','manifest')),'Evidence verifier source differs from install payload')
         require(preserve_retirement(payload, before) == payload,
                 'Upgrade changed or stripped completed retirement authority')
         if payload['config'].get('payloadRetirement') is not None:
@@ -1354,6 +1423,10 @@ def upgrade_remote(plan, prefix=Path('/')):
         completion_verification = None
         if completed_mode:
             old_runtime = existing_runtime(plan['request']['configSha256'], prefix)
+            if boot_completion_runtime is not None:
+                # The exact349 runtime was bound before native active-state advancement.
+                # existing_runtime above still freshly authenticates every old package byte.
+                old_runtime=boot_completion_runtime
             completion_verification = completed_package_review(payload, package, old_runtime, review)
         if publication_mode:
             # Never substitute a completion proof. Recheck all three actual roots
@@ -1379,7 +1452,8 @@ def upgrade_remote(plan, prefix=Path('/')):
         read_bound(at(CONFIG), plan['request']['configSha256']); read_bound(at(STATE), sha(encoded(active)))
         if completed_mode:
             guard_storage = (verifier_module(payload, 'journal_preswitch_storage', 'deploy/audit30/ui-storage.py')
-                             if plan['request'].get('mode') == 'completed-expired-boot-journal' else old_runtime.S)
+                             if plan['request'].get('mode') == 'completed-expired-boot-journal'
+                             or 'bootExecutionCompletion' in plan['request'] else old_runtime.S)
             guard_storage.compare_guards(old_runtime.layout, review.get('preSwitchGuards', review['context']['guards']), [])
         os.replace(state_next, at(STATE)); sync(at(STATE).parent)
         os.replace(config_next, at(CONFIG)); sync(at(CONFIG).parent)
@@ -1550,6 +1624,7 @@ def main():
     completed_plan.add_argument('--output', type=Path, required=True)
     completed_plan.add_argument('--reconcile-boot-logs', action='store_true')
     completed_plan.add_argument('--reconcile-monthly-logs', action='store_true')
+    completed_plan.add_argument('--reconcile-boot-execution-completion', action='store_true')
     completed_plan.add_argument('--reconcile-expired-boot-journal', action='store_true')
     publication_plan = sub.add_parser('plan-upgrade-publication-preserved')
     publication_plan.add_argument('--config-sha256', required=True)
@@ -1607,6 +1682,12 @@ def main():
         if getattr(args, 'prior_stage_approval_sha256', None):
             require(SHA.fullmatch(args.prior_stage_approval_sha256), 'Invalid prior stage approval SHA')
             request['priorStageApprovalSha256'] = args.prior_stage_approval_sha256
+        if getattr(args,'reconcile_boot_execution_completion',False):
+            require(not args.reconcile_boot_logs and not args.reconcile_expired_boot_journal
+                    and not args.reconcile_monthly_logs and not args.prior_stage_approval_sha256,
+                    'Choose one evidence migration')
+            storage=verifier_module(payload,'boot_completion_plan_storage','deploy/audit30/ui-storage.py')
+            request.update(bootExecutionCompletion=storage.BOOT_EXECUTION_COMPLETION_DESCRIPTOR,verificationPayload=payload)
         if getattr(args,'reconcile_monthly_logs',False):
             require(not args.reconcile_boot_logs and not args.reconcile_expired_boot_journal
                     and not args.prior_stage_approval_sha256,'Choose one evidence migration')

@@ -992,6 +992,7 @@ class Runtime:
         child_plan = None
         authorized_successor = False
         monthly_successor = False
+        boot_completion_successor = False
         retirement = self.P.retirement_module() if self.retirement is not None else None
         completed_cycle = state.get('lastCompleted', {}).get('cycleId')
         for _ in range(16):
@@ -1013,12 +1014,24 @@ class Runtime:
                 self.verify_status_seal(upgrade, completed, intent['stateTemplate'],
                                         skip=self.verify_upgrade and checkpoint is state)
             prior, _ = read_json(completed['priorState']['path'], upgrade['priorStateSha256'])
-            if retirement is not None and not chain and upgrade['priorConfigSha256'] == retirement.SEALED_347['config']:
+            if retirement is not None and not chain and upgrade['priorConfigSha256'] == retirement.SEALED_349['config']:
                 old_cfg,_=read_json(completed['priorConfig']['path'],upgrade['priorConfigSha256'])
-                retirement.verify_347_child(intent['plan'],self.config,old_cfg,prior,
+                retirement.verify_349_child(intent['plan'],self.config,old_cfg,prior,
+                                           lambda path,pin:read(path,pin)[0],os.path.lexists)
+                require('monthlyLogRotation' not in completed['completionVerification'] and
+                        encoded(completed['completionVerification']['bootExecutionCompletion'])==
+                        encoded(self.S.verify_boot_execution_completion(self.layout.prefix)),
+                        'Sealed boot completion attestation differs')
+                boot_completion_successor=True
+            if retirement is not None and len(chain)==int(boot_completion_successor) and upgrade['priorConfigSha256'] == retirement.SEALED_347['config']:
+                old_cfg,_=read_json(completed['priorConfig']['path'],upgrade['priorConfigSha256'])
+                transition_config=intent['plan']['payload']['config']
+                require(sha(encoded(transition_config))==checkpoint['configSha256'],
+                        'Intermediate monthly package config differs')
+                retirement.verify_347_child(intent['plan'],transition_config,old_cfg,prior,
                                            lambda path,pin:read(path,pin)[0],os.path.lexists)
                 monthly_successor=True
-            if retirement is not None and len(chain)==int(monthly_successor) and upgrade['priorConfigSha256'] == retirement.SEALED_345['config']:
+            if retirement is not None and len(chain)==int(monthly_successor)+int(boot_completion_successor) and upgrade['priorConfigSha256'] == retirement.SEALED_345['config']:
                 old_cfg, _ = read_json(completed['priorConfig']['path'], upgrade['priorConfigSha256'])
                 transition_config=intent['plan']['payload']['config']
                 require(sha(encoded(transition_config))==checkpoint['configSha256'],
@@ -1029,7 +1042,7 @@ class Runtime:
             if 'amo341Recovery' in intent.get('plan', {}).get('request', {}):
                 ancestor = checkpoint is not state
                 if ancestor:
-                    require(child_plan is not None and (len(chain)-int(monthly_successor) == 1 or len(chain)-int(monthly_successor) == 2 and authorized_successor),
+                    require(child_plan is not None and (len(chain)-int(monthly_successor)-int(boot_completion_successor) == 1 or len(chain)-int(monthly_successor)-int(boot_completion_successor) == 2 and authorized_successor),
                             'AMO recovery must be the direct completed-cycle successor or its exact reviewed ancestor')
                     require(not os.path.lexists(Path(chain[-1]['intent']['path']).with_name('verification-failed.json')),
                             'Recovered 343 child has a failed native status')

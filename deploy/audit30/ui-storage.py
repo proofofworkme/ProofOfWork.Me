@@ -91,6 +91,11 @@ EXPIRED_BOOT_JOURNAL = {
     'receipt': 'f5884d764525b82ba38d3d436e26332640bb1b2c37341684560a13c5ed9538c9',
 }
 
+# This attests source-bound completed checks indirectly; no discarded raw
+# pre-command field is reconstructed. Historical native records stay immutable.
+BOOT_EXECUTION_COMPLETION_ATTESTATION = {'basis': 'indirect-source-bound-native-completion', 'execution': {'bootId': '59af04dd-cdb3-47ed-9a82-988bd86ffc48', 'endedUs': 1796106597894256, 'invocationId': '4f9dd61f414b462ca065cc9dc1cf7ef9', 'mainStartMonotonic': '2386238981163', 'startedUs': 1796106591485644, 'unit': 'dmesg.service'}, 'logs': [{'ctimeNs': 1796106597892148871, 'dev': 2049, 'gid': 4, 'ino': 130158, 'mode': 33184, 'mtimeNs': 1796106597892148871, 'nlink': 1, 'path': '/var/log/dmesg', 'size': 6840807, 'uid': 0, 'xattrs': []}, {'ctimeNs': 1796106596542165328, 'dev': 2049, 'gid': 4, 'ino': 129900, 'mode': 33184, 'mtimeNs': 1793720373069000000, 'nlink': 1, 'path': '/var/log/dmesg.0', 'size': 61289, 'uid': 0, 'xattrs': []}, {'ctimeNs': 1796106596535165414, 'dev': 2049, 'gid': 4, 'ino': 129806, 'mode': 33184, 'mtimeNs': 1793714903762838865, 'nlink': 1, 'path': '/var/log/dmesg.1.gz', 'size': 17903, 'uid': 0, 'xattrs': []}, {'ctimeNs': 1796106596524165548, 'dev': 2049, 'gid': 4, 'ino': 141743, 'mode': 33184, 'mtimeNs': 1790146096192392537, 'nlink': 1, 'path': '/var/log/dmesg.2.gz', 'size': 688839, 'uid': 0, 'xattrs': []}], 'native': {'configSha256': '3e27170cbe33e633a710a3e2a55e2f42b3b8c9dcefcd570d5061a7e4a3cd746e', 'contextSha256': 'abc86fbb4fa32af95a156ee996a6384d0bdc3e38cd7b1d4c88854a44465f0565', 'cycle': 'release-2084747c3f8c-20261118T181547Z', 'invocationId': '79bff0c2009e4bff81c821c36dfb87d7', 'journal': [{'INVOCATION_ID': '79bff0c2009e4bff81c821c36dfb87d7', 'MESSAGE': 'Starting amo-ui-monthly-upgrade-apply-cdae91b3-20261202.service - AMO native monthly upgrade baaf05795c8e70c1bc6f8243c3080e04c9644178ad0ff93a83619155254efbc4...', 'MESSAGE_ID': '7d4958e842da4a758f6c1cdc7b36dcc5', 'UNIT': 'amo-ui-monthly-upgrade-apply-cdae91b3-20261202.service', '_BOOT_ID': '59af04ddcdb347ed9a82988bd86ffc48', '_PID': '1', '_UID': '0', '__MONOTONIC_TIMESTAMP': '2515488509948', '__REALTIME_TIMESTAMP': '1796235846080163'}, {'INVOCATION_ID': '79bff0c2009e4bff81c821c36dfb87d7', 'JOB_RESULT': 'done', 'MESSAGE': 'Started amo-ui-monthly-upgrade-apply-cdae91b3-20261202.service - AMO native monthly upgrade baaf05795c8e70c1bc6f8243c3080e04c9644178ad0ff93a83619155254efbc4.', 'MESSAGE_ID': '39f53479d3a045ac8e11786248231fbf', 'UNIT': 'amo-ui-monthly-upgrade-apply-cdae91b3-20261202.service', '_BOOT_ID': '59af04ddcdb347ed9a82988bd86ffc48', '_PID': '1', '_UID': '0', '__MONOTONIC_TIMESTAMP': '2515544267693', '__REALTIME_TIMESTAMP': '1796235901837909'}, {'INVOCATION_ID': '79bff0c2009e4bff81c821c36dfb87d7', 'MESSAGE': 'amo-ui-monthly-upgrade-apply-cdae91b3-20261202.service: Deactivated successfully.', 'MESSAGE_ID': '7ad2d189f7e94e70a38c781354912448', 'UNIT': 'amo-ui-monthly-upgrade-apply-cdae91b3-20261202.service', '_BOOT_ID': '59af04ddcdb347ed9a82988bd86ffc48', '_PID': '1', '_UID': '0', '__MONOTONIC_TIMESTAMP': '2519977367962', '__REALTIME_TIMESTAMP': '1796240334938177'}, {'INVOCATION_ID': '79bff0c2009e4bff81c821c36dfb87d7', 'JOB_RESULT': 'done', 'MESSAGE': 'Stopped amo-ui-monthly-upgrade-apply-cdae91b3-20261202.service - AMO native monthly upgrade baaf05795c8e70c1bc6f8243c3080e04c9644178ad0ff93a83619155254efbc4.', 'MESSAGE_ID': '9d1aaa27d60140bd96365438aad20286', 'UNIT': 'amo-ui-monthly-upgrade-apply-cdae91b3-20261202.service', '_BOOT_ID': '59af04ddcdb347ed9a82988bd86ffc48', '_PID': '1', '_UID': '0', '__MONOTONIC_TIMESTAMP': '2519977370524', '__REALTIME_TIMESTAMP': '1796240334940740'}, {'INVOCATION_ID': '79bff0c2009e4bff81c821c36dfb87d7', 'MESSAGE': 'amo-ui-monthly-upgrade-apply-cdae91b3-20261202.service: Consumed 33min 7.960s CPU time, 2.0G memory peak, 0B memory swap peak.', 'MESSAGE_ID': 'ae8f7b866b0347b9af31fe1c80b127c0', 'UNIT': 'amo-ui-monthly-upgrade-apply-cdae91b3-20261202.service', '_BOOT_ID': '59af04ddcdb347ed9a82988bd86ffc48', '_PID': '1', '_UID': '0', '__MONOTONIC_TIMESTAMP': '2519977370752', '__REALTIME_TIMESTAMP': '1796240334940968'}], 'mainPid': 817144, 'planSha256': '41ce19256b3688eee00cc6ec021577e9f183829e70a64f34780c246665c6c46f', 'refs': {'capture': {'bytes': 414436, 'path': '/var/backups/proofofwork-ui/cleanup-evidence/amo-ui-monthly-upgrade-plan-cdae91b3-20261202/data/upgrade-execution-observation.json', 'sha256': '56a31d645f0c3b4bfbb93724598c5565614e491cc4efdcc977259e9aa08e95fc'}, 'completed': {'bytes': 41023, 'path': '/var/backups/proofofwork-ui/cleanup-evidence/ui-lifecycle-upgrade-c037e7509f8829e87ac1bd5e479286aead109fb663ed5818783960575f082815/completed.json', 'sha256': 'b6575ccca52a7a871f9a3407dd14e798e5c4e38c3af89bd0ffb8f4e940365bd4'}, 'intent': {'bytes': 3173067, 'path': '/var/backups/proofofwork-ui/cleanup-evidence/ui-lifecycle-upgrade-c037e7509f8829e87ac1bd5e479286aead109fb663ed5818783960575f082815/intent.json', 'sha256': '1db72270e6f674acc1f181ea9c822d3e33045f59e4ebb3e1e8ab9666c5e73d63'}, 'package': {'bytes': 4277, 'path': '/var/backups/proofofwork-ui/cleanup-evidence/ui-lifecycle-tools-c037e7509f8829e87ac1bd5e479286aead109fb663ed5818783960575f082815/package.json', 'sha256': 'c037e7509f8829e87ac1bd5e479286aead109fb663ed5818783960575f082815'}, 'verified': {'bytes': 749, 'path': '/var/backups/proofofwork-ui/cleanup-evidence/ui-lifecycle-upgrade-c037e7509f8829e87ac1bd5e479286aead109fb663ed5818783960575f082815/verified.json', 'sha256': 'e979a6ae4a99bb74a3d25959a4516dbf93b03afdf9ef5920b3acb402197f3e04'}}, 'sourceCommit': 'cdae91b3fbdf4c32966fa4c5049fac549418166b', 'sourcePins': {'deploy/audit30/ui-storage.py': {'bytes': 118530, 'sha256': 'd21d1af409153790c03fe1b87a653713e4e094d2cd74e3f9dfa51bf163a70737'}, 'deploy/ui-retention/install_lifecycle.py': {'bytes': 113810, 'sha256': '0c3ec651a2bd5e406d07c3f37b0bcc7a069b22bbc5be1902476b0e95af2f7416'}, 'deploy/ui-retention/lifecycle_remote.py': {'bytes': 125397, 'sha256': 'a22c3c60afd4f87547fe19483c9d4370706f35c6e12aea1dae79a3df19d980d2'}}, 'sourceTree': '103e49fd7566efdeeade7179f3a313c28d738a23', 'stateSha256': 'd5ef680b8799ed83ec911e708ef6dd86850191211b22e27857f4a4d01b40504f', 'unit': 'amo-ui-monthly-upgrade-apply-cdae91b3-20261202.service', 'workerSha256': '586345bf06e4b6daba8318382fd5a1e0713747ae7135dde0d7b65eca1da9bbb2'}, 'rawExecStartPreRecovered': False, 'schema': 'pow-ui-boot-execution-completion-attestation-v1'}
+BOOT_EXECUTION_COMPLETION_DESCRIPTOR = {'attestationSha256': 'f2db5d1ddbd666e0efc02d5ed67cdbc3a8badf3405732669077e0c69a603d90e', 'schema': 'pow-ui-boot-execution-completion-attestation-v1'}
+
 def utc(): return datetime.datetime.now(datetime.timezone.utc).isoformat()
 def encoded(value): return json.dumps(value, sort_keys=True, separators=(',', ':')).encode()
 def digest(value): return hashlib.sha256(encoded(value)).hexdigest()
@@ -623,13 +628,214 @@ def verify_expired_boot_journal(invocation):
             'completionReceiptSha256': pin['receipt'], 'completionIntentSha256': pin['intent'],
             'originalJournalSha256': pin['journalSha256']}
 
+def _boot_completion_native_digest(value):
+    return hashlib.sha256(encoded(value)+b'\n').hexdigest()
+
+
+def _boot_completion_require(ok, message):
+    if not ok: raise ValueError(message)
+
+
+def boot_execution_completion_claim():
+    pin=BOOT_EXECUTION_COMPLETION_ATTESTATION; native=pin['native']
+    return dict(BOOT_EXECUTION_COMPLETION_DESCRIPTOR, basis=pin['basis'],
+                rawExecStartPreRecovered=False, execution=dict(pin['execution']),
+                nativeCompletion={k:native['refs']['completed'][k] for k in ('path','sha256')},
+                nativeStatusSeal={k:native['refs']['verified'][k] for k in ('path','sha256')})
+
+
+def _validate_boot_completion_documents(pin, documents):
+    """Typed indirect attestation; never reconstruct a discarded ExecStartPre."""
+    check=_boot_completion_require; n=pin['native']; e=pin['execution']; refs=n['refs']
+    check(pin['schema']=='pow-ui-boot-execution-completion-attestation-v1'
+          and pin['basis']=='indirect-source-bound-native-completion'
+          and pin['rawExecStartPreRecovered'] is False, 'Boot completion attestation type differs')
+    check(set(documents)=={'package','intent','completed','verified','capture'},
+          'Boot completion native document roster differs')
+    package,intent,completed,verified,capture=(documents[k] for k in ('package','intent','completed','verified','capture'))
+    for name,value in documents.items():
+        check(_boot_completion_native_digest(value)==refs[name]['sha256'], 'Boot completion native bytes differ')
+    check(package['schema']=='pow-ui-retention-package-v1' and len(package['files'])==30
+          and package['sourceCommit']==n['sourceCommit'] and package['sourceTree']==n['sourceTree']
+          and all(package['files'].get(k)==v for k,v in n['sourcePins'].items()),
+          'Boot completion frozen source semantics differ')
+    plan=intent['plan']; payload=plan['payload']; config=payload['config']; template=intent['stateTemplate']
+    check(intent['schema']=='pow-ui-retention-upgrade-intent-v1'
+          and intent['disposition']=='completed-cycle-preserved' and intent['freshPreparationRequired'] is False
+          and plan['schema']=='pow-ui-retention-upgrade-plan-v1'
+          and _boot_completion_native_digest(plan)==n['planSha256']
+          and plan['request']['mode']=='completed-cycle'
+          and 'monthlyLogRotation' in plan['request'], 'Boot completion native plan differs')
+    check(payload['manifest']==package and payload['configSha256']==n['configSha256']
+          and _boot_completion_native_digest(config)==n['configSha256']
+          and config['package']=={'path':str(Path(refs['package']['path']).parent),'sha256':refs['package']['sha256']}
+          and config['sourceCommit']==n['sourceCommit'] and config['sourceTree']==n['sourceTree'],
+          'Boot completion installed payload differs')
+    check(set(payload['files'])==set(package['files']), 'Boot completion source roster differs')
+    for name,descriptor in package['files'].items():
+        row=payload['files'][name]; raw=base64.b64decode(row['base64'],validate=True)
+        check(set(row)=={'base64','bytes','sha256'} and {k:row[k] for k in ('bytes','sha256')}==descriptor
+              and len(raw)==descriptor['bytes'] and hashlib.sha256(raw).hexdigest()==descriptor['sha256'],
+              'Boot completion transported source differs')
+    check(_boot_completion_native_digest(template)==intent['stateTemplateSha256']
+          and template['revision']==349 and template['status']=='complete' and template['pending'] is None
+          and template['activePhase'] is None, 'Boot completion native state template differs')
+    state=dict(template,lastUpgrade=dict(template['lastUpgrade'],intentSha256=refs['intent']['sha256']))
+    check(_boot_completion_native_digest(state)==n['stateSha256'], 'Boot completion sealed state differs')
+    reference=lambda key:{k:refs[key][k] for k in ('path','sha256')}
+    config_ref={'path':'/etc/proofofwork-retention/ui-lifecycle.json','sha256':n['configSha256']}
+    state_ref={'path':'/var/lib/proofofwork-ui-retention/state.json','sha256':n['stateSha256']}
+    check(completed['schema']=='pow-ui-retention-upgrade-completed-v1'
+          and completed['intent']==reference('intent') and completed['config']==config_ref
+          and completed['state']==state_ref and completed['stateRevision']==349
+          and completed['ok'] is True and completed['retentionComplete'] is True
+          and completed['publicationHealthy'] is True and completed['freshPreparationRequired'] is False
+          and completed['preservedCompletedCycleId']==n['cycle'], 'Boot completion receipt differs')
+    review=completed['completionVerification']; context=review['context']
+    check(review['fullCompletionVerified'] is True and 'monthlyLogRotation' in review
+          and _boot_completion_native_digest(context)==n['contextSha256'],
+          'Boot completion full status context differs')
+    expected_rows=[dict(path=r['path'],device=r['dev'],exists=True,mode=r['mode'],uid=r['uid'],gid=r['gid']) for r in pin['logs']]
+    paths={r['path'] for r in expected_rows}
+    for guards in (context['guards'],plan['before']['completedReview']['context']['guards'],
+                   plan['before']['completedReview']['preSwitchGuards'],template['completedContext']['guards']):
+        rows=[r for r in guards['heldCensus'] if r.get('path') in paths]
+        check(guards['heldIdentityModel']=='pow-ui-held-census-rotating-logs-v2'
+              and sorted(rows,key=lambda r:r['path'])==sorted(expected_rows,key=lambda r:r['path']),
+              'Boot completion did not hold all four strict boot paths')
+    check(verified=={'schema':'pow-ui-retention-upgrade-status-verified-v1','ok':True,
+          'config':config_ref,'state':state_ref,'upgradeReceipt':reference('completed'),
+          'preservedCompletedCycleId':n['cycle'],'contextSha256':n['contextSha256']},
+          'Boot completion native status seal differs')
+    w=capture['worker']; c=capture['capture']
+    check(capture['schema']=='amo-ui-native-monthly-upgrade-executed-v1' and capture['host']=='77.42.91.106'
+          and capture['nativePlan']['sha256']==n['planSha256']
+          and w['workerSha256']==n['workerSha256'] and w['sourceCommit']==n['sourceCommit']
+          and w['sourceTree']==n['sourceTree'] and w['ok'] is True
+          and w['nativeNormalStatusCompleted'] is True and w['configurationAndStateUpgraded'] is True
+          and w['ownedCommandChildrenRemaining']==0,
+          'Boot completion actual native worker did not finish')
+    check(w['nativeRecords']==dict(config=config_ref,state=state_ref,
+          **{k:reference(k) for k in ('intent','completed','verified')}),
+          'Boot completion capture is not the sealed native records')
+    rows=[x.split('=',1) for x in c['terminalShow'].splitlines()]
+    check(all(len(x)==2 for x in rows) and len({x[0] for x in rows})==len(rows), 'Malformed boot completion native terminal')
+    terminal=dict(rows)
+    check(w['unit']==n['unit'] and w['invocationId']==n['invocationId'] and w['mainPid']==n['mainPid']
+          and c['owner']['unit']==n['unit'] and c['owner']['invocationId']==n['invocationId']
+          and c['owner']['mainPid']==n['mainPid']
+          and terminal['Id']==n['unit'] and terminal['InvocationID']==n['invocationId']
+          and terminal['ExecMainPID']==str(n['mainPid']) and terminal['MainPID']=='0'
+          and terminal['ExecMainCode']=='1' and terminal['ExecMainStatus']=='0' and terminal['Result']=='success'
+          and c['transportReturnCode']==0 and c['stderrBytes']==0
+          and c['stop']['returnCode']==0 and c['cgroupAfterStop']['kind']=='absent',
+          'Boot completion actual native terminal or closure differs')
+    check(all(capture[k] is False and w[k] is False for k in
+          ('publicationAuthority','amoCutoverAuthority','retirementAuthority')), 'Boot completion scope differs')
+    journal=n['journal']; check(len(journal)==5, 'Boot completion retained journal projection differs')
+    check(all(r['_BOOT_ID']==e['bootId'].replace('-','') and r['_PID']=='1' and r['_UID']=='0'
+          and r['UNIT']==n['unit'] and r['INVOCATION_ID']==n['invocationId']
+          and int(r['__REALTIME_TIMESTAMP'])>e['endedUs']
+          and int(r['__MONOTONIC_TIMESTAMP'])>int(e['mainStartMonotonic']) for r in journal),
+          'Boot completion does not postdate this execution in the same boot')
+    check(sum(r.get('MESSAGE_ID')=='7ad2d189f7e94e70a38c781354912448' for r in journal)==1
+          and any(r.get('JOB_RESULT')=='done' and r.get('MESSAGE_ID')=='39f53479d3a045ac8e11786248231fbf' for r in journal),
+          'Boot completion native successful PID1 events missing')
+
+
+def _boot_completion_documents():
+    pin=BOOT_EXECUTION_COMPLETION_ATTESTATION
+    _boot_completion_require(digest(pin)==BOOT_EXECUTION_COMPLETION_DESCRIPTOR['attestationSha256'],
+                             'Boot completion typed descriptor differs')
+    documents={}
+    for name,ref in pin['native']['refs'].items():
+        h,raw=hash_read(ref['path'],4*1024**2,True)
+        _boot_completion_require(h==ref['sha256'] and len(raw)==ref['bytes'], 'Boot completion protected record differs')
+        documents[name]=json.loads(raw,object_pairs_hook=unique_pairs)
+    _validate_boot_completion_documents(pin,documents)
+    root=Path(pin['native']['refs']['package']['path']).parent
+    for name,row in documents['package']['files'].items():
+        _boot_completion_require(not Path(name).is_absolute() and '..' not in Path(name).parts,
+                                 'Unsafe boot completion source member')
+        h,raw=hash_read(root/name,2*1024**2,True)
+        _boot_completion_require(h==row['sha256'] and len(raw)==row['bytes'], 'Boot completion frozen source changed')
+    journal=Path(pin['native']['refs']['completed']['path']).parent
+    _boot_completion_require(not os.path.lexists(journal/'verification-failed.json'),
+                             'Boot completion has a native failure record')
+    return boot_execution_completion_claim()
+
+
+def _boot_completion_execution_snapshot():
+    fields=('LoadState','FragmentPath','DropInPaths','NeedDaemonReload','Result','ExecMainStatus',
+            'ExecMainStartTimestampMonotonic','ExecStartPre','InvocationID')
+    output=subprocess.check_output(['/usr/bin/systemctl','show','dmesg.service',
+        '--property='+','.join(fields)],text=True,timeout=10)
+    rows=[line.split('=',1) for line in output.splitlines()]
+    _boot_completion_require(all(len(r)==2 for r in rows) and len({r[0] for r in rows})==len(rows),
+                             'Boot completion unit fields differ')
+    settings=dict(rows)
+    _boot_completion_require(set(settings)==set(fields),'Boot completion unit field roster differs')
+    times=subprocess.check_output(['/usr/bin/busctl','--system','get-property','org.freedesktop.systemd1',
+        '/org/freedesktop/systemd1/unit/dmesg_2eservice','org.freedesktop.systemd1.Unit',
+        'InactiveExitTimestamp','InactiveEnterTimestamp'],text=True,timeout=10).splitlines()
+    _boot_completion_require(len(times)==2 and all(re.fullmatch(r't [1-9][0-9]*',r) for r in times),
+                             'Boot completion execution timestamps differ')
+    logs=[]
+    for row in BOOT_EXECUTION_COMPLETION_ATTESTATION['logs']:
+        p=Path(row['path']);s=p.lstat()
+        _boot_completion_require(p.resolve()==p,'Boot completion log path is not canonical')
+        logs.append(dict(path=str(p),dev=s.st_dev,ino=s.st_ino,mode=s.st_mode,uid=s.st_uid,gid=s.st_gid,
+            nlink=s.st_nlink,size=s.st_size,mtimeNs=s.st_mtime_ns,ctimeNs=s.st_ctime_ns,xattrs=attributes(p)))
+    return dict(boot=Path('/proc/sys/kernel/random/boot_id').read_text(),settings=settings,
+                interval=[int(r.split()[1])*1000 for r in times],logs=logs,
+                controls={p:hash_read(p,65536)[0] for p in BOOT_LOG_PINS})
+
+
+def _validate_boot_completion_execution(prefix,snapshot):
+    pin=BOOT_EXECUTION_COMPLETION_ATTESTATION;e=pin['execution']
+    pre='{ path=/usr/bin/savelog ; argv[]=/usr/bin/savelog -m640 -q -p -n -c 5 /var/log/dmesg ; ignore_errors=yes ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }'
+    expected=dict(LoadState='loaded',FragmentPath='/usr/lib/systemd/system/dmesg.service',DropInPaths='',
+        NeedDaemonReload='no',Result='success',ExecMainStatus='0',ExecStartPre=pre,
+        InvocationID=e['invocationId'],ExecMainStartTimestampMonotonic=e['mainStartMonotonic'])
+    started,ended=e['startedUs']*1000,e['endedUs']*1000
+    _boot_completion_require(prefix==Path('/') and snapshot['boot']==e['bootId']+'\n'
+        and snapshot['settings']==expected and snapshot['interval']==[started,ended],
+        'Unrecognized historical Ubuntu boot log interval')
+    _boot_completion_require(snapshot['controls']==BOOT_LOG_PINS,'Boot completion rotation control changed')
+    _boot_completion_require(encoded(snapshot['logs'])==encoded(pin['logs'])
+        and all(stat.S_ISREG(r['mode']) and started<=r['ctimeNs']<=ended and r['mtimeNs']<=ended for r in snapshot['logs']),
+        'Boot completion held log identity or execution interval changed')
+
+
+def _verify_completed_boot_log(prefix,settings,cleared,started,ended):
+    opening=_boot_completion_execution_snapshot();_validate_boot_completion_execution(prefix,opening)
+    _boot_completion_require(all(opening['settings'].get(k)==v for k,v in settings.items())
+        and settings.get('ExecStartPre')==cleared and opening['interval']==[started,ended],
+        'Boot completion execution changed before evidence verification')
+    claim=_boot_completion_documents()
+    closing=_boot_completion_execution_snapshot();_validate_boot_completion_execution(prefix,closing)
+    _boot_completion_require(encoded(closing)==encoded(opening),'Boot completion execution changed during evidence verification')
+    return claim
+
+
+def verify_boot_execution_completion(prefix=Path('/')):
+    """Revalidate one typed completion attestation under the caller's real lock."""
+    # The existing v2 guard authenticates all authority fields and invokes the
+    # typed fallback only for this exact discarded-pre-command execution.
+    interval=verify_boot_log_unit(prefix)
+    current=_boot_completion_execution_snapshot();_validate_boot_completion_execution(prefix,current)
+    _boot_completion_require(interval==(current['interval'][0],current['interval'][1]+999),
+                             'Boot completion interval changed after verification')
+    return boot_execution_completion_claim()
+
+
 def verify_historical_boot_log(prefix, settings, cleared, started, ended):
     pin = HISTORICAL_BOOT_LOG
     boot = Path('/proc/sys/kernel/random/boot_id').read_text()
     if (prefix != Path('/') or boot != pin['boot']+'\n' or started != pin['startedUs']*1000
             or ended != pin['endedUs']*1000
             or settings['ExecMainStartTimestampMonotonic'] != pin['mainStartMonotonic']):
-        raise ValueError('Unrecognized historical Ubuntu boot log interval')
+        return _verify_completed_boot_log(prefix, settings, cleared, started, ended)
 
     # A successful main unit cannot attest the ignored pre-command. Compare
     # today's observations to the original successful SSH capture, using only

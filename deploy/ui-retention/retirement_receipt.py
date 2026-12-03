@@ -78,6 +78,34 @@ SEALED_347_SUCCESSOR_FILES = {
     'deploy/ui-retention/install_lifecycle.py', 'deploy/ui-retention/retirement_receipt.py',
 }
 
+# One exact native 349 successor authenticates an indirect, source-bound boot
+# execution completion. It does not reconstruct raw ExecStartPre or grant deletion.
+SEALED_349 = {'config': '3e27170cbe33e633a710a3e2a55e2f42b3b8c9dcefcd570d5061a7e4a3cd746e',
+ 'state': 'd5ef680b8799ed83ec911e708ef6dd86850191211b22e27857f4a4d01b40504f',
+ 'package': 'c037e7509f8829e87ac1bd5e479286aead109fb663ed5818783960575f082815',
+ 'intent.json': '1db72270e6f674acc1f181ea9c822d3e33045f59e4ebb3e1e8ab9666c5e73d63',
+ 'completed.json': 'b6575ccca52a7a871f9a3407dd14e798e5c4e38c3af89bd0ffb8f4e940365bd4',
+ 'verified.json': 'e979a6ae4a99bb74a3d25959a4516dbf93b03afdf9ef5920b3acb402197f3e04',
+ 'context': 'abc86fbb4fa32af95a156ee996a6384d0bdc3e38cd7b1d4c88854a44465f0565',
+ 'cycle': 'release-2084747c3f8c-20261118T181547Z'}
+BOOT_EXECUTION_COMPLETION = {'attestationSha256': 'f2db5d1ddbd666e0efc02d5ed67cdbc3a8badf3405732669077e0c69a603d90e',
+ 'schema': 'pow-ui-boot-execution-completion-attestation-v1'}
+BOOT_EXECUTION_COMPLETION_CLAIM = {'attestationSha256': 'f2db5d1ddbd666e0efc02d5ed67cdbc3a8badf3405732669077e0c69a603d90e',
+ 'schema': 'pow-ui-boot-execution-completion-attestation-v1',
+ 'basis': 'indirect-source-bound-native-completion',
+ 'rawExecStartPreRecovered': False,
+ 'execution': {'bootId': '59af04dd-cdb3-47ed-9a82-988bd86ffc48',
+               'endedUs': 1796106597894256,
+               'invocationId': '4f9dd61f414b462ca065cc9dc1cf7ef9',
+               'mainStartMonotonic': '2386238981163',
+               'startedUs': 1796106591485644,
+               'unit': 'dmesg.service'},
+ 'nativeCompletion': {'path': '/var/backups/proofofwork-ui/cleanup-evidence/ui-lifecycle-upgrade-c037e7509f8829e87ac1bd5e479286aead109fb663ed5818783960575f082815/completed.json',
+                      'sha256': 'b6575ccca52a7a871f9a3407dd14e798e5c4e38c3af89bd0ffb8f4e940365bd4'},
+ 'nativeStatusSeal': {'path': '/var/backups/proofofwork-ui/cleanup-evidence/ui-lifecycle-upgrade-c037e7509f8829e87ac1bd5e479286aead109fb663ed5818783960575f082815/verified.json',
+                      'sha256': 'e979a6ae4a99bb74a3d25959a4516dbf93b03afdf9ef5920b3acb402197f3e04'}}
+SEALED_349_SUCCESSOR_FILES = frozenset(SEALED_347_SUCCESSOR_FILES)
+
 SOURCE_PARTIAL_STAGE = {
     'releaseId': '5058d1b7f1be-20261124T130342Z',
     'planSha256': '4788f5a9740d3f51f6775c26afcef983efae1a225757972248d54140c03f6e56',
@@ -269,6 +297,76 @@ def verify_347_child(plan, config, prior_config, prior_state, reader, lexists):
                 and {k:transported[k] for k in ('sha256','bytes')} == descriptor
                 and base64.b64decode(transported['base64'], validate=True) == raw,
                 'Sealed 347 successor package bytes differ')
+
+
+def verify_349_child(plan, config, prior_config, prior_state, reader, lexists):
+    pin = SEALED_349
+    request = plan['request']
+    require(type(request) is dict and set(request) == {'mode','configSha256','stateSha256',
+                'bootExecutionCompletion','verificationPayload'}
+            and {k:request[k] for k in ('mode','configSha256','stateSha256','bootExecutionCompletion')} == {
+                'mode':'completed-cycle','configSha256':pin['config'],'stateSha256':pin['state'],
+                'bootExecutionCompletion':BOOT_EXECUTION_COMPLETION}
+            and digest(encoded(prior_config)) == pin['config']
+            and digest(encoded(prior_state)) == pin['state']
+            and prior_state['revision'] == 349 and prior_state['configSha256'] == pin['config']
+            and prior_config['package']['sha256'] == pin['package']
+            and digest(encoded(prior_state['completedContext'])) == pin['context']
+            and prior_state['lastCompleted']['cycleId'] == pin['cycle'],
+            'Expected a tooling successor of the exact sealed 349')
+    evidence = Path(BASE) / 'cleanup-evidence'
+    parent_journal = evidence / ('ui-lifecycle-upgrade-' + pin['package'])
+    require(not lexists(parent_journal / 'verification-failed.json'),
+            'Sealed 349 parent has a failed native status')
+    for name in ('intent.json','completed.json','verified.json'):
+        reader(parent_journal / name, pin[name])
+    require(encoded(plan['before'].get('completedReview', {}).get('bootExecutionCompletion'))
+            == encoded(BOOT_EXECUTION_COMPLETION_CLAIM),
+            'Boot completion reviewed claim differs')
+    payload = plan['payload']
+    verification = request['verificationPayload']
+    require(type(verification) is dict and set(verification) == {'manifest','files','config','configSha256'}
+            and verification['manifest'] == payload['manifest'] and verification['files'] == payload['files']
+            and verification['configSha256'] == digest(encoded(verification['config']))
+            and verification['config'] == {k:v for k,v in config.items()
+                    if k not in ('payloadRetirement','payloadRetirementSourceConfig')},
+            'Boot completion readonly verification source differs from installed payload')
+    manifest = payload['manifest']
+    package_sha = digest(encoded(manifest))
+    directory = evidence / ('ui-lifecycle-tools-' + package_sha)
+    mutable = {'sourceCommit','sourceTree','package','approval','controller'}
+    require(set(config) == set(prior_config)
+            and all(config[k] == prior_config[k] for k in config.keys() - mutable)
+            and set(manifest) == {'schema','sourceCommit','sourceTree','files'}
+            and manifest['schema'] == 'pow-ui-retention-package-v1'
+            and all(manifest[k] == config[k] != prior_config[k] and re.fullmatch(r'[0-9a-f]{40}', config[k])
+                    for k in ('sourceCommit','sourceTree'))
+            and payload['config'] == config and payload['configSha256'] == digest(encoded(config))
+            and config['package'] == {'path':str(directory),'sha256':package_sha}
+            and reader(directory / 'package.json', package_sha) == encoded(manifest),
+            'Sealed 349 successor package or policy differs')
+    require(not lexists(evidence / ('ui-lifecycle-upgrade-' + package_sha) / 'verification-failed.json'),
+            'Sealed 349 successor has a failed native status')
+    old = Path(prior_config['package']['path'])
+    old_files = _json(reader(old / 'package.json', pin['package']))['files']
+    files = manifest['files']
+    require(set(files) == set(old_files)
+            and {name for name in files if files[name] != old_files[name]} == SEALED_349_SUCCESSOR_FILES,
+            'Sealed 349 successor package file scope differs')
+    for key in ('approval','controller'):
+        relative = str(Path(prior_config[key]['path']).relative_to(old))
+        require(config[key] == {'path':str(directory/relative),'sha256':files[relative]['sha256']},
+                'Sealed 349 successor controller or approval differs')
+    require(set(payload['files']) == set(files), 'Boot completion source transport file roster differs')
+    for name, descriptor in files.items():
+        transported = payload['files'][name]
+        raw = reader(directory/name, descriptor['sha256'])
+        require(set(descriptor) == {'sha256','bytes'} and type(descriptor['bytes']) is int
+                and len(raw) == descriptor['bytes']
+                and set(transported) == {'sha256','bytes','base64'}
+                and {k:transported[k] for k in ('sha256','bytes')} == descriptor
+                and base64.b64decode(transported['base64'], validate=True) == raw,
+                'Sealed 349 successor package bytes differ')
 
 
 def publication_upgrade_proof(proof, prior_state, prior_config):
@@ -892,6 +990,7 @@ class VerifiedRetirement:
         authorized_child = False
         authorized_successor = False
         authorized_monthly = False
+        authorized_boot = False
         limit = 16 if historical is None else historical.AUTHORITY['historicalStates']
         while len(seen) < limit:
             depth = len(seen)
@@ -1006,22 +1105,29 @@ class VerifiedRetirement:
             is_recovery = 'amo341Recovery' in intent['plan']['request']
             if mode is not None and depth == 0:
                 require(is_recovery, 'Recovery candidate lacks the exact repair request')
-            if depth == 0 and not is_recovery and prior_config_binding['sha256'] == SEALED_347['config']:
+            if depth == 0 and not is_recovery and prior_config_binding['sha256'] == SEALED_349['config']:
+                verify_349_child(intent['plan'], config, prior_config, prior_state, read_bound, os.path.lexists)
+                require(encoded(proof.get('bootExecutionCompletion')) == encoded(BOOT_EXECUTION_COMPLETION_CLAIM)
+                        and 'monthlyLogRotation' not in proof,
+                        'Boot completion native claim differs')
+                authorized_boot = True
+            lineage_depth = depth - int(authorized_boot)
+            if lineage_depth == 0 and not is_recovery and prior_config_binding['sha256'] == SEALED_347['config']:
                 verify_347_child(intent['plan'], config, prior_config, prior_state, read_bound, os.path.lexists)
                 authorized_monthly = True
-            if depth == int(authorized_monthly) and not is_recovery and prior_config_binding['sha256'] == SEALED_345['config']:
+            if lineage_depth == int(authorized_monthly) and not is_recovery and prior_config_binding['sha256'] == SEALED_345['config']:
                 verify_345_child(intent['plan'], config, prior_config, prior_state, read_bound, os.path.lexists)
                 authorized_successor = True
-            if (depth == 0 or depth == 1 and authorized_successor or
-                    depth == 2 and authorized_successor and authorized_monthly) and not is_recovery and prior_config_binding['sha256'] == RECOVERED_343['config']:
+            if (lineage_depth == 0 or lineage_depth == 1 and authorized_successor or
+                    lineage_depth == 2 and authorized_successor and authorized_monthly) and not is_recovery and prior_config_binding['sha256'] == RECOVERED_343['config']:
                 verify_343_child(intent['plan'], config, prior_config, prior_state, read_bound)
                 require(not os.path.lexists(directory / 'verification-failed.json'),
                         'Recovered 343 child has a failed native status')
                 authorized_child = True
             if is_recovery:
-                require(historical is None and (depth == 0 or authorized_child and
-                        (depth == 1 or depth == 2 and authorized_successor or
-                         depth == 3 and authorized_successor and authorized_monthly)),
+                require(historical is None and (lineage_depth == 0 or authorized_child and
+                        (lineage_depth == 1 or lineage_depth == 2 and authorized_successor or
+                         lineage_depth == 3 and authorized_successor and authorized_monthly)),
                         'AMO recovery must be the direct package successor or its exact reviewed ancestor')
                 historical = amo_341_recovery_module()
                 historical.verify_edge(intent['plan'], config, prior_config, prior_state, read_bound, os.path.lexists)
