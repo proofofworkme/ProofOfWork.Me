@@ -241,7 +241,7 @@ class ActualGit(unittest.TestCase):
         package,_,_=maintenance_fixture()
         source={"sourceCommit":m.MAINTENANCE_COMMIT,"sourceTree":m.MAINTENANCE_TREE}
         self.assertEqual(m.verify_maintenance_package(real_git,source,package),m.MAINTENANCE_FILES)
-    def check_real_delta(self, git, head, tree, corrections=False):
+    def check_real_delta(self, git, head, tree, corrections=False, boot=False):
         changed=real_git("diff","--name-only","-z",m.ANCESTOR,head).decode().split("\0")[:-1]
         old=set(real_git("ls-tree","-r","--name-only",m.ANCESTOR).decode().splitlines())
         package,_,_=maintenance_fixture()
@@ -249,8 +249,9 @@ class ActualGit(unittest.TestCase):
                 "maintenancePackage":package,"changes":{name:{"oldSha256":h(blob(m.ANCESTOR,name)) if name in old else None,
                 "newSha256":h(blob(head,name))} for name in changed}}
         if corrections:review.update(format="pow-amo-reviewed-source-delta-v3",fixtureCorrections=m.FIXTURE_CORRECTIONS)
+        if boot:review.update(format="pow-amo-reviewed-source-delta-v4",bootGuardPackage=boot_package_fixture())
         self.assertLess(len((json.dumps(review,sort_keys=True,separators=(",",":"))+"\n").encode()),60*1024)
-        self.assertEqual({n for n in changed if n not in m.OTHER and not n.startswith(m.PREFIX)},m.MAINTENANCE_FILES | (frozenset(m.FIXTURE_CORRECTIONS) if corrections else frozenset()))
+        self.assertEqual({n for n in changed if n not in m.OTHER and not n.startswith(m.PREFIX)},m.MAINTENANCE_FILES | (frozenset(m.FIXTURE_CORRECTIONS) if corrections else frozenset()) | (m.BOOT_TEST_FILES if boot else frozenset()))
         source={"sourceCommit":head,"sourceTree":tree}
         # This tests source admission, not an installed native manifest.
         manifest={"verifier":{str(p.relative_to(ROOT)):h(blob(head,str(p.relative_to(ROOT))))}}
@@ -269,6 +270,129 @@ class ActualGit(unittest.TestCase):
             head,tree=real_git("rev-parse","HEAD","HEAD^{tree}").decode().splitlines()
             self.assertFalse(real_git("status","--porcelain","--untracked-files=all"),
                              "Post-commit actual Git acceptance requires a clean checkout")
-            self.check_real_delta(real_git,head,tree,corrections=True)
+            self.check_real_delta(real_git,head,tree,corrections=True,boot=m.BOOT_PACKAGE_AUTHORITY is not None)
+
+class BootReview(unittest.TestCase):
+    verify=FixtureReview.verify
+    def setUp(self):
+        FixtureReview.setUp(self)
+        self.parent = dict(self.files)
+        self.pkg_commit, self.pkg_tree = '3'*40, '4'*40
+        self.repaired = dict(self.parent)
+        for name in m.BOOT_PACKAGE_FILES:
+            self.repaired[name] = b'exact reviewed boot repair: '+name.encode()
+        for name in m.BOOT_TEST_FILES | {'OP_RETURN_INFRASTRUCTURE.md','release-impact.json'}:
+            self.repaired[name] = b'exact reviewed test or documentation: '+name.encode()
+        self.boot_package = {'schema':'pow-ui-retention-package-v1','sourceCommit':self.pkg_commit,
+                'sourceTree':self.pkg_tree,'files':{name:{'bytes':len(self.repaired[name]),'sha256':h(self.repaired[name])}
+                    for name in self.package['files']}}
+        raw=(json.dumps(self.boot_package,sort_keys=True,separators=(',',':'))+'\n').encode()
+        self.authority={'commit':self.pkg_commit,'tree':self.pkg_tree,'packageSha256':h(raw),'packageBytes':len(raw),
+                'changes':{name:{'oldSha256':h(self.parent[name]) if name in self.parent else None,
+                                'newSha256':h(self.repaired[name])} for name in m.BOOT_REPAIR_PATHS}}
+        self.previous_authority=m.BOOT_PACKAGE_AUTHORITY;m.BOOT_PACKAGE_AUTHORITY=self.authority
+        self.addCleanup(setattr,m,'BOOT_PACKAGE_AUTHORITY',self.previous_authority)
+        self.files=dict(self.repaired)
+        self.changed=sorted(set(self.changed)|m.BOOT_REPAIR_PATHS)
+        self.pkg_changed=sorted(m.BOOT_REPAIR_PATHS)
+        self.review=self.make_review()
+    def make_review(self):
+        review=FixtureReview.make_review(self)
+        if hasattr(self,'boot_package'):
+            review.update(format='pow-amo-reviewed-source-delta-v4',bootGuardPackage=self.boot_package)
+        return review
+    def git(self,*args):
+        if args==('rev-parse',self.pkg_commit+'^{tree}'):return self.pkg_tree.encode()
+        if args==('rev-parse',self.pkg_commit+'^@'):return m.BOOT_PACKAGE_PARENT.encode()
+        if args==('rev-parse',m.BOOT_PACKAGE_PARENT+'^{tree}'):return m.BOOT_PACKAGE_PARENT_TREE.encode()
+        if args==('diff','--name-only','-z',m.BOOT_PACKAGE_PARENT,self.pkg_commit):return ('\0'.join(self.pkg_changed)+'\0').encode()
+        if args[0]=='show':
+            ref,name=args[1].split(':',1)
+            data=self.parent if ref==m.BOOT_PACKAGE_PARENT else self.repaired if ref==self.pkg_commit else self.anchor if ref==m.MAINTENANCE_COMMIT else None
+            if data is not None:
+                if name not in data:raise ValueError('Git source absent')
+                return data[name]
+        if args[0]=='ls-tree' and args[2] in (m.BOOT_PACKAGE_PARENT,self.pkg_commit):
+            data=self.parent if args[2]==m.BOOT_PACKAGE_PARENT else self.repaired
+            return args[-1].encode() if args[-1] in data else b''
+        return FixtureReview.git(self,*args)
+    def test_boot_exact_five_files_tests_full_delta_and_package(self):
+        self.assertTrue(self.verify())
+    def test_boot_unset_authority_never_admits(self):
+        m.BOOT_PACKAGE_AUTHORITY=None
+        with self.assertRaisesRegex(ValueError,'unset'):self.verify()
+    def test_boot_manifest_digest_source_and_roster_refuse(self):
+        for key,value in (('sourceCommit','f'*40),('sourceTree','f'*40),('files',{})):
+            self.review=self.make_review();self.review['bootGuardPackage']=dict(self.boot_package,**{key:value})
+            with self.subTest(key=key),self.assertRaisesRegex(ValueError,'boot package required'):self.verify()
+    def test_boot_parent_tree_and_unrelated_commit_refuse(self):
+        original=self.git
+        for command,value in ((('rev-parse',self.pkg_commit+'^@'),b'f'*40),
+                              (('rev-parse',self.pkg_commit+'^{tree}'),b'f'*40),
+                              (('rev-parse',m.BOOT_PACKAGE_PARENT+'^{tree}'),b'f'*40)):
+            def changed(*args):return value if args==command else original(*args)
+            with self.subTest(command=command),self.assertRaisesRegex(ValueError,'ancestry differs'):
+                m.verify_checkout(changed,self.source,self.manifest,self.review)
+    def test_boot_extra_parent_change_even_with_updated_delta_refuses(self):
+        self.pkg_changed.append('server/proof-api.mjs')
+        with self.assertRaisesRegex(ValueError,'repair source scope'):self.verify()
+    def test_boot_changed_parent_bytes_or_current_module_refuse(self):
+        name=next(iter(m.BOOT_PACKAGE_FILES));prior=self.parent[name]
+        self.parent[name]+=b'changed'
+        with self.assertRaisesRegex(ValueError,'repair source bytes'):self.verify()
+        self.parent[name]=prior;self.files[name]+=b'changed';self.review=self.make_review()
+        with self.assertRaisesRegex(ValueError,'Frozen boot package'):self.verify()
+    def test_boot_current_test_and_legacy_exception_are_pinned(self):
+        for name in (next(iter(m.BOOT_TEST_FILES)),next(n for n in m.MAINTENANCE_FILES if n not in m.BOOT_PACKAGE_FILES)):
+            raw=self.files[name];self.files[name]+=b'changed';self.review=self.make_review()
+            with self.subTest(name=name),self.assertRaisesRegex(ValueError,'boot exception'):self.verify()
+            self.files[name]=raw
+    def test_boot_cdae_history_and_fixed_fixtures_remain_exact(self):
+        name=next(iter(self.package['files']));raw=self.anchor[name];self.anchor[name]+=b'changed'
+        with self.assertRaisesRegex(ValueError,'maintenance.*source changed'):self.verify()
+        self.anchor[name]=raw;name=next(iter(m.FIXTURE_CORRECTIONS));self.files[name]+=b'changed';self.review=self.make_review()
+        with self.assertRaisesRegex(ValueError,'fixture source changed'):self.verify()
+    def test_boot_legacy_schema_does_not_gain_boot_authority(self):
+        for version in (1,2,3):
+            self.review=self.make_review();self.review['format']='pow-amo-reviewed-source-delta-v'+str(version)
+            with self.subTest(version=version),self.assertRaisesRegex(ValueError,'Explicit original'):self.verify()
+    def test_boot_wrong_outer_and_missing_selector_refuse(self):
+        base={'sourceBinding':{},'releaseId':'test','advance':0,'baselineSha256':'a'*64,'componentInventories':{}}
+        doc=dict(base,format='pow-amo-held-owner-package-review-selection-v8',sourceReview=self.review)
+        self.assertIs(m.selection_source_review(doc),self.review)
+        for version in (5,6,7):
+            with self.assertRaisesRegex(ValueError,'selection'):
+                m.selection_source_review(dict(doc,format='pow-amo-held-owner-package-review-selection-v'+str(version)))
+        del self.review['bootGuardPackage']
+        with self.assertRaisesRegex(ValueError,'Explicit original'):self.verify()
+    # The inherited legacy cases intentionally test their own old package layout.
+    # They remain in FixtureReview; this class only adds the boot-specific cases.
+
+
+def boot_package_fixture():
+    authority=m.BOOT_PACKAGE_AUTHORITY
+    assert authority is not None, "Real approved boot package commit required"
+    maintenance,_,_=maintenance_fixture()
+    files={name:blob(authority['commit'],name) for name in maintenance['files']}
+    result={'schema':'pow-ui-retention-package-v1','sourceCommit':authority['commit'],'sourceTree':authority['tree'],
+            'files':{name:{'bytes':len(raw),'sha256':h(raw)} for name,raw in files.items()}}
+    raw=(json.dumps(result,sort_keys=True,separators=(',',':'))+'\n').encode()
+    assert len(raw)==authority['packageBytes'] and h(raw)==authority['packageSha256']
+    return result
+
+
+class ActualBootGit(unittest.TestCase):
+    # Future fixed authority is inserted only after its package commit exists.
+    # No default test requires arbitrary future HEAD changes to remain AMO-only.
+    if getattr(m,'BOOT_PACKAGE_AUTHORITY',None) is not None:
+        def test_pinned_boot_package_and_complete_actual_git_delta(self):
+            authority=m.BOOT_PACKAGE_AUTHORITY
+            def fixed_git(*args):
+                if args==('rev-parse','HEAD','HEAD^{tree}'):
+                    return (authority['commit']+'\n'+authority['tree']+'\n').encode()
+                if args==('status','--porcelain','--untracked-files=all'):return b''
+                return real_git(*args)
+            ActualGit.check_real_delta(self,fixed_git,authority['commit'],authority['tree'],corrections=True,boot=True)
+
 
 if __name__=="__main__":unittest.main()

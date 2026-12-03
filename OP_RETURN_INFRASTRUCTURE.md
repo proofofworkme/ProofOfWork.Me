@@ -55,8 +55,10 @@ these metadata bounds grants additional physical allocation or phase time.
 The earlier isolated helper-source transfer ceiling was 2,150,000 bytes. The
 owner approved the measured maintenance plan with a 3,100,000-byte allowance,
 then explicitly approved a 3,200,000-byte ceiling for the required historical
-fixture repairs and bounded verification and proof-handoff helpers. The exact
-retained union must pass before each synchronization. All other resource bounds
+fixture repairs and bounded verification and proof-handoff helpers. On December 3,
+the owner approved the exact boot-completion maintenance amendment with a
+3,400,000-byte ceiling, including its finite control reserve. The exact retained
+union must pass before each synchronization. All other resource bounds
 remain unchanged. This maintenance approval remains separate from the final
 production AMO hold, cutover and gate activation approval.
 
@@ -9627,12 +9629,17 @@ The small read-only December 3 document check passed the real retained inputs
 and closed its native invocation with unchanged config/state. It is not a full
 successor runtime-status, installation or retirement result. Those operations
 still require the genuine native plan, fresh full verification and explicit
-maintenance authority. The proposed 3,400,000-byte verification-source ceiling
-covers a measured 3,277,963-byte source set plus a finite 65,536-byte control
-reserve. At the time this amendment was drafted, the recorded source grant
-was 3,200,000 bytes; this proposal itself does not enlarge that grant. All replay,
+maintenance authority. The owner approved this exact amendment on December 3
+(user message `01a23bfc-84a2-7871-a136-0a0a7e61285a`). Its 3,400,000-byte
+verification-source ceiling covers the measured 3,277,963-byte source set plus
+a finite 65,536-byte control reserve. Every actual input is counted before
+transfer; unused reserve is not an unbounded helper allowance. All replay,
 staging, free-space, CPU, memory and phase limits retain their separately
-approved bounds.
+approved bounds. The immutable repair package is commit `38dba096`, tree
+`a15f6ac3`, manifest `b42ac388`; the final AMO descendant independently pins its
+complete source delta through source-review v4 and owner selection v8. Native
+plans, installed proofs and retirement outcomes keep their actual producer and
+package identities; neither these source pins nor the approval invent success.
 
 This transition changes release-tooling verification only. It grants no
 retirement, publication, AMO activation or database-write authority. The

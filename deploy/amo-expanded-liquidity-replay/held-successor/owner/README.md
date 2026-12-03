@@ -346,3 +346,25 @@ The planned ordinary `prepare-closed-input --private-staging` publication route
 omits the historical direct-installer approval. It authenticates the actual
 installed lifecycle dynamically and still requires fresh capacity, complete
 status and timing admission. Passing these fixtures is not that admission.
+
+
+A v8 selection pairs only with `pow-amo-reviewed-source-delta-v4`. Its protected
+`bootGuardPackage` is the actual 30-file repair package from commit
+`38dba096b6298535cbcb00c0afb3fdac39f5e894`, tree
+`a15f6ac3d9f8b0475fe08f7cd3132a21d76b474a`, canonical manifest SHA-256
+`b42ac388ef9e3ff7e28f043093e3e607f603fdb8f69c324269e656179a139529`.
+The reader authenticates its exact 80d parent, all eleven repair-commit changes,
+the five changed package modules, three new tests and CI wrapper. All thirty
+package blobs must remain identical in the final AMO descendant. The original
+cdae package, other monthly exceptions and both historical fixture corrections
+retain their exact pins; v1-v3 source reviews and older owner selections retain
+their original restrictions. The complete original-to-current delta, current
+clean checkout and full verifier inventory remain mandatory.
+
+The stage helper selects this form only with the protected c037 maintenance
+manifest, `--fixture-corrections`, and explicit `--boot-package-manifest` plus
+`--boot-package-sha256`. A package cannot provide its own authority. Fixed
+committed-history tests run in ordinary CI; `AMO_REQUIRE_CLEAN_CHECKOUT=1` adds
+the separate current-candidate Git admission check after each final commit.
+This source admission does not qualify an installed package or authorize a
+production cutover.
