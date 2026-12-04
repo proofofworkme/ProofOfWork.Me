@@ -11,6 +11,10 @@ Transaction `57eb5493…241f33` (offset 1, wrapped carrier) is not used by this
 route. Its first eligible block is sealed without it; the settings controller
 refuses its txid.
 
+The declaration for this route is transaction `7437212c…86daa47b`, published
+by the owner on 2026-12-04 with `firstEligibleBlockOffset=36`. Its pins are
+derived after confirmation with the builder in section 3.
+
 Every command below runs on the node VPS as root with isolated Python, from a
 checkout of the exact released commit. Placeholders do not authorize anything;
 each step needs the owner's approval.

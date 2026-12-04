@@ -4312,6 +4312,18 @@ script. Mail publishes it when the memo is the record without its leading
 `pwm1:m:`. `npm run build:work-amo-expanded-liquidity-declaration` drafts the
 Mail fields and derives the pins; the owner signs locally.
 
+The owner published that declaration on 2026-12-04 as transaction
+[`7437212cec947b0fc8d611f4ac79cb95be65179a6463c73ad15c9c6686daa47b`](https://mempool.space/tx/7437212cec947b0fc8d611f4ac79cb95be65179a6463c73ad15c9c6686daa47b).
+It sets `firstEligibleBlockOffset=36` and `firstEligibleTransactionIndex=0`.
+Input zero spends the authority script. Output 0 pays 546 sats to the
+declaration registry, output 1 carries the 1,408-byte record in one canonical
+OP_RETURN push, and output 2 returns 6,226 sats in change to the authority.
+Its pins use `protocolVout=1`, `recordOrdinal=0` and `registryPaymentVout=0`.
+For confirmation height H, the first eligible position is transaction index 0
+of canonical block H+36. The confirmed height, block hash and transaction
+index come from Bitcoin Core and the indexed position when the pins are set;
+they are not fixed in this document.
+
 The order is fixed: runtime release with the declaration unset, schema check,
 declaration, pins before the first eligible block, write gate, UI. The live
 indexer writes the declaration-bound transitions natively, so no replay or
