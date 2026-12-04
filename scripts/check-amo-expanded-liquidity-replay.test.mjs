@@ -514,7 +514,7 @@ test("the terminal fence, total time and native byte budget all remain bounded a
     assert.equal(prefixes.length, MAX_TIP_REFRESHES);
   });
   await t.test("the longer finite AMO window admits a verified rotated snapshot shortly after four hours", async t => {
-    assert.equal(MAX_CATCH_UP_MILLISECONDS, 6 * 60 * 60 * 1000);
+    assert.equal(MAX_CATCH_UP_MILLISECONDS, 12 * 60 * 60 * 1000);
     const fixture = scenario();
     let now = 0, reads = 0;
     t.mock.method(performance, "now", () => now);

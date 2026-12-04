@@ -145,7 +145,7 @@ test('progress journals emit only fixed scalar counters and reject arbitrary pay
  const value={phase:'prefix',selectedHeight:978320,verifiedThrough:978000,replayHeight:null,physicalVerifiedFrames:16,physicalVerificationBytes:1000,decodedReadBytes:2000,elapsedMilliseconds:100,publicationAuthority:false};
  const scope={bindingSha256:h(10),planSha256:h(11),invocationId:id(3)},out=progressMessage(value,scope);
  assert.equal(out.progressPhase,'prefix');assert.equal(out.publicationAuthority,false);assert.equal(out.invocationId,id(3));
- for(const mutate of [x=>x.sql='secret SQL',x=>x.phase='secret',x=>x.decodedReadBytes=Infinity,x=>x.verifiedThrough=978321,x=>x.elapsedMilliseconds=21600001,x=>x.publicationAuthority=true]){
+ for(const mutate of [x=>x.sql='secret SQL',x=>x.phase='secret',x=>x.decodedReadBytes=Infinity,x=>x.verifiedThrough=978321,x=>x.elapsedMilliseconds=43200001,x=>x.publicationAuthority=true]){
   const bad=structuredClone(value);mutate(bad);assert.throws(()=>progressMessage(bad,scope));
  }
 });

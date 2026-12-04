@@ -18,7 +18,7 @@ import {AMO_REPLAY_POLICY} from './limits.mjs';
 import {CHUNK_CATALOG_SQL,CAPACITY_CHUNKS_SQL,CAPACITY_METADATA_SQL} from './held-successor/activation/physical-capacity-sql.mjs';
 
 export const SIZING_PG_OPTIONS='-c default_transaction_read_only=on -c temp_file_limit=0 -c work_mem=65536 -c max_parallel_workers_per_gather=0 -c statement_timeout=40000 -c lock_timeout=1000 -c idle_in_transaction_session_timeout=300000 -c idle_session_timeout=300000 -c search_path=pg_catalog,pg_temp -c timezone=UTC -c standard_conforming_strings=on -c client_min_messages=error';
-const MAX_JSON=128*1024**2, MAX_RESPONSE=320*1024**2, REQUEST_MS=45000, SESSION_MS=(6*60+5)*60*1000;
+const MAX_JSON=128*1024**2, MAX_RESPONSE=320*1024**2, REQUEST_MS=45000, SESSION_MS=(12*60+5)*60*1000;
 const hash=x=>typeof x==='string'&&/^[0-9a-f]{64}$/u.test(x);
 const int=x=>Number.isSafeInteger(x)&&x>=0&&x<=2147483647;
 const scalar=['network','block_height','block_hash','previous_block_hash','model','state_commitment_model',

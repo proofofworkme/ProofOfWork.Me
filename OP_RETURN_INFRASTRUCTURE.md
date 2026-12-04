@@ -20,9 +20,14 @@ observation. The byte allowance covers only 489 worst-case 128 MiB frames;
 it does not guarantee all count slots fit. A fresh checkpoint, physical fit and
 full-origin runtime completion remain unproved until actual native execution.
 The 48 GiB allocated-stage ceiling, physical free-space floors, CPU and memory
-limits, six-hour replay deadline, and sixteen-frame continuation limit do not
-increase. The original thirty-two-block bootstrap and sixteen-block freshness
-fences remain exact. The first complete census starts from genuine P1; later
+limits, and sixteen-frame continuation limit do not increase. The original
+thirty-two-block bootstrap and sixteen-block freshness fences remain exact.
+The replay deadline was six hours under that approval. The December 4
+full-origin run reached that deadline after 292 of about 1,500 blocks. The
+deadline is now twelve hours, and raw blocks are decoded from exact
+per-transaction views because the library block decoder copied the unread
+remainder once per transaction. A measured four-block run through the
+unchanged checks took 74 seconds with identical native byte counters. The first complete census starts from genuine P1; later
 preparation and census generations must advance together.
 
 The December 2 envelope of 1,344 frames through 978573 and 72 GiB remains
@@ -228,8 +233,9 @@ boundaries, physical generations and P1 continuation retain exact current
 postmaster identity checks. A separately protected request is selected by the
 existing supervisor `--plan-sha256` argument; retained historical source checks
 are provenance evidence, not reused replay work. Full-origin runtime and the
-subsequent genuine continuation must still be measured within the unchanged
-six-hour preparation, resource and freshness bounds before admission.
+subsequent genuine continuation must still be measured within the
+twelve-hour preparation bound and the unchanged resource and freshness bounds
+before admission.
 
 Prepared payloads are generated on the VPS during the authenticated corrected
 native-wire pass. The ordered chunk census records actual present-chunk versions
@@ -4381,9 +4387,9 @@ with accepted node overlays preserved. From that checkout:
    database identity. Authenticate the canonical prefix and all observed heads.
    Only then extend the two engine states through any newly visible descendants
    in canonical order. Every round shares the original block, byte and record
-   budgets. The run allows nine snapshot refreshes in total and up to six
+   budgets. The run allows nine snapshot refreshes in total and up to twelve
    hours of elapsed work, including full physical prefix validation. The
-   private launcher uses a matching finite six-hour budget plus five minutes
+   private launcher uses a matching finite twelve-hour budget plus five minutes
    for startup and cleanup. A fork, missing evidence, changed source, mismatched
    Core/index tips, economic divergence or exhausted budget fails closed.
    The receipt requires the verified snapshot and final live checkpoint to

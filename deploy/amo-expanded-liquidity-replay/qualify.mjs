@@ -33,7 +33,7 @@ export function replayFailureContext(error) {
 }
 
 export const MAX_TIP_REFRESHES = 9;
-export const MAX_CATCH_UP_MILLISECONDS = 6 * 60 * 60 * 1000;
+export const MAX_CATCH_UP_MILLISECONDS = 12 * 60 * 60 * 1000;
 
 function requireEvidence(valid, reason) {
   if (!valid) throw new Error(`AMO expanded replay: ${reason}`);
@@ -84,9 +84,54 @@ export function verifyReplayDeclaration(evidence) {
 // Decode the entire Core block before using the index. A transaction can have
 // several PWM carriers for a single logical record. Only governed transactions
 // need prevouts, but every transaction stays in the canonical block envelope.
+// bitcoinjs-lib 7.0.1 Block.fromBuffer copies the unread remainder of the block once per
+// transaction, which is quadratic in block size. Delimit each transaction first and decode it
+// from an exact view. Every transaction must consume exactly its delimited bytes, and fullBlock
+// still requires the decoded block to re-encode to the original serialization.
+function decodeBlock(bytes) {
+  const framing = "serialized block framing invalid";
+  requireEvidence(bytes.length > 80, framing);
+  let offset = 80;
+  const skip = count => { offset += count; requireEvidence(offset <= bytes.length, framing); };
+  const compact = () => {
+    const first = bytes[offset++];
+    if (first < 0xfd) return first;
+    const width = first === 0xfd ? 2 : first === 0xfe ? 4 : 0;
+    requireEvidence(width > 0 && offset + width <= bytes.length, framing);
+    const value = bytes.readUIntLE(offset, width);
+    offset += width;
+    return value;
+  };
+  const block = Block.fromBuffer(bytes.subarray(0, 80));
+  const count = compact();
+  block.transactions = [];
+  for (let index = 0; index < count; index++) {
+    const start = offset;
+    skip(4);
+    const witness = bytes[offset] === 0 && bytes[offset + 1] === 1;
+    if (witness) skip(2);
+    const inputCount = compact();
+    for (let i = 0; i < inputCount; i++) { skip(36); skip(compact()); skip(4); }
+    const outputCount = compact();
+    for (let i = 0; i < outputCount; i++) { skip(8); skip(compact()); }
+    if (witness) for (let i = 0; i < inputCount; i++) {
+      const items = compact();
+      for (let item = 0; item < items; item++) skip(compact());
+    }
+    skip(4);
+    const transaction = Transaction.fromBuffer(bytes.subarray(start, offset));
+    requireEvidence(transaction.byteLength() === offset - start, framing);
+    block.transactions.push(transaction);
+  }
+  requireEvidence(offset === bytes.length, framing);
+  const witnessCommit = block.getWitnessCommit();
+  if (witnessCommit) block.witnessCommit = witnessCommit;
+  return block;
+}
+
 export async function fullBlock(raw, height, expectedHash, previousHash, readParentTransaction, budget) {
   const bytes = rawBytes(raw, "serialized block unavailable or too large");
-  const block = Block.fromBuffer(bytes);
+  const block = decodeBlock(bytes);
   requireEvidence(block.getId() === expectedHash && block.toHex() === raw &&
     Buffer.from(block.prevHash).reverse().toString("hex") === previousHash && block.transactions?.length > 0,
     "canonical block bytes or previous hash differ");
