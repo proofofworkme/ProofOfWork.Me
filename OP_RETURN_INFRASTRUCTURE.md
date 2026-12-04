@@ -401,6 +401,18 @@ that census. The builder still verifies current allocated bytes and preserves
 the 100 GiB physical reserve. This does not authorize moving or deleting
 retained outputs, changing filesystem or runtime limits, or deploying.
 
+## 250,000-proof AMO forward-activation build retention — 2026-12-04
+
+The Node allocated-block census was 49,439,309,824 bytes across 58 retained
+build folders, with 220,836,048,896 bytes physically available. A fresh build
+requires the unchanged 4 GiB reservation, making the exact total
+53,734,277,120 bytes, 1,120,927,744 bytes over the 49 GiB retained pool. The
+owner authorized increasing the retained-build ceiling to 52 GiB on
+2026-12-04, leaving 2,100,297,728 bytes at that census. The builder still
+verifies current allocated bytes and preserves the 100 GiB physical reserve.
+This does not authorize moving or deleting retained outputs, changing
+filesystem or runtime limits, or deploying.
+
 ## AMO segmented replay candidate — 2026-11-29
 
 Replay starts at 977230. The candidate bounds the full span at 1,024 frames,
