@@ -4296,6 +4296,32 @@ For a separately authorized cutover:
    the first verified listing, Seal and settlement receipts as they occur.
    A stale checkpoint or a missing replay witness leaves activation unverified.
 
+#### Forward activation by a delayed declaration
+
+On 2026-12-04 the owner chose forward activation for the 250,000-proof face.
+Replays from 977230 kept failing at production scale, and the per-block
+qualification record grows with every block. Under this route transaction
+`57eb5493…241f33` activates nothing: its first eligible block is sealed
+without it.
+
+A new declaration uses the same generated record with
+`firstEligibleBlockOffset` of at least 2 (1,408 bytes for a two-digit offset).
+It is an ordinary carrier: one output with the exact record, one output of at
+least 546 sats to the declaration registry, and input zero from the authority
+script. Mail publishes it when the memo is the record without its leading
+`pwm1:m:`. `npm run build:work-amo-expanded-liquidity-declaration` drafts the
+Mail fields and derives the pins; the owner signs locally.
+
+The order is fixed: runtime release with the declaration unset, schema check,
+declaration, pins before the first eligible block, write gate, UI. The live
+indexer writes the declaration-bound transitions natively, so no replay or
+held successor is needed. A boundary read that fails at the first eligible
+block is silent and permanent, so the API status must show the verified
+declaration before that block. Controllers and the runbook are in
+[deploy/amo-forward-activation/README.md](deploy/amo-forward-activation/README.md).
+The replay procedure below is retained as history and as the only repair for
+an already sealed boundary.
+
 #### Replaying the sealed expanded-liquidity boundary
 
 On November 23, the independent production Core and index reads placed the
