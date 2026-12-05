@@ -31,6 +31,22 @@ JOURNAL = Path(I.EVIDENCE) / ('ui-lifecycle-failed-prepare-' + PIN['release'])
 CYCLE = 'repair-' + PIN['release']
 require, encoded, sha = I.require, I.encoded, I.sha
 
+def first_case():
+    """The 16 November repair, read at call time so its pins stay the module's own."""
+    return {'pin': PIN, 'journal': JOURNAL, 'cycle': CYCLE, 'key': 'lastFailedPreparationRepair',
+            'prepareRevision': 284, 'units': ('pay-collect-verify-c22e585-v1.service',),
+            'runtimeProof': 'failed_prepare_repair',
+            'added': {'deploy/ui-retention/failed_prepare_repair.py', 'deploy/ui-retention/failed_prepare_review.py',
+                      'deploy/ui-retention/reconcile_failed_prepare.py'}}
+# The 9b202c66062b completion ran from the operator host, so its only original
+# unit on the UI host is the lifecycle phase itself. The successor package adds
+# no file and may change only the sources that recognise this second repair.
+SECOND = {'pin': F.SECOND_PIN, 'journal': Path(F.SECOND_JOURNAL), 'cycle': F.SECOND_CYCLE, 'key': F.SECOND_KEY,
+          'prepareRevision': 351, 'units': (), 'runtimeProof': 'second_failed_prepare_repair', 'added': set(),
+          'changed': {'deploy/ui-retention/failed_prepare_repair.py', 'deploy/ui-retention/failed_prepare_review.py',
+                      'deploy/ui-retention/reconcile_failed_prepare.py', 'deploy/ui-retention/lifecycle_remote.py',
+                      'deploy/ui-retention/retirement_receipt.py'}}
+
 @contextlib.contextmanager
 def locked(runtime):
     fd = runtime.S.lock(runtime.layout)
@@ -41,9 +57,9 @@ def locked(runtime):
         runtime.lock_fd = None
         os.close(fd)
 
-def stopped_services():
-    units = ['pay-collect-verify-c22e585-v1.service',
-             'proofofwork-ui-lifecycle-release-' + PIN['release'] + '.service']
+def stopped_services(case=None):
+    case = case or first_case()
+    units = [*case['units'], 'proofofwork-ui-lifecycle-release-' + case['pin']['release'] + '.service']
     result = []
     for unit in units:
         fields = ('MainPID','ActiveState','SubState','Result','ExecMainStatus','LoadState','ControlGroup')
@@ -75,16 +91,17 @@ def preserve_retirement(payload, original):
     I.validate_payload(value)
     return value
 
-def candidate_runtime(payload, original):
+def candidate_runtime(payload, original, case=None):
+    case = case or first_case()
     I.validate_payload(payload)
     old_manifest = json.loads(I.read_bound(Path(original.config['package']['path'])/'package.json',
                                           original.config['package']['sha256']))
     allowed = {'deploy/audit30/ui-storage.py','deploy/audit30/ui-release-policy.py',
                'deploy/ui-retention/lifecycle_remote.py','deploy/ui-retention/install_lifecycle.py',
                'deploy/ui-retention/retirement_receipt.py','deploy/ui-retention/lifecycle.py'}
-    require(set(payload['files'])-set(old_manifest['files']) == {'deploy/ui-retention/failed_prepare_repair.py',
-                'deploy/ui-retention/failed_prepare_review.py','deploy/ui-retention/reconcile_failed_prepare.py'},
-            'Unexpected added operator source')
+    allowed = case.get('changed', allowed)
+    require(set(payload['files'])-set(old_manifest['files']) == case['added']
+            and set(old_manifest['files']) <= set(payload['files']), 'Unexpected added operator source')
     for relative, previous in old_manifest['files'].items():
         require(relative in allowed or payload['manifest']['files'][relative]==previous,
                 'Unrelated operator dependency changed')
@@ -103,12 +120,13 @@ def candidate_runtime(payload, original):
     return R.Runtime(payload['config'],payload['configSha256'],storage,policy,original.C,
                      layout=original.layout,retirement=authority)
 
-def qualified(original, payload, citation):
+def qualified(original, payload, citation, case=None):
+    case = case or first_case(); PIN, JOURNAL = case['pin'], case['journal']
     require(not os.path.lexists(JOURNAL),'Prior repair journal requires explicit reconciliation')
     require(original.config_sha==PIN['config'],'Unexpected original config')
-    proof=Q.qualify(original,R,PIN['state'],PIN['phaseIntent'],stopped_services)
+    proof=Q.qualify(original,R,PIN['state'],PIN['phaseIntent'],lambda: stopped_services(case),len(case['units'])+1)
     state,state_sha=original.state()
-    require(state['revision']==285 and proof['context']['pair']==PIN['pair'],'Unexpected failed release or revision')
+    require(state['revision']==case['prepareRevision']+1 and proof['context']['pair']==PIN['pair'],'Unexpected failed release or revision')
     for binding in (PIN['httpsReceipt'],PIN['admission'],PIN['index'],PIN['phaseIntent']):
         I.read_bound(binding['path'],binding['sha256'])
     require(proof['index']==PIN['index'] and proof['admission']==PIN['admission'], 'Original admission changed')
@@ -119,7 +137,7 @@ def qualified(original, payload, citation):
     actual={p.name for p in original.layout.evidence.iterdir()
             if ('release-'+PIN['release']) in p.name}
     require(actual==expected,'Unexpected partial preparation evidence')
-    candidate=candidate_runtime(payload,original)
+    candidate=candidate_runtime(payload,original,case)
     pair,context=candidate.current();require(context==proof['context'],'Candidate changed live C/B context')
     scope=candidate.policy_scope(proof['index'])
     require(sorted(x['path'] for x in scope['eligible'])==proof['publicationRule']['forecast']['wouldRetire'],
@@ -134,10 +152,11 @@ def qualified(original, payload, citation):
 def allocation(plan):
     return max(16*1024**2, len(encoded(plan))*4+sum(v['bytes'] for v in plan['payload']['files'].values())*4)
 
-def make_plan(payload, citation):
+def make_plan(payload, citation, case=None):
+    case = case or first_case(); PIN, JOURNAL = case['pin'], case['journal']
     original=I.existing_runtime(PIN['config'])
     with locked(original):
-        before,candidate,scope=qualified(original,payload,citation)
+        before,candidate,scope=qualified(original,payload,citation,case)
         ordinary=candidate.S.create_plan(candidate.layout,'future-retention',I.APPROVAL,scope,citation_review=citation)
         ordinary['privateStageRetention']=before['publicationRule']
         candidate.verify_private_retirement(ordinary)
@@ -150,7 +169,8 @@ def make_plan(payload, citation):
         original.capacity(allocation(plan))
         return plan
 
-def prepared_state(plan):
+def prepared_state(plan, case=None):
+    case = case or first_case(); PIN, JOURNAL, CYCLE = case['pin'], case['journal'], case['cycle']
     before=plan['before'];old=before['state'];config_sha=plan['payload']['configSha256']
     marker={'intentPath':str(JOURNAL/'intent.json'),'completionPath':str(JOURNAL/'repaired.json')}
     token=sha(encoded({'originalIntent':PIN['phaseIntent'],'ordinaryPlan':plan['ordinaryPlan'],
@@ -159,16 +179,17 @@ def prepared_state(plan):
              'ordinaryPlan':plan['ordinaryPlan'],'httpsReceipt':before['httpsReceipt'],
              'publicationReceipt':before['publication'],'index':before['index']}
     return dict(old,configSha256=config_sha,revision=old['revision']+2,activePhase=None,
-                pending=pending,index=before['index'],lastUpgrade={},lastFailedPreparationRepair=marker)
+                pending=pending,index=before['index'],lastUpgrade={},**{case['key']:marker})
 
-def apply(plan):
+def apply(plan, case=None):
+    case = case or first_case(); PIN, JOURNAL, KEY = case['pin'], case['journal'], case['key']
     require(os.geteuid()==0,'Production repair requires root')
     require(plan.get('schema')=='pow-ui-failed-prepare-repair-plan-v1' and plan.get('authority')==PIN
             and plan.get('reconcilerSha256')==sha(Path(__file__).read_bytes()),'Repair source or authority changed')
     payload=plan['payload'];I.validate_payload(payload)
     original=I.existing_runtime(PIN['config'])
     with locked(original):
-        before,candidate,scope=qualified(original,payload,plan['citationReview'])
+        before,candidate,scope=qualified(original,payload,plan['citationReview'],case)
         require(before==plan['before'],'Reviewed failure, source, pair or evidence changed')
         ordinary=plan['ordinaryPlanValue'];binding=plan['ordinaryPlan']
         require(binding=={'path':str(JOURNAL/'ordinary-plan.json'),'sha256':sha(candidate.S.encoded(ordinary))},
@@ -179,20 +200,20 @@ def apply(plan):
         candidate.verify_private_retirement(ordinary);candidate.S.verify_plan(ordinary,candidate.layout)
         package=Path(payload['config']['package']['path'])
         require(not os.path.lexists(package),'Repair package already exists')
-        template=prepared_state(plan)
+        template=prepared_state(plan,case)
         intent={'schema':'pow-ui-failed-prepare-repair-intent-v1','authority':PIN,'plan':plan,
                 'stateTemplate':template,'stateTemplateSha256':sha(encoded(template)),
                 'deletionAllowed':False,'publicationAllowed':False}
         require(len(encoded(intent))<=R.MAX_FRAME,'Repair intent exceeds native bound')
         intent_sha=sha(encoded(intent))
-        planned=dict(template,lastFailedPreparationRepair=dict(template['lastFailedPreparationRepair'],intentSha256=intent_sha))
+        planned=dict(template,**{KEY:dict(template[KEY],intentSha256=intent_sha)})
         original.capacity(allocation(plan))
-        stopped_services()
+        stopped_services(case)
         JOURNAL.mkdir(mode=0o700);I.sync(JOURNAL.parent)
         I.save(JOURNAL/'intent.json',encoded(intent));I.save(JOURNAL/'prior-config.json',base64.b64decode(before['configBase64']))
         I.save(JOURNAL/'prior-state.json',base64.b64decode(before['stateBase64']))
         I.save(JOURNAL/'ordinary-plan.json',candidate.S.encoded(ordinary))
-        active=dict(before['state'],revision=286,activePhase={'operation':'repair-failed-prepare',
+        active=dict(before['state'],revision=case['prepareRevision']+2,activePhase={'operation':'repair-failed-prepare',
                     'intent':{'path':str(JOURNAL/'intent.json'),'sha256':intent_sha}})
         active_next=Path(I.STATE).with_name('state-failed-prepare-intent.next.json');I.save(active_next,encoded(active))
         I.read_bound(I.CONFIG,PIN['config']);I.read_bound(I.STATE,PIN['state'])
@@ -240,20 +261,21 @@ def apply(plan):
         installed.status({})
         return done
 
-def continue_prepared(config_sha, state_sha, intent_sha, destination):
+def continue_prepared(config_sha, state_sha, intent_sha, destination, case=None):
     """Resume only this sealed repair through native phases. No implicit retry."""
+    case = case or first_case(); PIN, JOURNAL, CYCLE, KEY = case['pin'], case['journal'], case['cycle'], case['key']
     require(os.geteuid()==0, 'Continuation requires root')
     runtime=I.existing_runtime(config_sha)
     with locked(runtime):
         state,observed=runtime.state()
         require(observed==state_sha, 'Reviewed prepared state changed')
-        require(runtime.failed_prepare_repair(state) is not None, 'Repair marker missing')
+        require(getattr(runtime, case['runtimeProof'])(state) is not None, 'Repair marker missing')
         intent,bound=R.read_json(JOURNAL/'intent.json',intent_sha)
         require(intent['plan']['reconcilerSha256']==sha(Path(__file__).read_bytes()),
                 'Continuation source changed')
-        require(state['lastFailedPreparationRepair']['intentSha256']==bound,
+        require(state[KEY]['intentSha256']==bound,
                 'Reviewed repair identity changed')
-        require(state['revision']==287 and state['pending']['stage']=='prepared'
+        require(state['revision']==case['prepareRevision']+3 and state['pending']['stage']=='prepared'
                 and state['pending']['cycleId']==CYCLE and not state['activePhase'],
                 'Repair is not pristine prepared state')
         status=runtime.status({})
@@ -470,14 +492,22 @@ def main():
     p=sub.add_parser('continue-reader-prepared')
     for name in ('config-sha256','state-sha256','intent-sha256'):p.add_argument('--'+name,required=True)
     p.add_argument('--destination',type=Path,required=True)
-    p=sub.add_parser('plan');p.add_argument('--payload',type=Path,required=True);p.add_argument('--payload-sha256',required=True)
-    p.add_argument('--citation-review',type=Path,required=True);p.add_argument('--citation-review-sha256',required=True)
-    p=sub.add_parser('apply');p.add_argument('--plan',type=Path,required=True);p.add_argument('--plan-sha256',required=True)
-    p=sub.add_parser('continue-prepared')
-    for name in ('config-sha256','state-sha256','intent-sha256'):p.add_argument('--'+name,required=True)
-    p.add_argument('--destination',type=Path,required=True)
+    for prefix in ('','second-'):
+        p=sub.add_parser(prefix+'plan');p.add_argument('--payload',type=Path,required=True);p.add_argument('--payload-sha256',required=True)
+        p.add_argument('--citation-review',type=Path,required=True);p.add_argument('--citation-review-sha256',required=True)
+        p=sub.add_parser(prefix+'apply');p.add_argument('--plan',type=Path,required=True);p.add_argument('--plan-sha256',required=True)
+        p=sub.add_parser(prefix+'continue-prepared')
+        for name in ('config-sha256','state-sha256','intent-sha256'):p.add_argument('--'+name,required=True)
+        p.add_argument('--destination',type=Path,required=True)
+    sub.add_parser('second-export-source')
     args=parser.parse_args();os.umask(0o077)
-    if args.op in ('export-source','reader-export-source'):
+    case=SECOND if args.op.startswith('second-') else None
+    args.op=args.op.removeprefix('second-')
+    if case is SECOND and args.op=='export-source':
+        require(subprocess.check_output(['git','-C',str(I.ROOT),'show','HEAD:'+str(Path(__file__).relative_to(I.ROOT))])
+                ==Path(__file__).read_bytes(),'Reconciler differs from committed source')
+        result=preserve_retirement(I.committed_payload(),I.existing_runtime(SECOND['pin']['config']))
+    elif args.op in ('export-source','reader-export-source'):
         require(subprocess.check_output(['git','-C',str(I.ROOT),'show','HEAD:'+str(Path(__file__).relative_to(I.ROOT))])
                 ==Path(__file__).read_bytes(),'Reconciler differs from committed source')
         result=preserve_retirement(I.committed_payload(),I.existing_runtime(F.READER_PRIOR['config'] if args.op=='reader-export-source' else PIN['config']))
@@ -486,9 +516,9 @@ def main():
     elif args.op=='continue-reader-prepared':result=continue_reader_prepared(args.config_sha256,args.state_sha256,args.intent_sha256,args.destination)
     elif args.op=='plan':
         result=make_plan(json.loads(I.read_bound(args.payload,args.payload_sha256)),
-                    {'path':str(args.citation_review),'sha256':args.citation_review_sha256})
-    elif args.op=='apply':result=apply(json.loads(I.read_bound(args.plan,args.plan_sha256)))
-    else:result=continue_prepared(args.config_sha256,args.state_sha256,args.intent_sha256,args.destination)
+                    {'path':str(args.citation_review),'sha256':args.citation_review_sha256},case)
+    elif args.op=='apply':result=apply(json.loads(I.read_bound(args.plan,args.plan_sha256)),case)
+    else:result=continue_prepared(args.config_sha256,args.state_sha256,args.intent_sha256,args.destination,case)
     print(encoded(result).decode(),end='')
 
 if __name__=='__main__':main()

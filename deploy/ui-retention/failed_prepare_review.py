@@ -34,7 +34,7 @@ def parse(raw):
     return json.loads(raw, object_pairs_hook=unique)
 
 def validate_phase(state_raw, intent_raw, intent_binding, config_sha, current_context,
-                   unfinished, services):
+                   unfinished, services, expected_services=2):
     """Authenticate the exact begin() transformation without mutating anything.
 
 The caller must read state/config through the installed runtime and bind all
@@ -73,14 +73,15 @@ independent production verification; qualify() obtains them itself.
     require(unfinished == [intent_binding['path']], 'Unrelated unfinished phase exists')
     required = {'MainPID': '0', 'ActiveState': 'failed', 'SubState': 'failed',
                 'Result': 'exit-code', 'ExecMainStatus': '1'}
-    require(len(services) == 2 and all(row == required for row in services),
+    require(expected_services in (1, 2) and len(services) == expected_services
+            and all(row == required for row in services),
             'Original phase is not terminal failed')
     return {'schema': SCHEMA, 'stateSha256': sha(state_raw), 'intent': intent_binding,
             'priorStateSha256': sha(prior_raw), 'priorState': prior,
             'operationId': operation, 'context': current_context,
             'retentionComplete': False, 'mutationAllowed': False}
 
-def qualify(runtime, module, expected_state_sha, expected_intent, terminal_observer):
+def qualify(runtime, module, expected_state_sha, expected_intent, terminal_observer, expected_services=2):
     """Read-only qualifier; caller must hold the installed deployment lock.
 
 terminal_observer is fixed by the reviewed operator, never supplied by a wire
@@ -97,7 +98,7 @@ frame. It must inspect the two original systemd units, not replacement jobs.
     intent_raw, _ = module.read(binding['path'], binding['sha256'])
     pair, context = runtime.current()
     proof = validate_phase(state_raw, intent_raw, binding, runtime.config_sha,
-                           context, runtime.unfinished_intents(), terminal_observer())
+                           context, runtime.unfinished_intents(), terminal_observer(), expected_services)
     intent = parse(intent_raw)
     request = intent['request']
     https, https_raw = module.embedded(request['httpsReceipt'])

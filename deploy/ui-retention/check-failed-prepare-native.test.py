@@ -14,7 +14,10 @@ N=load('repair_native_fixtures',HERE/'check-lifecycle-remote.test.py')
 H=load('repair_native_helper',HERE/'failed_prepare_repair.py')
 R=N.R;S=N.F.S
 class NativeRepairTests(unittest.TestCase):
-    def test_real_failed_prepare_repair_native_apply_complete(self):
+    def test_real_failed_prepare_repair_native_apply_complete(self):self.repaired_cycle('',284,'lastFailedPreparationRepair','first_case')
+    def test_second_failed_prepare_repair_native_apply_complete(self):
+        self.repaired_cycle('SECOND_',351,'secondFailedPreparationRepair','second_case')
+    def repaired_cycle(self,name,base,key,case):
         t=N.RemoteTests();t.setUp();self.addCleanup(t.doCleanups);self.addCleanup(t.tearDown)
         runtime=t.runtime;layout=t.layout
         config=t.config;pkg=str(layout.evidence/'ui-lifecycle-tools-')+'b'*64
@@ -24,7 +27,7 @@ class NativeRepairTests(unittest.TestCase):
         config['controller']={'path':pkg+'/deploy/ui-retention/lifecycle_remote.py','sha256':'e'*64}
         runtime.config_sha=R.sha(R.encoded(config))
         t.vps_complete()
-        prior,_=runtime.state();prior['revision']=284
+        prior,_=runtime.state();prior['revision']=base
         runtime.state_path.write_bytes(R.encoded(prior))
         release='bbbbbb000004-20261017T040001Z'
         forecast=runtime.dispatch('status',{'requireComplete':True,'prospectiveRelease':release})['privateStageRetention']
@@ -50,7 +53,7 @@ class NativeRepairTests(unittest.TestCase):
                'expectedPair':context['pair'],'httpsReceipt':N.envelope(https),'publicationReceipt':publication}
         with patch.object(S,'create_plan',side_effect=ValueError('injected failed preparation')):
             with self.assertRaisesRegex(ValueError,'injected'):runtime.dispatch('prepare-cycle',frame)
-        failed,failed_sha=runtime.state();self.assertEqual(failed['revision'],285);self.assertIsNone(failed['pending'])
+        failed,failed_sha=runtime.state();self.assertEqual(failed['revision'],base+1);self.assertIsNone(failed['pending'])
         prefix=layout.evidence/('ui-lifecycle-release-'+release)
         def binding(path):return {'path':str(path),'sha256':R.sha(Path(path).read_bytes())}
         index=binding(layout.evidence/('audit30-policy-admission-index-release-'+release+'.json'))
@@ -65,14 +68,16 @@ class NativeRepairTests(unittest.TestCase):
             ordinary['privateStageRetention']=runtime.private_stage_rule(publication)
             S.validate_plan(ordinary,layout,'future-retention',R.APPROVAL_SHA);S.verify_plan(ordinary,layout)
             journal=layout.evidence/('ui-lifecycle-failed-prepare-'+release);journal.mkdir()
-            original_globals={k:getattr(H,k) for k in ('BASE','RELEASE','JOURNAL','CYCLE','CONFIG_PATH','STATE_PATH','PIN')}
+            original_globals={k:getattr(H,k) for k in ('BASE','CONFIG_PATH','STATE_PATH',name+'RELEASE',name+'JOURNAL',name+'CYCLE',name+'PIN')}
             self.addCleanup(lambda:[setattr(H,k,v) for k,v in original_globals.items()])
-            H.BASE=str(layout.evidence);H.RELEASE=release;H.JOURNAL=str(journal);H.CYCLE='repair-'+release
+            cycle='repair-'+release;H.BASE=str(layout.evidence)
+            setattr(H,name+'RELEASE',release);setattr(H,name+'JOURNAL',str(journal));setattr(H,name+'CYCLE',cycle)
             H.STATE_PATH=str(runtime.state_path);H.CONFIG_PATH=str(t.state/'config.json')
-            H.PIN={'release':release,'state':failed_sha,'config':runtime.config_sha,'priorState':R.sha(R.encoded(prior)),
+            pin={'release':release,'state':failed_sha,'config':runtime.config_sha,'priorState':R.sha(R.encoded(prior)),
                    'phaseIntent':failed['activePhase']['intent'],'httpsReceipt':binding(str(prefix)+'-https.json'),
                    'admission':admission,'index':index,'pair':context['pair'],'manifest':context['manifests']['current'],
                    'outgoing':sorted(targets)}
+            setattr(H,name+'PIN',pin)
             R.write_new(journal/'prior-state.json',R.encoded(failed));R.write_new(journal/'prior-config.json',R.encoded(config))
             ordinary_binding=R.write_new(journal/'ordinary-plan.json',S.encoded(ordinary))
             newconfig=copy.deepcopy(config);newpkg=str(layout.evidence/'ui-lifecycle-tools-')+'f'*64
@@ -80,19 +85,19 @@ class NativeRepairTests(unittest.TestCase):
                 controller={'path':newpkg+'/deploy/ui-retention/lifecycle_remote.py','sha256':'3'*64},
                 approval={'path':newpkg+'/audits/2026-10-16-ui-retention-repair-approval.json','sha256':R.APPROVAL_SHA})
             newsha=R.sha(R.encoded(newconfig))
-            before={'state':failed,'stateSha256':failed_sha,'context':context,'index':index,'httpsReceipt':H.PIN['httpsReceipt'],'publication':publication}
-            plan={'schema':'pow-ui-failed-prepare-repair-plan-v1','authority':H.PIN,'before':before,
+            before={'state':failed,'stateSha256':failed_sha,'context':context,'index':index,'httpsReceipt':pin['httpsReceipt'],'publication':publication}
+            plan={'schema':'pow-ui-failed-prepare-repair-plan-v1','authority':pin,'before':before,
                   'ordinaryPlan':ordinary_binding,'ordinaryPlanValue':ordinary,'payload':{'config':newconfig,'configSha256':newsha}}
             marker={'intentPath':str(journal/'intent.json'),'completionPath':str(journal/'repaired.json')}
-            pending={'cycleId':H.CYCLE,'token':H.pending_token(newsha,ordinary_binding,context),'stage':'prepared',
-                'context':context,'ordinaryPlan':ordinary_binding,'httpsReceipt':H.PIN['httpsReceipt'],'publicationReceipt':publication,'index':index}
-            template=dict(failed,configSha256=newsha,revision=287,pending=pending,activePhase=None,index=index,lastUpgrade={},lastFailedPreparationRepair=marker)
-            intent={'schema':'pow-ui-failed-prepare-repair-intent-v1','authority':H.PIN,'plan':plan,'stateTemplate':template,'stateTemplateSha256':R.sha(R.encoded(template))}
+            pending={'cycleId':cycle,'token':H.pending_token(newsha,ordinary_binding,context,getattr(H,case)()),'stage':'prepared',
+                'context':context,'ordinaryPlan':ordinary_binding,'httpsReceipt':pin['httpsReceipt'],'publicationReceipt':publication,'index':index}
+            template=dict(failed,configSha256=newsha,revision=base+3,pending=pending,activePhase=None,index=index,lastUpgrade={},**{key:marker})
+            intent={'schema':'pow-ui-failed-prepare-repair-intent-v1','authority':pin,'plan':plan,'stateTemplate':template,'stateTemplateSha256':R.sha(R.encoded(template))}
             intent_binding=R.write_new(journal/'intent.json',R.encoded(intent))
-            state=dict(template,lastFailedPreparationRepair=dict(marker,intentSha256=intent_binding['sha256']))
+            state=dict(template,**{key:dict(marker,intentSha256=intent_binding['sha256'])})
             done={'schema':'pow-ui-failed-prepare-repaired-v1','ok':True,'intent':intent_binding,
                 'config':{'path':H.CONFIG_PATH,'sha256':newsha},'state':{'path':H.STATE_PATH,'sha256':R.sha(R.encoded(state))},
-                'stateRevision':287,'prepared':True,'retentionComplete':False,'deletionPerformed':False,'publicationPerformed':False,'originalPhaseEvidencePreserved':True}
+                'stateRevision':base+3,'prepared':True,'retentionComplete':False,'deletionPerformed':False,'publicationPerformed':False,'originalPhaseEvidencePreserved':True}
             done_binding=R.write_new(journal/'repaired.json',R.encoded(done))
             R.write_new(journal/'verified.json',R.encoded({'schema':'pow-ui-failed-prepare-repair-verified-v1','repairReceipt':done_binding,
                 'state':done['state'],'config':done['config'],'contextSha256':R.sha(R.encoded(context)),'prepared':True,'retentionComplete':False}))
@@ -112,14 +117,14 @@ class NativeRepairTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,'fabricated'):runtime.dispatch('status',{})
                 forged.unlink()
                 self.assertTrue(all(Path(p).exists() for p in targets))
-                applied=runtime.dispatch('apply-vps-retention',{'operationId':'ordinary-'+H.CYCLE,'cycleId':H.CYCLE,
+                applied=runtime.dispatch('apply-vps-retention',{'operationId':'ordinary-'+cycle,'cycleId':cycle,
                     'pendingToken':pending['token'],'expectedStateSha256':done['state']['sha256'],'expectedPair':context['pair']})
-                completed=runtime.dispatch('complete-vps-cycle',{'operationId':'complete-'+H.CYCLE,'cycleId':H.CYCLE,
+                completed=runtime.dispatch('complete-vps-cycle',{'operationId':'complete-'+cycle,'cycleId':cycle,
                     'pendingToken':pending['token'],'expectedStateSha256':applied['stateSha256'],'expectedPair':context['pair']})
                 self.assertTrue(completed['retentionComplete']);self.assertTrue(runtime.dispatch('status',{'requireComplete':True})['retentionComplete'])
                 final,_=runtime.state();self.assertEqual(final.get('lastPayloadRetirement'),failed.get('lastPayloadRetirement'))
                 self.assertTrue(all(not Path(p).exists() for p in targets))
-                self.assertEqual(final['lastFailedPreparationRepair'],state['lastFailedPreparationRepair'])
+                self.assertEqual(final[key],state[key])
                 # A later normal cycle must treat the repaired C context as
                 # immutable history, not require it to remain the live pair.
                 successor='bbbbbb000005-20261018T040001Z'
@@ -129,7 +134,7 @@ class NativeRepairTests(unittest.TestCase):
                 self.assertTrue(set(next_targets).isdisjoint(targets))
                 self.assertTrue(all(Path(p).exists() for p in next_targets))
                 next_before={p:S.snapshot(Path(p))['sha256'] for p in next_targets}
-                prior_intent_raw=Path(H.PIN['phaseIntent']['path']).read_bytes()
+                prior_intent_raw=Path(pin['phaseIntent']['path']).read_bytes()
                 repair_journal_raw={p.name:p.read_bytes() for p in journal.iterdir()}
                 approved_fixture_forecasts.append(copy.deepcopy(next_forecast))
                 t.fixture.publish_policy_fixture(successor,S.V5_SURFACES,'proofofwork-ui-release-v5')
@@ -159,12 +164,12 @@ class NativeRepairTests(unittest.TestCase):
                 next_status=runtime.dispatch('status',{'requireComplete':True})
                 self.assertEqual(next_status['pair'],next_context['pair']);self.assertTrue(next_status['retentionComplete'])
                 next_state,_=runtime.state()
-                self.assertEqual(next_state['lastFailedPreparationRepair'],state['lastFailedPreparationRepair'])
+                self.assertEqual(next_state[key],state[key])
                 self.assertEqual(next_state.get('lastPayloadRetirement'),failed.get('lastPayloadRetirement'))
                 self.assertTrue(all(not Path(p).exists() for p in next_targets))
-                self.assertEqual(Path(H.PIN['phaseIntent']['path']).read_bytes(),prior_intent_raw)
+                self.assertEqual(Path(pin['phaseIntent']['path']).read_bytes(),prior_intent_raw)
                 self.assertEqual({p.name:p.read_bytes() for p in journal.iterdir()},repair_journal_raw)
                 self.assertEqual(runtime.unfinished_intents(),[])
             for suffix in ('-ordinary-plan.json','-completed.json'):self.assertFalse(Path(str(prefix)+suffix).exists())
-            self.assertEqual(R.read_json(H.PIN['phaseIntent']['path'],H.PIN['phaseIntent']['sha256'])[0]['operation'],'prepare-cycle')
+            self.assertEqual(R.read_json(pin['phaseIntent']['path'],pin['phaseIntent']['sha256'])[0]['operation'],'prepare-cycle')
 if __name__=='__main__':unittest.main()

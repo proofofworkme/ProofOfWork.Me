@@ -7,7 +7,9 @@ const cwd = fileURLToPath(new URL("..", import.meta.url));
 const suites = [
   ["monthly log guards and initial completion bridge", "deploy/ui-retention/check-monthly-log-rotation.test.py"],
   ["monthly upgrade lineage and historical recovery", "deploy/ui-retention/check-monthly-lineage.test.py"],
-  ["single-use completion of the published 9b202c66062b release", "deploy/ui-retention/check-complete-published-9b202c66.test.py"],
+  ["failed-prepare repair proofs for both pinned releases", "deploy/ui-retention/check-failed-prepare-repair.test.py"],
+  ["failed-prepare review of the stranded begin", "deploy/ui-retention/check-failed-prepare-review.test.py"],
+  ["failed-prepare reconciler boundaries and journalled switch", "deploy/ui-retention/check-failed-prepare-driver.test.py"],
 ];
 
 for (const [name, path] of suites) {

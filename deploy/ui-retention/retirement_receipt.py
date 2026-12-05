@@ -796,6 +796,10 @@ _REPAIR_PUBLICATION_FILES = {
         ('abea00973596077de663de98435abb222945eadaa5a8b10c40c9a03a2616baf2', 3239),
     '/var/tmp/proofofwork-deploy/recovery-plan-c22e585baa9d-20261116T013245Z-pay-c1.json':
         ('71e747d17b9f56d03f1a9e9b05305cf26053e41cf610ecba8f5b7bd1d3687d60', 50534),
+    '/var/tmp/proofofwork-deploy/recovery-publish-9b202c66062b-20261204T223002Z-forward-1/receipt.json':
+        ('2995b268232b2614e71af5bd1e61e9a93086b3b57345b2785313b67751e4349f', 3245),
+    '/var/tmp/proofofwork-deploy/recovery-plan-9b202c66062b-20261204T223002Z-forward-1.json':
+        ('d9f136c83a5bf255d87b939be2d76baf907cf026cd0df4c00c428530732a343a', 55702),
 }
 
 def read_repair_publication_bound(path, expected):
@@ -992,8 +996,24 @@ class VerifiedRetirement:
         authorized_monthly = False
         authorized_boot = False
         limit = 16 if historical is None else historical.AUTHORITY['historicalStates']
+        lineage_origin = 0
+        def repair_module():
+            repair = globals().get('_BOUND_FAILED_PREPARE_REPAIR')
+            if repair is None:
+                repair_path = Path(__file__).with_name('failed_prepare_repair.py')
+                spec = importlib.util.spec_from_file_location('retirement_failed_prepare_repair', repair_path)
+                repair = importlib.util.module_from_spec(spec); spec.loader.exec_module(repair)
+            return repair
+        def repair_read(path, expected=None):
+            raw = (read_repair_publication_bound(path, expected)
+                   if str(path) in _REPAIR_PUBLICATION_FILES else
+                   read_bound(path, expected) if expected is not None else read_raw_bound(path))
+            return _json(raw), digest(raw)
         while len(seen) < limit:
-            depth = len(seen)
+            # position decides whether a seal is mandatory. depth is the place in
+            # the pinned package lineage, which restarts below the second repair.
+            position = len(seen)
+            depth = position - lineage_origin
             require(config_sha not in seen and digest(encoded(config)) == config_sha
                     and config.get('payloadRetirement') == self._binding,
                     'Retirement package config chain differs')
@@ -1011,23 +1031,22 @@ class VerifiedRetirement:
                     'Retirement package chain changed original anchor')
             publication = verify_publication_upgrade_edge(state, config_sha, config,
                 lambda path, expected: read_bound(path, expected) if expected is not None else read_raw_bound(path),
-                verify_seal=bool(depth) or verify_current_seal)
+                verify_seal=bool(position) or verify_current_seal)
             if publication is not None:
                 config, config_sha, state = publication['priorConfig'], publication['priorConfigSha256'], publication['priorState']
                 continue
+            if state.get('secondFailedPreparationRepair') is not None and not lineage_origin:
+                edge = repair_module().verify_second_edge(state, config_sha, config, repair_read,
+                                                          verify_seal=bool(position) or verify_current_seal)
+                if edge is not None:
+                    # The stranded predecessor is the completed package lineage head.
+                    require(historical is None and mode is None, 'Second repair inside a recovery walk')
+                    config, config_sha, state = edge['priorConfig'], edge['priorConfigSha256'], edge['priorState']
+                    lineage_origin = len(seen)
+                    continue
             if state.get('lastFailedPreparationRepair') is not None:
-                repair = globals().get('_BOUND_FAILED_PREPARE_REPAIR')
-                if repair is None:
-                    repair_path = Path(__file__).with_name('failed_prepare_repair.py')
-                    spec = importlib.util.spec_from_file_location('retirement_failed_prepare_repair', repair_path)
-                    repair = importlib.util.module_from_spec(spec); spec.loader.exec_module(repair)
-                def repair_read(path, expected=None):
-                    raw = (read_repair_publication_bound(path, expected)
-                           if str(path) in _REPAIR_PUBLICATION_FILES else
-                           read_bound(path, expected) if expected is not None else read_raw_bound(path))
-                    return _json(raw), digest(raw)
-                edge = repair.verify_edge(state, config_sha, config, repair_read,
-                                          verify_seal=bool(depth) or verify_current_seal)
+                edge = repair_module().verify_edge(state, config_sha, config, repair_read,
+                                                   verify_seal=bool(position) or verify_current_seal)
                 if edge is not None:
                     config, config_sha, state = edge['priorConfig'], edge['priorConfigSha256'], edge['priorState']
                     continue
@@ -1094,7 +1113,7 @@ class VerifiedRetirement:
             # The only unsealed ancestor is the pinned failed 341 at the start
             # of this authenticated repair's exact historical suffix.
             failed_341 = historical is not None and len(historical_rows) == 1
-            if (depth or verify_current_seal) and not failed_341:
+            if (position or verify_current_seal) and not failed_341:
                 verified = _json(read_raw_bound(upgrade['statusVerificationPath']))
                 require(verified == {'schema': 'pow-ui-retention-upgrade-status-verified-v1', 'ok': True,
                     'config': done['config'], 'state': done['state'],
@@ -1131,13 +1150,13 @@ class VerifiedRetirement:
                         'AMO recovery must be the direct package successor or its exact reviewed ancestor')
                 historical = amo_341_recovery_module()
                 historical.verify_edge(intent['plan'], config, prior_config, prior_state, read_bound, os.path.lexists)
-                if depth or mode != 'prospective':
+                if position or mode != 'prospective':
                     def read_evidence(path, pin=None):
                         return read_bound(path, pin) if pin is not None else read_raw_bound(path)
-                    historical.verify_exchange(config, done, read_evidence, checking=not depth and mode == 'checking',
-                                               provisional=not depth and mode == 'provisional',
-                                               require_current_seal=bool(depth) or verify_current_seal, lexists=os.path.lexists)
-                limit = depth + 1 + historical.AUTHORITY['historicalStates']
+                    historical.verify_exchange(config, done, read_evidence, checking=not position and mode == 'checking',
+                                               provisional=not position and mode == 'provisional',
+                                               require_current_seal=bool(position) or verify_current_seal, lexists=os.path.lexists)
+                limit = position + 1 + historical.AUTHORITY['historicalStates']
             config, config_sha, state = prior_config, prior_config_binding['sha256'], prior_state
         raise ValueError('Retirement package upgrade chain exceeds bound')
 

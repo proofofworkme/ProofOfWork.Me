@@ -429,29 +429,49 @@ The first eligible block for this declaration is 978890; a read that is not
 repaired before it leaves that block sealed without the declaration, and a new
 declaration is then required.
 
-## Retention completion for the published 9b202c66062b release — 2026-12-05
+## Retention repair for the published 9b202c66062b release — 2026-12-05
 
 Release `9b202c66062b-20261204T223002Z` was published and verified over HTTPS on
 4 December, but its retention cycle did not complete. `lifecycle.py complete`
 begins with a controller status read, and the installed controller refuses that
 read with "Monthly rotation changed protected context": its last completion is
 the pinned 1 December log-rotation cycle, and `completed_monthly_rotation` in
-`deploy/ui-retention/lifecycle_remote.py` raises when the live pair has advanced
-where the boot-rotation rule returns "does not apply". The controller's
-`prepare-cycle`, `apply-vps-retention` and `complete-vps-cycle` operations do not
-use that rule.
+`deploy/ui-retention/lifecycle_remote.py` raises when the live pair has advanced.
 
-`deploy/ui-retention/complete_published_9b202c66.py` is a single-use driver for
-this one release. It takes the state hash and live pair from the release plan
-admitted before the exchange, in place of the status read, and then runs the
-unmodified `lifecycle.py` completion. It refuses any other release, state,
-config, controller package or retirement list before contacting the UI host,
-and every controller step still verifies state, pair, receipts and the four
-reviewed retirement paths natively. No controller package is installed or
-changed. After this cycle completes, the recorded context is the new pair and
-the monthly rule no longer applies to status or to the next publish preflight;
-the rule itself remains in the controller source. Fixture tests are not
-production completion: only the native terminal receipt is.
+A single-use driver that supplied the state hash and live pair from the
+admitted release plan, in place of that status read, was run once on
+5 December. The premise that the remaining steps would pass was wrong. The
+native `prepare-cycle` recorded its begin at state revision 352 and then
+refused in the reference scan of `deploy/audit30/ui-storage.py`: one line of
+this document in the published source names the outgoing rollback root in
+full, and native preparation cannot accept a citation review. Nothing was
+retired. The controller is left with an unfinished `prepare-cycle` phase, and
+publishing stays blocked until it is reconciled. The driver has been removed.
+
+The reconciliation follows the 16 November repair of release `c22e585baa9d`.
+`deploy/ui-retention/failed_prepare_repair.py` pins this second stranded begin
+exactly: the state, config, prior state, phase intent, HTTPS receipt,
+admission, index, pair, manifest and the four outgoing paths. `second-plan`,
+`second-apply` and `second-continue-prepared` in
+`deploy/ui-retention/reconcile_failed_prepare.py` run the reviewed steps of the
+first repair against those pins. Only the lifecycle unit must be terminal
+failed, since the driver ran from the operator host. The successor package may
+add no file and may change only the five sources that recognise this repair.
+The repaired state carries a permanent `secondFailedPreparationRepair` marker
+beside the first repair's marker. `retirement_receipt.py` follows that marker
+to the stranded state and resumes the pinned package lineage from there, and
+`lifecycle_remote.py` verifies it on every state read.
+
+The citation review and its semantic evidence are committed as
+`audits/2026-12-05-ui-retention-9b202c66-citation-review.json` and
+`audits/2026-12-05-ui-retention-9b202c66-citation-semantic.json`. They cover
+the single exact occurrence, which is documentation prose and not an
+operational pointer. On the UI host they are installed under names that do not
+contain the release name, because the reconciler requires that only the four
+original files carry it. That prose says the four paths need an owner decision
+at action time, and the retirement step in `second-continue-prepared` is run
+only after that decision. Fixture tests are not production completion: only
+the native terminal receipt is.
 
 ## AMO segmented replay candidate — 2026-11-29
 

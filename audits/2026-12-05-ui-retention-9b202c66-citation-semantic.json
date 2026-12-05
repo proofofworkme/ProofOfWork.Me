@@ -1,0 +1,58 @@
+{
+ "activeReferencesChecked": false,
+ "deletionAuthorized": false,
+ "eligibilityChecked": false,
+ "expectedCandidatePaths": [
+  "/var/backups/proofofwork-ui/rollback-roots/proofofwork-www-pre-2084747c3f8c-20261118T181547Z",
+  "/var/backups/proofofwork-ui/releases/proofofwork-ui-release-9f18a0ce7032-20261118T004519Z.tgz",
+  "/var/backups/proofofwork-ui/releases/proofofwork-ui-release-9f18a0ce7032-20261118T004519Z.tgz.provenance",
+  "/var/backups/proofofwork-ui/releases/proofofwork-ui-release-9f18a0ce7032-20261118T004519Z.tgz.sha256"
+ ],
+ "expectedPair": {
+  "current": "9b202c66062b-20261204T223002Z",
+  "previous": "2084747c3f8c-20261118T181547Z"
+ },
+ "expectedSourceBindings": [
+  {
+   "head": "9b202c66062b29138cdc96033176298af2b1a888",
+   "path": "/var/tmp/proofofwork-deploy/proofofwork-ui-source-9b202c66062b-20261204T223002Z",
+   "tree": "895ba4de7dd951d35ea4b5b403f64f1ad8ac1648"
+  },
+  {
+   "head": "2084747c3f8c2a9928b0698254641b312edf1d1d",
+   "path": "/var/tmp/proofofwork-deploy/proofofwork-ui-source-2084747c3f8c-20261118T181547Z",
+   "tree": "cc5119d6a09c12aa642c901a0183feea40532f34"
+  }
+ ],
+ "file": {
+  "bytes": 710654,
+  "citations": [
+   {
+    "byteOffset": 301782,
+    "classification": "historical-release-evidence",
+    "line": 4649,
+    "lineSha256": "b374464d78adc654bc5661bce5da93542215af1261b9c80be14d0895f51e2688",
+    "target": "/var/backups/proofofwork-ui/rollback-roots/proofofwork-www-pre-2084747c3f8c-20261118T181547Z"
+   }
+  ],
+  "gitBlobSha1": "d77ed8dc930bb14c4feb1dc618d01dff03a2e3b3",
+  "relativePath": "OP_RETURN_INFRASTRUCTURE.md",
+  "sha256": "7f4c9df3180556b0f02e3545dc7683538d32afc97a82a27710eea25914097786",
+  "sourcePath": "/var/tmp/proofofwork-deploy/proofofwork-ui-source-9b202c66062b-20261204T223002Z"
+ },
+ "finding": "The only exact occurrence of a retiring path in either protected source is line 4649 of OP_RETURN_INFRASTRUCTURE.md at commit 9b202c66062b. It is documentation prose that names the rollback root as one of four paths that remain subject to a separate action-time owner decision before the retention step. It is not configuration, a process pointer, an installed operator, a live web-root file or a symlink, and nothing reads it to locate the path. The release archive is named there by file name only, which is not an exact path occurrence.",
+ "host": "77.42.91.106",
+ "limits": "Exact prose classification only. It authorizes no deletion. The reconciler plan step must derive the real protected pair and policy scope, load this review, scan active references and verify all guards and capacity, and the retirement itself needs the owner's confirmation at action time.",
+ "occurrenceCount": 1,
+ "ownerDecisionRequiredByPassage": true,
+ "passage": {
+  "firstLine": 4645,
+  "lastLine": 4651,
+  "section": "ProofOfWork Event Database"
+ },
+ "reasonOnly": true,
+ "release": "9b202c66062b-20261204T223002Z",
+ "retentionCompleted": false,
+ "reviewedAt": "2026-12-05",
+ "schema": "pow-ui-retention-second-repair-citation-semantic-review-v1"
+}

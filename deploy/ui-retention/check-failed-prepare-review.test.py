@@ -69,6 +69,12 @@ class PhaseTests(unittest.TestCase):
     def test_exact_two_failed_units_required(self):
         for services in ([], self.services[:1], self.services + self.services[:1]):
             with self.assertRaises(ValueError):self.call(services=services)
+    def test_reviewed_single_unit_case_requires_exactly_that_unit(self):
+        self.assertTrue(self.call(services=self.services[:1],expected_services=1))
+        for services in ([], self.services):
+            with self.assertRaises(ValueError):self.call(services=services,expected_services=1)
+        for count in (0,3):
+            with self.assertRaises(ValueError):self.call(services=self.services[:1]*count,expected_services=count)
     def test_unknown_unit_fields_refuse(self):
         self.services[0]['unexpected']='x'
         with self.assertRaises(ValueError):self.call()

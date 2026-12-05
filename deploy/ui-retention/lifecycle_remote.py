@@ -867,6 +867,7 @@ class Runtime:
                                     skip=self.verify_upgrade)
         self.storage_adoption(value)
         self.failed_prepare_repair(value)
+        self.second_failed_prepare_repair(value)
         return value, digest
 
     def failed_prepare_repair(self, state):
@@ -875,6 +876,14 @@ class Runtime:
         helper = load_module('lifecycle_failed_prepare_repair',
                              Path(__file__).with_name('failed_prepare_repair.py'))
         return helper.verify_marker(state, read_json, verify_seal=not self.verify_prepare_repair)
+
+    def second_failed_prepare_repair(self, state):
+        # The 9b202c66062b repair keeps its own marker beside the first repair's.
+        if state.get('secondFailedPreparationRepair') is None:
+            return None
+        helper = load_module('lifecycle_failed_prepare_repair',
+                             Path(__file__).with_name('failed_prepare_repair.py'))
+        return helper.verify_second_marker(state, read_json, verify_seal=not self.verify_prepare_repair)
 
     def storage_adoption(self, state, *, verify_seal=True):
         """Authenticate the one approved adoption independently of later upgrades."""
@@ -1092,6 +1101,9 @@ class Runtime:
         repaired = self.failed_prepare_repair(state) if state else None
         if repaired:
             sealed.add(repaired['sealedPhaseIntent']['path'])
+        second = self.second_failed_prepare_repair(state) if state else None
+        if second:
+            sealed.add(second['sealedPhaseIntent']['path'])
         return [str(path) for path in paths
                 if str(path) not in sealed and
                 not os.path.lexists(path.with_name(path.name.removesuffix('-intent.json') + '-completed.json'))]
