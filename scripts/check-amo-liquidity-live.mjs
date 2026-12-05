@@ -178,8 +178,9 @@ async function renderSurfaces() {
       for (const face of WORK_AMO_FACE_PROOFS) {
         const tab = page.locator(`#work-amo-face-tab-${face}`);
         await tab.click({ timeout: 60_000 });
-        const panel = page.locator(`#work-amo-face-book-${face}:visible`);
-        await panel.getByText(new RegExp(`Last verified .* the ${face.toLocaleString("en-US")}-proof WORK book`)).waitFor({ timeout: 60_000 });
+        // The read status is rendered beside the selected book's tab panel.
+        await page.locator(`#work-amo-face-book-${face}:visible`).waitFor({ timeout: 60_000 });
+        await page.locator(".marketplace-summary-inline-state:visible").getByText(new RegExp(`Last verified .* the ${face.toLocaleString("en-US")}-proof WORK book`)).waitFor({ timeout: 60_000 });
         assert.equal(await tab.getAttribute("aria-selected"), "true");
       }
     }
