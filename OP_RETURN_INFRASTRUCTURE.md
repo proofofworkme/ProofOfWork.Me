@@ -498,6 +498,31 @@ at action time, and the retirement step in `second-continue-prepared` is run
 only after that decision. Fixture tests are not production completion: only
 the native terminal receipt is.
 
+## Publication forecast for the 9b202c66062b rollback pair — 2026-12-05
+
+The second repair completed on 5 December at state revision 359 with the live
+pair unchanged: release `9b202c66062b-20261204T223002Z` over rollback
+`2084747c3f8c-20261118T181547Z`. The four reviewed outgoing paths were retired
+after the owner's decision at action time. The native receipts are on the UI
+host; fixture tests were not the completion.
+
+The next publication retires the outgoing rollback's archive group and the
+rollback root saved before the current release, and the admission readers
+accept that forecast for listed pairs only. This candidate adds exactly this
+ordered pair to the storage writer `deploy/audit30/ui-storage.py` and the
+publication reader `deploy/publish/publication_admission.py`. The successor
+storage writer SHA-256 is
+`1cc0466347e31e0d17bbd39eb179e61f7a93962cb16f6122c39d8c6fdd912714`.
+`deploy/audit30/ui-release-policy.py` keeps every historical writer hash and
+admits this successor. `deploy/publish/check-preservation-admission.test.py`
+exercises both readers for the pair, its four expected paths, and refusals for
+changed paths, the reversed pair and any later pair.
+
+Source qualification is not installation or deletion authority. The installed
+retention package must be upgraded through the completed-cycle route before a
+preflight can observe this forecast, and the retirement itself needs an owner
+decision at action time.
+
 ## AMO segmented replay candidate — 2026-11-29
 
 Replay starts at 977230. The candidate bounds the full span at 1,024 frames,

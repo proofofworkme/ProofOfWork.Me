@@ -129,18 +129,27 @@ class PublicationAdmission(unittest.TestCase):
         self.assert_successor_forecast(b_a2_retired_observation())
 
     def test_expanded_liquidity_forecasts_only_the_exact_2084_9f18_rotation(self):
+        self.assert_exact_rotation('2084747c3f8c-20261118T181547Z', '9f18a0ce7032-20261118T004519Z')
+
+    def test_larger_list_fix_forecasts_only_the_exact_9b20_2084_rotation(self):
+        current, previous = '9b202c66062b-20261204T223002Z', '2084747c3f8c-20261118T181547Z'
+        self.assert_exact_rotation(current, previous)
+        storage = runpy.run_path(str(HERE.parent / 'audit30/ui-storage.py'))
+        for pairs in (A['REVIEWED_RETIRED_PAIRS'], storage['REVIEWED_RETIRED_PAIRS']):
+            self.assertEqual(pairs[-1], (current, previous))
+            self.assertFalse(any(prior == current for _, prior in pairs))
+
+    def assert_exact_rotation(self, current, previous):
         observed = retired_observation()
         base = A['RETIREMENT_BASE']
-        current = '2084747c3f8c-20261118T181547Z'
-        previous = '9f18a0ce7032-20261118T004519Z'
         pair = {'current': current, 'previous': previous}
-        archive = base + '/releases/proofofwork-ui-release-9f18a0ce7032-20261118T004519Z.tgz'
+        archive = base + '/releases/proofofwork-ui-release-' + previous + '.tgz'
         paths = [archive, archive + '.provenance', archive + '.sha256',
-                 base + '/rollback-roots/proofofwork-www-pre-2084747c3f8c-20261118T181547Z']
+                 base + '/rollback-roots/proofofwork-www-pre-' + current]
         observed['binding']['pair'] = pair
         observed['verifiedRetirementCurrentPair'] = pair
         rule = observed['privateStageRetention']
-        rule.update(previousPair=pair, wouldRetire=paths, releaseId='abcdefabcdef-20261123T090000Z')
+        rule.update(previousPair=pair, wouldRetire=paths, releaseId='abcdefabcdef-20261231T090000Z')
 
         self.assert_successor_forecast(observed)
         self.assert_storage_retired_scope(observed)
@@ -197,6 +206,7 @@ class PublicationAdmission(unittest.TestCase):
         self.assertIn(hashlib.sha256(storage.read_bytes()).hexdigest(), reviewed)
         self.assertIn('60fe272a4bb45848dd67e745302e4c02b909447fca8f3e11d319f8f02cb61325', reviewed)
         self.assertIn('0ded51e069afedef6433f44555c0953658be82b045e06e8d478021d221bca285', reviewed)
+        self.assertIn('fe05646ea1dacfe008488b93ea21d925b4c749a07407b7007e88d44cf461f16b', reviewed)
 
     def test_storage_retired_scope_cannot_skip_the_exact_forecast_gate(self):
         for observed in (retired_observation(), successor_retired_observation(), b_a2_retired_observation()):
