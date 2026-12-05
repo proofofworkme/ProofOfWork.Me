@@ -544,10 +544,22 @@ for (const change of [
   { canonicalBlock: { ...expandedEvidence.canonicalBlock, tx: [] } },
   { transaction: { ...expandedEvidence.transaction, vin: [] } },
   { transaction: { ...expandedEvidence.transaction, status: { confirmed: false } } },
+  { transaction: { ...expandedEvidence.transaction, status: { ...expandedEvidence.transaction.status, block_height: expandedPins.blockHeight + 1 } } },
+  { transaction: { ...expandedEvidence.transaction, status: { ...expandedEvidence.transaction.status, block_hash: "de".repeat(32) } } },
   { transaction: { ...expandedEvidence.transaction, vout: [fixturePayment, opReturnOutput(expandedRecord + "!")] } },
   { transaction: { ...expandedEvidence.transaction, vout: [...expandedEvidence.transaction.vout, fixturePayment] } },
   { transaction: { ...expandedEvidence.transaction, vout: [...expandedEvidence.transaction.vout, opReturnOutput(expandedRecord)] } },
 ]) assert.equal(verifyExpandedLiquidityDeclaration(expandedPins, { ...expandedEvidence, ...change }), null);
+// Core getrawtransaction omits height; the verified canonical block supplies it.
+{
+  const { block_height: _omitted, ...coreStatus } = expandedEvidence.transaction.status;
+  assert.equal(_omitted, expandedPins.blockHeight);
+  assert.deepEqual(verifyExpandedLiquidityDeclaration(expandedPins,
+    { ...expandedEvidence, transaction: { ...expandedEvidence.transaction, status: coreStatus } }), expandedPins);
+  assert.equal(verifyExpandedLiquidityDeclaration(expandedPins, { ...expandedEvidence,
+    transaction: { ...expandedEvidence.transaction, status: coreStatus },
+    canonicalBlock: { ...expandedEvidence.canonicalBlock, height: expandedPins.blockHeight + 1 } }), null);
+}
 assert.equal(verifyExpandedLiquidityDeclaration({ ...expandedPins, firstEligibleBlockOffset: 1 }, expandedEvidence), null);
 for (const [height, index, eligible] of [[999999, 100, false], [1000000, 2, false], [1000000, 3, false],
   [1000000, 4, true], [1000000, 5, true], [1000001, 0, true]]) {

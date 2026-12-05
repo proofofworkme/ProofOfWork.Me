@@ -1,0 +1,150 @@
+#!/usr/bin/python3 -I
+"""One-file update of the expanded-liquidity verifier helper in the API runtime.
+
+Replaces only server/work-amo-expanded-liquidity.mjs, a release-owned helper
+with no production overlay, with the bytes of this exact committed checkout.
+It never changes another source, the database, settings or any unit. The
+previous bytes are kept beside the receipt and restored when anything fails.
+"""
+import datetime, fcntl, hashlib, json, os, re, stat, subprocess, sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+NAME = 'server/work-amo-expanded-liquidity.mjs'
+PEER = 'server/proof-api.mjs'
+SOURCE = HERE.parents[1]/NAME
+FORMAT = 'proof-of-work-amo-forward-helper-update-request-v1'
+SHA = re.compile(r'[0-9a-f]{64}\Z')
+
+def require(value, message):
+    if not value: raise ValueError(message)
+
+def sha(raw): return hashlib.sha256(raw).hexdigest()
+
+def owner_mode(path):
+    info = path.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, 'Unsafe runtime source: '+path.name)
+    return info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)
+
+def node_binary(pid):
+    require(isinstance(pid, str) and pid.isdigit() and int(pid) > 0, 'Invalid runtime PID')
+    node = Path(os.readlink('/proc/'+pid+'/exe'))
+    require(str(node).startswith('/opt/node-'), 'Unexpected runtime Node')
+    return node
+
+def syntax_check(node, path):
+    subprocess.run([str(node), '--check', str(path)], check=True, capture_output=True, timeout=30)
+
+def publish(h, target, raw, metadata):
+    """Atomic same-directory replacement that keeps the helper's owner and mode."""
+    temp = target.with_name('.amo-forward-helper-'+os.urandom(12).hex())
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(fd, 'wb') as stream:
+            os.fchown(stream.fileno(), metadata[0], metadata[1]); os.fchmod(stream.fileno(), metadata[2])
+            stream.write(raw); stream.flush(); os.fsync(stream.fileno())
+        os.replace(temp, target)
+    finally:
+        if os.path.lexists(temp): temp.unlink()
+    h['sync'](target.parent)
+
+def apply(h, request, journal, keep):
+    before, after = request.get('beforeSha256'), request.get('afterSha256')
+    require(all(isinstance(value, str) and SHA.fullmatch(value) for value in (before, after))
+        and before != after, 'Invalid helper pins')
+    target = h['ROOT']/NAME
+    candidate = h['safe_read'](SOURCE)
+    require(sha(candidate) == after, 'Committed helper differs from the reviewed bytes')
+    current = h['safe_read'](target)
+    require(sha(current) == before, 'Installed helper differs from the reviewed baseline')
+    metadata = owner_mode(target)
+    require(metadata == owner_mode(h['ROOT']/PEER) and not metadata[2] & 0o022,
+        'Helper metadata differs from the API source')
+    services, gateway = h['states'](h['UNITS']), h['gateway_states']()
+    require(all(row['ActiveState'] == 'active' for row in services.values()), 'Runtime services unavailable')
+    gateway_pins = {'active': {unit: row['ActiveState'] for unit, row in gateway.items()},
+        'unitFileStates': {unit: row['UnitFileState'] for unit, row in gateway.items()}}
+    authority = h['states'](h['AUTHORITY'])
+    syntax_check(node_binary(services[h['UNITS'][0]]['MainPID']), SOURCE)
+    keep(current)
+    receipt = {'format': 'proof-of-work-amo-forward-helper-update-receipt-v1', 'path': NAME,
+        'startedAt': datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        'beforeSha256': before, 'afterSha256': after, 'servicesBefore': services,
+        'complete': False, 'restoredPrevious': False}
+    journal(receipt)
+    drained = False
+    try:
+        drained = True
+        h['drain_apps']()
+        require(sha(h['safe_read'](target)) == before and owner_mode(target) == metadata
+            and h['states'](h['AUTHORITY']) == authority, 'Unrelated state changed')
+        receipt['published'] = True; journal(receipt)
+        publish(h, target, candidate, metadata)
+        require(sha(h['safe_read'](target)) == after and owner_mode(target) == metadata, 'Installed helper differs')
+        h['restore_apps'](gateway_pins)
+        receipt['servicesAfter'] = h['states'](h['UNITS'])
+        require(all(row['ActiveState'] == 'active' for row in receipt['servicesAfter'].values()),
+            'Runtime services not restored')
+        receipt['complete'] = True; journal(receipt)
+        return receipt
+    except BaseException as error:
+        receipt['errorClass'] = type(error).__name__
+        try:
+            if drained:
+                h['drain_apps']()
+                if receipt.get('published') and sha(h['safe_read'](target)) != before:
+                    publish(h, target, current, metadata)
+                require(sha(h['safe_read'](target)) == before and owner_mode(target) == metadata,
+                    'Previous helper not restored')
+                h['restore_apps'](gateway_pins)
+                receipt['restoredPrevious'] = True
+        except BaseException as recovery_error:
+            receipt['recoveryIncomplete'] = True; receipt['recoveryErrorClass'] = type(recovery_error).__name__
+        journal(receipt); raise
+
+def load_helper(request):
+    raw = (HERE/'scoped-node.py').read_bytes()
+    require(sha(raw) == request.get('helperSha256') and
+        sha(Path(__file__).read_bytes()) == request.get('controllerSha256'), 'Reviewed controller source changed')
+    namespace = {'__name__': '_amo_forward_helper_update'}
+    exec(compile(raw, 'scoped-node.py', 'exec'), namespace)
+    return namespace
+
+def private_outputs(path):
+    require(path.is_absolute() and path.parent.resolve(strict=True) == path.parent and not os.path.lexists(path)
+        and path.parent.stat().st_uid == 0 and stat.S_IMODE(path.parent.stat().st_mode) == 0o700,
+        'Private new receipt path required')
+    def write(target, raw):
+        temp = path.parent/('.receipt-'+os.urandom(12).hex())
+        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(raw); stream.flush(); os.fsync(stream.fileno())
+        os.replace(temp, target)
+    previous = path.with_name(path.name+'.previous.mjs')
+    require(not os.path.lexists(previous), 'Previous-bytes path already exists')
+    return (lambda value: write(path, (json.dumps(value, sort_keys=True)+'\n').encode()),
+        lambda raw: write(previous, raw))
+
+def main():
+    require(os.geteuid() == 0 and sys.flags.isolated and len(sys.argv) == 1,
+        'Use root isolated Python with the reviewed request on stdin')
+    os.umask(0o077)
+    raw = sys.stdin.buffer.read(65537)
+    require(len(raw) <= 65536, 'Oversized helper update request')
+    request = json.loads(raw)
+    require(isinstance(request, dict) and request.get('format') == FORMAT and
+        set(request) == {'format', 'beforeSha256', 'afterSha256', 'helperSha256', 'controllerSha256',
+            'receiptPath'}, 'Wrong helper update request')
+    h = load_helper(request)
+    journal, keep = private_outputs(Path(request['receiptPath']))
+    lock = h['LOCK']; info = lock.lstat()
+    require(lock.resolve(strict=True) == lock and stat.S_ISREG(info.st_mode)
+        and (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode), info.st_nlink) == (0, 0, 0o600, 1),
+        'Unsafe operations lock')
+    fd = os.open(lock, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        print(json.dumps(apply(h, request, journal, keep), sort_keys=True), flush=True)
+    finally: os.close(fd)
+
+if __name__ == '__main__': main()

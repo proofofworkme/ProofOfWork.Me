@@ -413,6 +413,22 @@ verifies current allocated bytes and preserves the 100 GiB physical reserve.
 This does not authorize moving or deleting retained outputs, changing
 filesystem or runtime limits, or deploying.
 
+## 250,000-proof AMO declaration read repair — 2026-12-05
+
+Declaration `7437212cec947b0fc8d611f4ac79cb95be65179a6463c73ad15c9c6686daa47b`
+confirmed in block 978854 at transaction index 1066, and its pins were set on
+the API unit with writes disabled. The API still reported the declaration as
+unavailable: the verifier in `server/work-amo-expanded-liquidity.mjs` required
+the hydrated transaction to state its block height, which Bitcoin Core's
+`getrawtransaction` does not. The verifier now accepts a missing height because
+the canonical block hash, height and transaction position are checked
+independently, and it still refuses a stated height that differs.
+`deploy/amo-forward-activation/helper-update-node.py` installs that single
+overlay-free file with hash fences, a drained restart and automatic restore.
+The first eligible block for this declaration is 978890; a read that is not
+repaired before it leaves that block sealed without the declaration, and a new
+declaration is then required.
+
 ## AMO segmented replay candidate — 2026-11-29
 
 Replay starts at 977230. The candidate bounds the full span at 1,024 frames,

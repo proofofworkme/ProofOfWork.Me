@@ -111,6 +111,27 @@ From the first eligible block onward the status must show `replayReady` and
 `POW_AMO_EXPECTED_DECLARATION_TXID=<txid> node scripts/check-amo-liquidity-live.mjs`,
 and publish the UI through `deploy/publish/`.
 
+## 5. Verifier helper update
+
+Found on 2026-12-05 after the pins for `7437212c…86daa47b` were set: Bitcoin
+Core's `getrawtransaction` does not state a block height, and the declaration
+verifier required one, so the boundary read returned nothing in production. The
+verifier now takes the height from the canonical block it already checks and
+still refuses a stated height that differs.
+
+`helper-update-node.py` installs that one file,
+`server/work-amo-expanded-liquidity.mjs`, from the exact committed checkout. The
+file has no production overlay. The request on stdin pins the installed and the
+committed bytes; the controller drains gateway, worker and API, replaces the
+file atomically with unchanged owner and mode, restarts, and restores the
+previous bytes on any failure. The previous bytes are kept beside the receipt.
+The scoped sixteen-file controller in section 1 is for a first install and
+refuses when its new helpers already exist.
+
+After the update the API status must show the declaration txid, as in section
+4. If the first eligible block has already passed, `clear` the pins and publish
+a new declaration.
+
 ## Tests
 
 `npm run check:amo-forward-activation` uses fixtures and mocked services only.

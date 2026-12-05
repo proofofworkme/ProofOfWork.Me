@@ -49,7 +49,7 @@
     "check:fee-rate-precision": "node scripts/check-fee-rate-precision.mjs && node --test scripts/check-social-fee-preference.test.mjs",
     "check:ui": "node scripts/check-ui-contract.mjs",
     "build:work-amo-expanded-liquidity-declaration": "node scripts/build-work-amo-expanded-liquidity-declaration.mjs",
-    "check:amo-forward-activation": "node --test scripts/build-work-amo-expanded-liquidity-declaration.test.mjs && python3 -I -B deploy/amo-forward-activation/check-scoped-node.test.py && python3 -I -B deploy/amo-forward-activation/check-release.test.py && python3 -I -B deploy/amo-forward-activation/check-settings-node.test.py && python3 -I -B deploy/amo-forward-activation/check-schema-node.test.py",
+    "check:amo-forward-activation": "node --test scripts/build-work-amo-expanded-liquidity-declaration.test.mjs && python3 -I -B deploy/amo-forward-activation/check-scoped-node.test.py && python3 -I -B deploy/amo-forward-activation/check-release.test.py && python3 -I -B deploy/amo-forward-activation/check-settings-node.test.py && python3 -I -B deploy/amo-forward-activation/check-helper-update-node.test.py && python3 -I -B deploy/amo-forward-activation/check-schema-node.test.py",
     "check:amo-browse": "node --test server/amo-browse-snapshot.test.mjs src/features/marketplace/marketplaceBrowse.test.mjs",
     "check:notifications": "node --test server/notification*.test.mjs src/features/notifications/*.test.mjs",
     "check:seo": "node --test scripts/check-seo-metadata.test.mjs scripts/check-seo-build.test.mjs",

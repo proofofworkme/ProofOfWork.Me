@@ -106,10 +106,13 @@ function matchesExceptionalTransaction(transaction, record) {
 
 // The caller independently resolves the active-chain block/hash and its transaction list.
 // A hydrated transaction or a configured txid by itself cannot activate a rule.
+// Core getrawtransaction commonly omits height: the canonical block membership checked
+// here supplies it. A height the transaction does state must still match.
 export function verifyExpandedLiquidityDeclaration(pinsValue, { transaction, canonicalBlock, canonicalHash, indexedPosition } = {}) {
   const pins = normalizeExpandedLiquidityPins(pinsValue);
   if (!pins || transaction?.txid !== pins.txid || transaction?.status?.confirmed !== true ||
-      transaction.status.block_height !== pins.blockHeight || transaction.status.block_hash !== pins.blockHash ||
+      (transaction.status.block_height !== undefined && transaction.status.block_height !== pins.blockHeight) ||
+      transaction.status.block_hash !== pins.blockHash ||
       canonicalHash !== pins.blockHash || canonicalBlock?.hash !== pins.blockHash ||
       canonicalBlock.height !== pins.blockHeight || canonicalBlock.tx?.[pins.blockTransactionIndex] !== pins.txid ||
       indexedPosition?.txid !== pins.txid || indexedPosition.blockHash !== pins.blockHash ||
