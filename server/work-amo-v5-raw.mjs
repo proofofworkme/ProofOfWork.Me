@@ -6396,10 +6396,20 @@ export function projectWorkAmoV5RawEvents(
       const listingId = normalizedTxid(
         projection.listing?.listingId,
       );
+      // The verified fee output is recorded on the opening event, not in
+      // canonical listing state. Keep it on the row so later blocks carry it.
+      const openingFee = Number.isSafeInteger(projection.liquidityFeeVout)
+        ? {
+            liquidityFeeSats: projection.liquidityFeeSats,
+            liquidityFeeVout: projection.liquidityFeeVout,
+          }
+        : null;
       const materialized = projection.listing
         ? workListingProjectionFromCanonicalState(
             projection.listing,
-            preservedListings.get(listingId),
+            openingFee
+              ? { ...preservedListings.get(listingId), ...openingFee }
+              : preservedListings.get(listingId),
           )
         : null;
       const index = next.listings.findIndex(

@@ -82,6 +82,21 @@ class HelperUpdateTests(unittest.TestCase):
         self.assertEqual(self.target.read_bytes(), b'export const verifier = "foreign";\n')
         self.assertTrue(self.journal[-1].get('recoveryIncomplete')); self.assertNotIn('restore', self.host.calls)
 
+    def test_named_engine_source_is_the_only_file_replaced(self):
+        name = 'server/work-amo-v5-raw.mjs'
+        engine = self.runtime/name; engine.write_bytes(b'// engine old\n'); os.chmod(engine, 0o644)
+        (self.checkout/name).write_bytes(b'// engine new\n')
+        receipt = self.run_update(path=name, beforeSha256=U.sha(b'// engine old\n'), afterSha256=U.sha(b'// engine new\n'))
+        self.assertEqual((receipt['path'], receipt['complete']), (name, True))
+        self.assertEqual(engine.read_bytes(), b'// engine new\n'); self.assertEqual(self.target.read_bytes(), OLD)
+        self.assertEqual(self.kept, [b'// engine old\n'])
+        self.assertEqual(self.host.calls, ['check work-amo-v5-raw.mjs', 'drain', 'restore'])
+
+    def test_unlisted_source_is_refused_before_any_read_or_drain(self):
+        for name in ('server/proof-api.mjs', 'scripts/backfill-proof-indexer.mjs', '../etc/passwd', ''):
+            with self.assertRaises(ValueError): self.run_update(path=name)
+        self.assertEqual(self.host.calls, []); self.assertEqual(self.journal, [])
+
     def test_private_outputs_refuse_existing_or_shared_paths(self):
         private = Path(self.temp.name).resolve()/'receipts'; private.mkdir(mode=0o700)
         if os.geteuid() != 0:

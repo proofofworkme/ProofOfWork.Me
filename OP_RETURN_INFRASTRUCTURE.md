@@ -429,6 +429,31 @@ The first eligible block for this declaration is 978890; a read that is not
 repaired before it leaves that block sealed without the declaration, and a new
 declaration is then required.
 
+## First larger Lists halted the indexer — 2026-12-05
+
+Block 978912 confirmed the first two 250,000-proof Lists. Each paid the
+registry fee and the 5,460 liquidity fee correctly, and the engine accepted
+both. The worker then stopped at 978911 with "Expanded WORK listing is missing
+its verified liquidity fee output" and repeated that failure on every retry,
+so health returned 503 and every summary stayed one block behind.
+
+The engine records the verified fee output on the opening event.
+`projectWorkAmoV5RawEvents` in `server/work-amo-v5-raw.mjs` built the listing
+row that the confirmed verifier serves from canonical listing state alone, so
+the row lacked `liquidityFeeSats` and `liquidityFeeVout`, and
+`scripts/backfill-proof-indexer.mjs` refuses a valid larger List without them.
+The tests covered the fee check and the replay path but never a larger List
+through the projected row. The projection now copies the two fields from the
+opening event onto the row, and later blocks and the seal carry them forward.
+Canonical listing state, validation and accounting are unchanged, and no
+25,000-proof row changes. `scripts/check-work-amo-v5.mjs` asserts the row for
+an opened, carried and sealed larger List.
+
+`deploy/amo-forward-activation/helper-update-node.py` accepts an optional
+`path` naming `server/work-amo-v5-raw.mjs`, the second release-owned source
+without a production overlay, and installs it with the same hash fences,
+drained restart and automatic restore. Any other path is refused.
+
 ## Retention repair for the published 9b202c66062b release — 2026-12-05
 
 Release `9b202c66062b-20261204T223002Z` was published and verified over HTTPS on

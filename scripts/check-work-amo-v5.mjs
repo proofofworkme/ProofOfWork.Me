@@ -1,6 +1,7 @@
 import * as fixtureSecp from "@bitcoinerlab/secp256k1";
 import { normalizeExpandedLiquidityPins } from "../server/work-amo-expanded-liquidity.mjs";
-import { WORK_AMO_LIQUIDITY_FEE_SCRIPT } from "../src/shared/protocol/workAmoExpandedLiquidity.mjs";
+import { WORK_AMO_LIQUIDITY_FEE_ADDRESS, WORK_AMO_LIQUIDITY_FEE_SCRIPT } from "../src/shared/protocol/workAmoExpandedLiquidity.mjs";
+import { workListingLiquidityPayment } from "../server/token-listing-lifecycle.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -145,6 +146,7 @@ import {
   normalizeWorkAmoV5RawGenericState,
   normalizeWorkAmoV5RawIdState,
   normalizeWorkAmoV5RawWorkState,
+  projectWorkAmoV5RawEvents,
   replayWorkAmoV5RawBlock,
   WORK_AMO_V5_RAW_BIP141_WITNESS_MODEL,
   WORK_AMO_V5_RAW_BLOCK_DESCRIPTOR_MODEL,
@@ -4789,6 +4791,27 @@ assert.equal(
   assert.equal(mixed.economicState.baseState.tokenSaleVolumeSats, "250000");
   assert.equal(mixed.workState.holders.find(holder => holder.address === rawAdversarialActor).balanceSubatoms,
     outcome(mixed, large.record.txid).output.frozenTerms.unitAmountSubatoms);
+  // The confirmed verifier serves these projected rows to the indexer, which
+  // refuses a valid larger List whose row lacks the verified fee output.
+  const opened = replay([old.record, large.record]);
+  const openedRows = projectWorkAmoV5RawEvents({}, opened.events, opened.workState);
+  const row = (projection, list) => projection.listings.find(item => item.listingId === list.record.txid);
+  assert.deepEqual([row(openedRows, large).liquidityFeeSats, row(openedRows, large).liquidityFeeVout], [5460, 3]);
+  assert.deepEqual(workListingLiquidityPayment({ ...row(openedRows, large), tokenId: WORK_TOKEN_ID }),
+    { liquidityFeeSats: 5460, liquidityFeeVout: 3, liquidityFeeAddress: WORK_AMO_LIQUIDITY_FEE_ADDRESS });
+  assert.equal(row(openedRows, old).liquidityFeeSats, undefined);
+  assert.equal(row(openedRows, old).liquidityFeeVout, undefined);
+  const carriedRows = projectWorkAmoV5RawEvents(openedRows, [], opened.workState);
+  assert.deepEqual(row(carriedRows, large), row(openedRows, large));
+  // A later seal reads the opening row carried from the earlier block.
+  const sealed = replay([old.record, large.record, oldSeal.record, largeSeal.record]);
+  assert.deepEqual(sealed.events.map(item => item.reasonCode), ["", "", "", ""]);
+  for (const sealedRows of [projectWorkAmoV5RawEvents({}, sealed.events, sealed.workState),
+    projectWorkAmoV5RawEvents(carriedRows, sealed.events.slice(2), sealed.workState)]) {
+    assert.deepEqual([row(sealedRows, large).liquidityFeeSats, row(sealedRows, large).liquidityFeeVout], [5460, 3]);
+    assert.equal(row(sealedRows, large).saleAuthorization.anchorSignature, largeSeal.auth.anchorSignature);
+    assert.equal(row(sealedRows, old).liquidityFeeSats, undefined);
+  }
   const withoutAuthority = replay([old.record, large.record, fresh.record, oldSeal.record], null);
   assert.deepEqual(withoutAuthority.events.map(item => item.valid), [true, false, true, true]);
   for (const invalid of [listing(2, 250000), listing(3, 250000, []), listing(3, 250000, [{ ...fee, value: 5459 }]),

@@ -1,16 +1,18 @@
 #!/usr/bin/python3 -I
-"""One-file update of the expanded-liquidity verifier helper in the API runtime.
+"""One-file update of a release-owned verifier source in the API runtime.
 
-Replaces only server/work-amo-expanded-liquidity.mjs, a release-owned helper
-with no production overlay, with the bytes of this exact committed checkout.
-It never changes another source, the database, settings or any unit. The
-previous bytes are kept beside the receipt and restored when anything fails.
+Replaces exactly one of the listed sources, each release-owned with no
+production overlay, with the bytes of this exact committed checkout. A request
+without a path names the expanded-liquidity helper. It never changes another
+source, the database, settings or any unit. The previous bytes are kept beside
+the receipt and restored when anything fails.
 """
 import datetime, fcntl, hashlib, json, os, re, stat, subprocess, sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 NAME = 'server/work-amo-expanded-liquidity.mjs'
+NAMES = (NAME, 'server/work-amo-v5-raw.mjs')
 PEER = 'server/proof-api.mjs'
 SOURCE = HERE.parents[1]/NAME
 FORMAT = 'proof-of-work-amo-forward-helper-update-request-v1'
@@ -52,8 +54,10 @@ def apply(h, request, journal, keep):
     before, after = request.get('beforeSha256'), request.get('afterSha256')
     require(all(isinstance(value, str) and SHA.fullmatch(value) for value in (before, after))
         and before != after, 'Invalid helper pins')
-    target = h['ROOT']/NAME
-    candidate = h['safe_read'](SOURCE)
+    name = request.get('path', NAME)
+    require(name in NAMES, 'Source is not a reviewed one-file update')
+    target, source = h['ROOT']/name, SOURCE.parents[1]/name
+    candidate = h['safe_read'](source)
     require(sha(candidate) == after, 'Committed helper differs from the reviewed bytes')
     current = h['safe_read'](target)
     require(sha(current) == before, 'Installed helper differs from the reviewed baseline')
@@ -65,9 +69,9 @@ def apply(h, request, journal, keep):
     gateway_pins = {'active': {unit: row['ActiveState'] for unit, row in gateway.items()},
         'unitFileStates': {unit: row['UnitFileState'] for unit, row in gateway.items()}}
     authority = h['states'](h['AUTHORITY'])
-    syntax_check(node_binary(services[h['UNITS'][0]]['MainPID']), SOURCE)
+    syntax_check(node_binary(services[h['UNITS'][0]]['MainPID']), source)
     keep(current)
-    receipt = {'format': 'proof-of-work-amo-forward-helper-update-receipt-v1', 'path': NAME,
+    receipt = {'format': 'proof-of-work-amo-forward-helper-update-receipt-v1', 'path': name,
         'startedAt': datetime.datetime.now(datetime.timezone.utc).isoformat(),
         'beforeSha256': before, 'afterSha256': after, 'servicesBefore': services,
         'complete': False, 'restoredPrevious': False}
@@ -133,7 +137,7 @@ def main():
     require(len(raw) <= 65536, 'Oversized helper update request')
     request = json.loads(raw)
     require(isinstance(request, dict) and request.get('format') == FORMAT and
-        set(request) == {'format', 'beforeSha256', 'afterSha256', 'helperSha256', 'controllerSha256',
+        set(request) - {'path'} == {'format', 'beforeSha256', 'afterSha256', 'helperSha256', 'controllerSha256',
             'receiptPath'}, 'Wrong helper update request')
     h = load_helper(request)
     journal, keep = private_outputs(Path(request['receiptPath']))
