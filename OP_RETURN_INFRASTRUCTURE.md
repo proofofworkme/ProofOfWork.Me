@@ -429,6 +429,30 @@ The first eligible block for this declaration is 978890; a read that is not
 repaired before it leaves that block sealed without the declaration, and a new
 declaration is then required.
 
+## Retention completion for the published 9b202c66062b release — 2026-12-05
+
+Release `9b202c66062b-20261204T223002Z` was published and verified over HTTPS on
+4 December, but its retention cycle did not complete. `lifecycle.py complete`
+begins with a controller status read, and the installed controller refuses that
+read with "Monthly rotation changed protected context": its last completion is
+the pinned 1 December log-rotation cycle, and `completed_monthly_rotation` in
+`deploy/ui-retention/lifecycle_remote.py` raises when the live pair has advanced
+where the boot-rotation rule returns "does not apply". The controller's
+`prepare-cycle`, `apply-vps-retention` and `complete-vps-cycle` operations do not
+use that rule.
+
+`deploy/ui-retention/complete_published_9b202c66.py` is a single-use driver for
+this one release. It takes the state hash and live pair from the release plan
+admitted before the exchange, in place of the status read, and then runs the
+unmodified `lifecycle.py` completion. It refuses any other release, state,
+config, controller package or retirement list before contacting the UI host,
+and every controller step still verifies state, pair, receipts and the four
+reviewed retirement paths natively. No controller package is installed or
+changed. After this cycle completes, the recorded context is the new pair and
+the monthly rule no longer applies to status or to the next publish preflight;
+the rule itself remains in the controller source. Fixture tests are not
+production completion: only the native terminal receipt is.
+
 ## AMO segmented replay candidate — 2026-11-29
 
 Replay starts at 977230. The candidate bounds the full span at 1,024 frames,

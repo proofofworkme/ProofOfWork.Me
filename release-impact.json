@@ -195,6 +195,7 @@
         "deploy/amo-forward-activation/check-release.test.py",
         "deploy/amo-forward-activation/check-settings-node.test.py",
         "deploy/amo-forward-activation/check-helper-update-node.test.py",
+        "deploy/ui-retention/check-complete-published-9b202c66.test.py",
         "deploy/amo-forward-activation/check-schema-node.test.py"
       ]
     },

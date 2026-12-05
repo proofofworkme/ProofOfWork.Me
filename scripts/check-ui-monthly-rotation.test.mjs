@@ -7,6 +7,7 @@ const cwd = fileURLToPath(new URL("..", import.meta.url));
 const suites = [
   ["monthly log guards and initial completion bridge", "deploy/ui-retention/check-monthly-log-rotation.test.py"],
   ["monthly upgrade lineage and historical recovery", "deploy/ui-retention/check-monthly-lineage.test.py"],
+  ["single-use completion of the published 9b202c66062b release", "deploy/ui-retention/check-complete-published-9b202c66.test.py"],
 ];
 
 for (const [name, path] of suites) {
