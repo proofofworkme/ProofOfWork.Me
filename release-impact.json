@@ -26,7 +26,8 @@
     "scripts/check-pay-client.test.mjs",
     "scripts/check-ui-monthly-rotation.test.mjs",
     "scripts/check-ui-boot-completion.test.mjs",
-    "scripts/build-work-amo-expanded-liquidity-declaration.test.mjs"
+    "scripts/build-work-amo-expanded-liquidity-declaration.test.mjs",
+    "src/features/work-batch/workBatchSigning.test.mjs"
   ],
   "reviews": [
     {
@@ -56,7 +57,7 @@
         "local-signing"
       ],
       "disposition": "affected",
-      "reason": "Wallet and embedded Computer review 546 sats to the registry, the 546-sat ticket at output 2, the miner fee and the 5,460-sat fee for a new larger List. Permission constrains the signed face and transaction outputs. Its journal authenticates the original native frame, the selected replacement and their permitted provenance changes before accepting a replayed suffix. Seal keeps its seller authorization and publication reviews. The existing check:permission command exercises local/permission-controller/controller.test.mjs.",
+      "reason": "Wallet and embedded Computer review 546 sats to the registry, the 546-sat ticket at output 2, the miner fee and the 5,460-sat fee for a new larger List. Permission constrains the signed face and transaction outputs. Its journal authenticates the original native frame, the selected replacement and their permitted provenance changes before accepting a replayed suffix. Seal keeps its seller authorization and publication reviews. The existing check:permission command exercises local/permission-controller/controller.test.mjs. Reviewed transactions and seller seal authorizations now name each local signing stage: the pre-sign check, the UniSat request, the returned signature, the final recheck and relay. The wallet prompt is shown only while the provider request is outstanding. A failure after signing and before relay states that this page did not broadcast the retained TXID; an attempted relay keeps the existing status-check message. The recovery hold, every pre-relay check and the signed bytes are unchanged. The network and account guard reports a missing account read, a failed read, an empty account list, a different account and an unverifiable network separately, states whether a switch was requested, and still stops the write in every case.",
       "evidence": [
         "src/App.tsx",
         "scripts/check-ui-contract.mjs",
@@ -64,7 +65,8 @@
         "tests/browser/mail-compose.spec.mjs",
         "scripts/check-permission-wallet-commitment.test.mjs",
         "server/db/permission-supersession.mjs",
-        "server/permission-verification-store.test.mjs"
+        "server/permission-verification-store.test.mjs",
+        "src/features/work-batch/workBatchSigning.test.mjs"
       ]
     },
     {
@@ -239,7 +241,7 @@
         "pay"
       ],
       "disposition": "affected",
-      "reason": "Existing WORK send and payment encodings remain valid. Consumers of pending WORK capacity reserve the signed listing face while confirmed tickets keep their exact frozen quantity. Boost, Jobs, Code and Pay keep their existing commitment and fee rules. Historical participant transfers are checked against exact scoped history and any matching wallet summary row. Private staging constructs all four product roots and checks their compatibility assets before accepting a candidate.",
+      "reason": "Existing WORK send and payment encodings remain valid. Consumers of pending WORK capacity reserve the signed listing face while confirmed tickets keep their exact frozen quantity. Boost, Jobs, Code and Pay keep their existing commitment and fee rules. Historical participant transfers are checked against exact scoped history and any matching wallet summary row. Private staging constructs all four product roots and checks their compatibility assets before accepting a candidate. Their shared wallet guard keeps its existing admission and only rewords a different or missing active account, naming both addresses and whether a network switch was requested.",
       "evidence": [
         "src/shared/work/canonicalWorkCapacity.ts",
         "server/work-wallet-capacity.test.mjs",
@@ -249,7 +251,8 @@
         "scripts/check-pay-client.test.mjs",
         "scripts/check-marketplace-regressions.mjs",
         "scripts/check-work-participant-regression.mjs",
-        "scripts/complete-token-history-pages.test.mjs"
+        "scripts/complete-token-history-pages.test.mjs",
+        "src/features/boost/boostWallet.ts"
       ]
     },
     {

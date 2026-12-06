@@ -5939,25 +5939,51 @@ async function ensureWalletNetwork(
   expectedAddress = "",
 ) {
   const currentNetwork = await getWalletNetwork(wallet);
-  if (currentNetwork !== expectedNetwork) {
+  const switchRequested = currentNetwork !== expectedNetwork;
+  if (switchRequested) {
     await switchWalletNetwork(wallet, expectedNetwork);
   }
 
   const verifiedNetwork = await getWalletNetwork(wallet);
   if (verifiedNetwork !== expectedNetwork) {
     throw new Error(
-      `UniSat did not switch to ${networkLabel(expectedNetwork)}. No transaction was created.`,
+      switchRequested
+        ? `UniSat did not switch to ${networkLabel(expectedNetwork)}. No transaction was created.`
+        : `UniSat reported ${networkLabel(expectedNetwork)}, then the network could not be verified again. No network switch was requested. No transaction was created.`,
     );
   }
 
-  const [verifiedAddress = ""] =
-    (await wallet.getAccounts?.().catch(() => [])) ?? [];
-  if (
-    expectedAddress &&
-    (!verifiedAddress || !samePaymentAddress(verifiedAddress, expectedAddress))
-  ) {
+  // Each account outcome names its own failed operation; every one still stops the write.
+  const switchNote = switchRequested
+    ? `A switch to ${networkLabel(expectedNetwork)} was requested first.`
+    : "No network switch was requested.";
+  if (expectedAddress && !wallet.getAccounts) {
     throw new Error(
-      "The active UniSat account changed during the network switch. No transaction was created.",
+      `UniSat does not expose an account read, so the connected address could not be verified. ${switchNote} No transaction was created.`,
+    );
+  }
+  let accountReadFailure = "";
+  let accountReadFailed = false;
+  const accounts =
+    (await wallet.getAccounts?.().catch((error: unknown) => {
+      accountReadFailed = true;
+      accountReadFailure = errorMessage(error, "");
+      return [] as string[];
+    })) ?? [];
+  const [verifiedAddress = ""] = accounts;
+  if (expectedAddress && accountReadFailed) {
+    throw new Error(
+      `UniSat did not complete the account read${accountReadFailure ? ` (${accountReadFailure})` : ""}, so the connected address could not be verified. ${switchNote} No transaction was created.`,
+    );
+  }
+  if (expectedAddress && !verifiedAddress) {
+    throw new Error(
+      `UniSat returned no active account. Unlock or reconnect UniSat and try again. ${switchNote} No transaction was created.`,
+    );
+  }
+  if (expectedAddress && !samePaymentAddress(verifiedAddress, expectedAddress)) {
+    throw new Error(
+      `The active UniSat account ${verifiedAddress} is not the connected address ${expectedAddress}. ${switchNote} No transaction was created.`,
     );
   }
 
@@ -5972,9 +5998,14 @@ async function assertActiveWalletAddress(
     return;
   }
   const [activeAddress] = await wallet.getAccounts();
-  if (!activeAddress || !samePaymentAddress(activeAddress, expectedAddress)) {
+  if (!activeAddress) {
     throw new Error(
-      "The active UniSat account changed. No transaction was created.",
+      "UniSat returned no active account. Unlock or reconnect UniSat and try again. No transaction was created.",
+    );
+  }
+  if (!samePaymentAddress(activeAddress, expectedAddress)) {
+    throw new Error(
+      `The active UniSat account ${activeAddress} is not the connected address ${expectedAddress}. No transaction was created.`,
     );
   }
 }
@@ -21088,10 +21119,12 @@ async function signSellerAnchorAuthorization({
 async function signSaleTicketAuthorization({
   listing,
   network,
+  onStage,
   wallet,
 }: {
   listing: PowIdListing;
   network: BitcoinNetwork;
+  onStage?: (stage: WalletSigningStage) => void;
   wallet: UnisatWallet;
 }) {
   if (!wallet.signPsbt) {
@@ -21104,6 +21137,7 @@ async function signSaleTicketAuthorization({
     throw new Error("Only sale-ticket listings can be sealed.");
   }
 
+  onStage?.("pre-sign-check");
   const anchor = await assertListingAnchorUnspent(listing, network);
   if (!("scriptPubKey" in anchor) || !anchor.publicKey) {
     throw new Error(
@@ -21130,6 +21164,7 @@ async function signSaleTicketAuthorization({
   });
 
   let signedPsbtHex = "";
+  onStage?.("wallet-request");
   try {
     signedPsbtHex = await wallet.signPsbt(psbt.toHex(), {
       autoFinalized: false,
@@ -21159,6 +21194,7 @@ async function signSaleTicketAuthorization({
     }
   }
 
+  onStage?.("signature-returned");
   const signedPsbt = bitcoin.Psbt.fromHex(signedPsbtHex, {
     network: bitcoinNetwork(network),
   });
@@ -21186,10 +21222,12 @@ async function signSaleTicketAuthorization({
 async function signTokenSaleTicketAuthorization({
   listing,
   network,
+  onStage,
   wallet,
 }: {
   listing: PowTokenListing;
   network: BitcoinNetwork;
+  onStage?: (stage: WalletSigningStage) => void;
   wallet: UnisatWallet;
 }) {
   if (!wallet.signPsbt) {
@@ -21198,6 +21236,7 @@ async function signTokenSaleTicketAuthorization({
     );
   }
 
+  onStage?.("pre-sign-check");
   const anchor = await assertListingAnchorUnspent(listing, network);
   if (!("scriptPubKey" in anchor) || !anchor.publicKey) {
     throw new Error(
@@ -21224,6 +21263,7 @@ async function signTokenSaleTicketAuthorization({
   });
 
   let signedPsbtHex = "";
+  onStage?.("wallet-request");
   try {
     signedPsbtHex = await wallet.signPsbt(psbt.toHex(), {
       autoFinalized: false,
@@ -21253,6 +21293,7 @@ async function signTokenSaleTicketAuthorization({
     }
   }
 
+  onStage?.("signature-returned");
   const signedPsbt = bitcoin.Psbt.fromHex(signedPsbtHex, {
     network: bitcoinNetwork(network),
   });
@@ -22127,11 +22168,36 @@ async function broadcastSignedRawTransaction(
   return { ...result, opReturnCount };
 }
 
+type WalletSigningStage =
+  | "pre-sign-check"
+  | "wallet-request"
+  | "signature-returned"
+  | "final-checks"
+  | "relay";
+
+// The wallet prompt is named only while the provider request is outstanding.
+function walletSigningStageText(
+  kind: "seller-authorization" | "transaction",
+  stage: WalletSigningStage,
+) {
+  if (kind === "seller-authorization") {
+    if (stage === "pre-sign-check") return "Checking the sale ticket before the seller authorization…";
+    if (stage === "wallet-request") return "Waiting for UniSat: seller authorization signature…";
+    return "Seller authorization received. Verifying it before the seal publication…";
+  }
+  if (stage === "pre-sign-check") return "Checking reserved outputs before opening UniSat…";
+  if (stage === "wallet-request") return "Waiting for UniSat: transaction signature…";
+  if (stage === "signature-returned") return "Signature received. Verifying the signed transaction…";
+  if (stage === "final-checks") return "Signature received. Rechecking current registry, balances, and confirmed funding…";
+  return "Final checks passed. Broadcasting…";
+}
+
 async function signAndBroadcastPsbtDetailed({
   allowedReservedListingAnchorOutpoints,
   beforeBroadcast,
   onBroadcastAttempt,
   onSigned,
+  onStage,
   broadcastStrategy = "mempool",
   inputCount,
   network,
@@ -22145,6 +22211,7 @@ async function signAndBroadcastPsbtDetailed({
   beforeBroadcast?: () => Promise<void>;
   onBroadcastAttempt?: (txid: string) => void;
   onSigned?: (txid: string) => void;
+  onStage?: (stage: WalletSigningStage) => void;
   broadcastStrategy?: BroadcastStrategy;
   inputCount: number;
   network: BitcoinNetwork;
@@ -22164,6 +22231,7 @@ async function signAndBroadcastPsbtDetailed({
     network: bitcoinNetwork(network),
   });
   const expectedIntent = psbtUnsignedTransactionIntent(unsignedPsbt);
+  onStage?.("pre-sign-check");
   await assertTransactionIntentDoesNotSpendReservedListingAnchors({
     allowedOutpoints: allowedReservedListingAnchorOutpoints,
     intent: expectedIntent,
@@ -22182,6 +22250,7 @@ async function signAndBroadcastPsbtDetailed({
     index,
     ...(strictOwnerOutputCommitment ? { sighashTypes: [bitcoin.Transaction.SIGHASH_ALL] } : {}),
   }));
+  onStage?.("wallet-request");
   try {
     signedPsbtHex = await wallet.signPsbt(
       psbtHex,
@@ -22220,6 +22289,7 @@ async function signAndBroadcastPsbtDetailed({
     });
   }
 
+  onStage?.("signature-returned");
   const signedPsbt = bitcoin.Psbt.fromHex(signedPsbtHex, {
     network: bitcoinNetwork(network),
   });
@@ -22240,6 +22310,7 @@ async function signAndBroadcastPsbtDetailed({
   const rawTx = signedTransaction.toHex();
 
   onSigned?.(signedTransaction.getId());
+  onStage?.("final-checks");
   await beforeBroadcast?.();
   await assertTransactionIntentDoesNotSpendReservedListingAnchors({
     allowedOutpoints: allowedReservedListingAnchorOutpoints,
@@ -22248,6 +22319,7 @@ async function signAndBroadcastPsbtDetailed({
     signingAddress,
   });
   onBroadcastAttempt?.(signedTransaction.getId());
+  onStage?.("relay");
   return broadcastSignedRawTransaction(rawTx, network, broadcastStrategy);
 }
 
@@ -24637,6 +24709,7 @@ export default function App() {
     if (actionInFlightRef.current) throw new Error("Another transaction is being reviewed or signed. Finish that task first.");
     actionInFlightRef.current = true;
     let attempted: ActionReceipt | undefined;
+    let relayAttempted = false;
     try {
       context.assertCurrent();
       const receipts = readActionReceipts(localStorage);
@@ -24686,7 +24759,6 @@ export default function App() {
       };
       setStatus({ tone: "idle", text: "Rechecking current registry, balances, and confirmed funding…" });
       await preflight();
-      setStatus({ tone: "idle", text: "Waiting for your local wallet signature…" });
       const retainAttempt = (txid: string, requireCurrent = true) => {
         if (requireCurrent) context.assertCurrent();
         const receipt: ActionReceipt = { txid, address, network, title, fields, key, createdAt: new Date().toISOString(), status: "unknown" };
@@ -24701,6 +24773,10 @@ export default function App() {
         // broadcast; never lose the resulting WORK recovery hold.
         onSigned: retainSignedReceipt ? txid => retainAttempt(txid, false) : undefined,
         onBroadcastAttempt: txid => { context.assertCurrent(); if (!attempted || attempted.txid !== txid) retainAttempt(txid); },
+        onStage: stage => {
+          if (stage === "relay") relayAttempted = true;
+          setStatus({ tone: "idle", text: walletSigningStageText("transaction", stage) });
+        },
       });
       if (attempted) {
         try { setActionReceipts(saveActionReceipt(localStorage, { ...attempted, status: "pending" })); }
@@ -24708,6 +24784,8 @@ export default function App() {
       }
       return result.txid;
     } catch (error) {
+      // A relay call that never started is a known pre-relay stop; the recovery hold on the signed TXID stays either way.
+      if (attempted && !relayAttempted) throw new Error(`Final checks stopped before relay; this page did not broadcast ${attempted.txid}. Run a status check before retrying. Task and recovery evidence retained. ${errorMessage(error, "")}`);
       if (attempted) throw new Error(`Broadcast outcome requires a status check for ${attempted.txid}. Task and recovery evidence retained. ${errorMessage(error, "")}`);
       throw error;
     } finally { actionInFlightRef.current = false; }
@@ -24756,7 +24834,7 @@ export default function App() {
     const spent = await fetchTransactionOutspend(anchor.txid, anchor.vout, current.network);
     if (!spent || typeof spent.spent !== "boolean" || spent.spent) throw new Error("Sale ticket availability cannot be confirmed. Refresh and review again.");
   }
-  async function reviewMarketplaceSeal(listing: PowIdListing | PowTokenListing, kind: "ids" | "dns" | "credit", context: ReturnType<typeof captureActionContext>, sign: () => Promise<string>, admission?: () => Promise<void>) {
+  async function reviewMarketplaceSeal(listing: PowIdListing | PowTokenListing, kind: "ids" | "dns" | "credit", context: ReturnType<typeof captureActionContext>, sign: (onStage: (stage: WalletSigningStage) => void) => Promise<string>, admission?: () => Promise<void>) {
     context.assertCurrent();
     if (actionInFlightRef.current) throw new Error("Finish the current transaction review first.");
     actionInFlightRef.current = true;
@@ -24780,7 +24858,7 @@ export default function App() {
       await revalidateMarketplaceListing(listing, kind);
       await admission?.();
       context.assertCurrent();
-      const signature = await sign();
+      const signature = await sign(stage => setStatus({ tone: "idle", text: walletSigningStageText("seller-authorization", stage) }));
       context.assertCurrent();
       return signature;
     } finally { actionInFlightRef.current = false; }
@@ -33034,7 +33112,7 @@ export default function App() {
         text: "Approve the sale-ticket seal in UniSat. This signature is published on-chain.",
       });
       const anchorSignature = await reviewMarketplaceSeal(latestListing, "ids", marketContext,
-        () => signSaleTicketAuthorization({listing: latestListing, network, wallet: marketContext.wallet!}));
+        onStage => signSaleTicketAuthorization({listing: latestListing, network, onStage, wallet: marketContext.wallet!}));
       const sealedAuthorization: PowIdSaleAuthorization = {
         ...latestListing.saleAuthorization,
         anchorSignature,
@@ -33872,7 +33950,7 @@ export default function App() {
         text: "Approve the sale-ticket seal in UniSat. This signature is published on-chain.",
       });
       const anchorSignature = await reviewMarketplaceSeal(latestListing, "dns", marketContext,
-        () => signSaleTicketAuthorization({listing: latestListing, network, wallet: marketContext.wallet!}));
+        onStage => signSaleTicketAuthorization({listing: latestListing, network, onStage, wallet: marketContext.wallet!}));
       const sealedAuthorization: PowIdSaleAuthorization = {
         ...latestListing.saleAuthorization,
         anchorSignature,
@@ -36865,7 +36943,7 @@ export default function App() {
       }
 
       const anchorSignature = await reviewMarketplaceSeal(listing, "credit", marketContext,
-        () => signTokenSaleTicketAuthorization({listing, network: "livenet", wallet: marketContext.wallet!}),
+        onStage => signTokenSaleTicketAuthorization({listing, network: "livenet", onStage, wallet: marketContext.wallet!}),
         preparedWorkSettlementMode ? async () => {
           const fresh = await freshWorkWriteMode(preparedWorkSettlementMode);
           assertWorkAmoSettlementEnabled(fresh.quote);

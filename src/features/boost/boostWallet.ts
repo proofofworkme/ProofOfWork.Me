@@ -242,13 +242,16 @@ export async function ensureWalletNetwork(
   expectedAddress = "",
 ) {
   const currentNetwork = await getWalletNetwork(wallet);
-  if (currentNetwork !== expectedNetwork) {
+  const switchRequested = currentNetwork !== expectedNetwork;
+  if (switchRequested) {
     await switchWalletNetwork(wallet, expectedNetwork);
   }
   const verifiedNetwork = await getWalletNetwork(wallet);
   if (verifiedNetwork !== expectedNetwork) {
     throw new Error(
-      `UniSat did not switch to ${networkLabel(expectedNetwork)}. No transaction was created.`,
+      switchRequested
+        ? `UniSat did not switch to ${networkLabel(expectedNetwork)}. No transaction was created.`
+        : `UniSat reported ${networkLabel(expectedNetwork)}, then the network could not be verified again. No network switch was requested. No transaction was created.`,
     );
   }
   const [verifiedAddress = ""] =
@@ -259,7 +262,11 @@ export async function ensureWalletNetwork(
     verifiedAddress.trim().toLowerCase() !== expectedAddress.trim().toLowerCase()
   ) {
     throw new Error(
-      "The active UniSat account changed during the network switch. No transaction was created.",
+      `The active UniSat account ${verifiedAddress} is not the connected address ${expectedAddress}. ${
+        switchRequested
+          ? `A switch to ${networkLabel(expectedNetwork)} was requested first.`
+          : "No network switch was requested."
+      } No transaction was created.`,
     );
   }
   return verifiedAddress || expectedAddress;
@@ -273,12 +280,14 @@ export async function assertActiveWalletAddress(
     return;
   }
   const [activeAddress] = await wallet.getAccounts();
-  if (
-    !activeAddress ||
-    activeAddress.trim().toLowerCase() !== expectedAddress.trim().toLowerCase()
-  ) {
+  if (!activeAddress) {
     throw new Error(
-      "The active UniSat account changed. No transaction was created.",
+      "UniSat returned no active account. Unlock or reconnect UniSat and try again. No transaction was created.",
+    );
+  }
+  if (activeAddress.trim().toLowerCase() !== expectedAddress.trim().toLowerCase()) {
+    throw new Error(
+      `The active UniSat account ${activeAddress} is not the connected address ${expectedAddress}. No transaction was created.`,
     );
   }
 }
