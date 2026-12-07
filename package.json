@@ -57,7 +57,7 @@
     "check:seo:caddy": "python3 -B scripts/check-seo-caddy.py",
     "check:ui:browser": "playwright test --config playwright.ui.config.mjs",
     "check:hardening": "node scripts/check-hardening-contract.mjs && python3 -B scripts/check-backup-capacity.py",
-    "check:node-ops": "node scripts/check-node-ops-contract.mjs && python3 -B scripts/check-storage-trend.py && python3 -B scripts/check-api-observation-health.py && python3 -B deploy/monitoring-reconciliation/check.test.py && python3 -B scripts/check-node-overlay-source-health.py && python3 -B deploy/monitoring-reconciliation/runtime_archive.test.py",
+    "check:node-ops": "node scripts/check-node-ops-contract.mjs && python3 -B scripts/check-storage-trend.py && python3 -B scripts/check-api-observation-health.py && python3 -B deploy/monitoring-reconciliation/check.test.py && python3 -B scripts/check-node-overlay-source-health.py && python3 -B deploy/monitoring-reconciliation/runtime_archive.test.py && python3 -I -B deploy/monitoring-reconciliation/pinned_backup_monitor.test.py && python3 -I -B scripts/check-node-runtime-archive.py && python3 -I -B scripts/check-node-overlay-refresh.py",
     "check:ui-ops": "node scripts/check-ui-ops-contract.mjs && python3 -B scripts/check-ui-verified-retention.py && python3 -B scripts/check-ui-pages-release.py",
     "check:ui-capacity": "python3 -B scripts/check-ui-capacity.py && python3 -B scripts/check-ui-capacity-boundaries.py",
     "check:api-truth": "node scripts/check-api-truth-contract.mjs && node scripts/check-audit28-regressions.mjs && node --test server/canonical-seal-time.test.mjs scripts/check-summary-route-latency.test.mjs",

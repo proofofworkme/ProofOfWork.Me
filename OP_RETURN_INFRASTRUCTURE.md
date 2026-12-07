@@ -2847,6 +2847,9 @@ deploy/proofofwork-api-proof-index.conf
 deploy/proofofwork-api-node-runtime.conf
 deploy/install-node-runtime.sh
 deploy/proofofwork-indexer-worker.service
+deploy/proofofwork-api-summary-build.service
+deploy/proofofwork-api-summary-build-role.conf
+deploy/proofofwork-indexer-worker-summary-build.conf
 deploy/Caddyfile
 deploy/caddy-hardening.conf
 deploy/proofofwork-caddy-log-tmpfiles.conf
@@ -2916,6 +2919,34 @@ entrypoint directly instead of adding the npm wrapper to the service process.
 For a future production dependency install, prepend
 `/opt/node-v24.18.0-linux-x64/bin` to `PATH` before invoking npm; never use the
 Ubuntu `/usr/bin/npm` runtime for this application.
+
+The after-block canonical summary build re-reads the whole event history and
+token table and replays token state from the first event, so its cost grows
+with history; measured on 2026-12-06 its activity and token-table reads took
+24 to 71 seconds each while public summary reads waited behind it in the same
+process. The build can therefore run in a second API process. It is prepared
+in the repository and is not installed until the owner approves each node step.
+`deploy/proofofwork-api-summary-build.service` runs the same checkout with
+`POW_API_ROLE=summary-build`: it listens on `127.0.0.1:8082`, serves only
+`/health` and `/api/v1/internal/canonical-summary`, answers 404 for every
+other path and starts neither the marketplace browse poller nor the DNS
+warm-up loop. Its drop-in directory holds a symlink to every drop-in of
+`proofofwork-api.service.d/`, so both processes share one environment, and
+`deploy/proofofwork-api-summary-build-role.conf` installed last as
+`zz-summary-build-role.conf`. The two processes must never share a cache
+folder; the build process uses `/data/proofofwork-api-summary-build-cache`.
+The worker sends only the live build there once
+`deploy/proofofwork-indexer-worker-summary-build.conf` is installed as
+`proofofwork-indexer-worker.service.d/60-summary-build.conf`, which sets
+`POW_SUMMARY_BUILD_API_BASE=http://127.0.0.1:8082`; the value must be a
+loopback http origin with a port, and every other worker call, including the
+stored exact-snapshot read and pending broadcast hints, stays on
+`POW_API_BASE`. Unset, the build runs in `proofofwork-api.service` exactly as
+before. There is deliberately no fallback: with the setting present and the
+build process down, snapshots stop refreshing, public reads serve the last
+complete snapshot and health reports it. Rollback is removing the worker
+drop-in, restarting the worker and stopping the build service; the build path
+only reads. `proofofwork-api-observation-health` reads both units' journals.
 Install the
 Bitcoin Core hardening file as
 `/etc/systemd/system/bitcoind.service.d/90-hardening.conf`. Replace the broad
@@ -11002,3 +11033,39 @@ reconciliation or rollback must verify the same intent and protected state.
 This grant authorizes no payload deletion. Source tests and a package commit are
 not proof of a completed production migration or a shipped Boost release. Use
 native terminal receipts and release synchronization for those claims.
+
+### Node and UI housekeeping tools and limits (2026-12-06)
+
+These record owner-approved housekeeping on 2026-12-06. None changes a wire
+rule, an accounting event or a rendered surface.
+
+- `deploy/node-runtime-archive.py` publishes one verified archive of the
+  node's current runtime when the daily release check has no retained archive
+  whose provenance records the live runtime fingerprint. It reuses the
+  installed source verifier, dependency check and archive controller, refuses
+  when an archive already covers the runtime, retires nothing and never
+  touches the runtime. `scripts/check-node-runtime-archive.py` holds its
+  fixture tests.
+- `deploy/node-overlay-refresh.py` refreshes the accepted node source-overlay
+  list from retained rollout receipts: every new or changed pin must equal the
+  `after` hash a completed receipt recorded for that file and the bytes on
+  disk. `scripts/check-node-overlay-refresh.py` holds its fixture tests.
+- `deploy/monitoring-reconciliation/pinned_backup_monitor.py` is the node
+  retention monitor successor for the owner's decision to keep the
+  restore-tested `proof_indexer-20261112T133611Z.dumpset` pinned beside the
+  newest routine logical backup. It runs the previous monitor unchanged and
+  replaces its logical-backup verdict only for that exact pin failure. It
+  reads only.
+- `deploy/proofofwork-storage-trend.py` reviews
+  `/data/proofofwork-release-backups` at 48 GiB and reports critical at
+  64 GiB. The folder held about 33 GiB after six trial-restored custody
+  copies were removed; it carries the retained runtime archives, the
+  per-release receipts the overlay acceptance list cites and the remaining
+  replay custody archives. The same file reviews the UI host's
+  `/var/tmp/proofofwork-deploy` at 6 GiB against the stager's 8 GiB cap,
+  because each release leaves a source checkout of about 0.35 GiB that
+  ordinary retention does not retire. The identical file is installed on the
+  node and the UI host.
+- `deploy/proofofwork-api-node-heap-limit.conf` records the drop-in the node
+  runs as `proofofwork-api.service.d/40-node-heap-limit.conf`: the API starts
+  with `--max-old-space-size=16384`.

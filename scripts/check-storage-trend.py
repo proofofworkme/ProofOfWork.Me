@@ -45,6 +45,14 @@ assert core['cleanupApproved'] is False
 severity, replay = node_data_allocation_report('/data/proofofwork-incb-final-source-replay-20260925', 89 * 1024**3)
 assert severity == 1 and replay['status'] == 'critical-review'
 assert replay['cleanupApproved'] is False
+release_backups = next(p for p in module['ALLOCATION_POLICIES']['node'] if p['path'] == '/data/proofofwork-release-backups')
+assert allocation_report(release_backups, 33 * module['GIB'])[0] == 0
+assert allocation_report(release_backups, 48 * module['GIB'])[1]['status'] == 'review'
+assert allocation_report(release_backups, 64 * module['GIB'])[1]['status'] == 'critical-review'
+ui_scratch = next(p for p in module['ALLOCATION_POLICIES']['ui'] if p['path'] == '/var/tmp/proofofwork-deploy')
+assert allocation_report(ui_scratch, 5 * module['GIB'])[0] == 0
+assert allocation_report(ui_scratch, 6 * module['GIB'])[1]['status'] == 'review'
+assert allocation_report(ui_scratch, 8 * module['GIB'])[1]['status'] == 'critical-review'
 observation_report = module['observation_report']
 assert observation_report([(now-900, 120)], now, 120, 100, 120)[0] == 0
 assert observation_report([(now-901, 120)], now, 120, 100, 120)[0] == 1

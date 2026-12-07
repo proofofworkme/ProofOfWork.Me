@@ -1,0 +1,33 @@
+# Second API process that runs only the after-block canonical summary build,
+# so that build no longer shares a thread with public reads. It runs the same
+# checkout as proofofwork-api.service.
+#
+# Install: this file as /etc/systemd/system/proofofwork-api-summary-build.service,
+# then in proofofwork-api-summary-build.service.d/ a symlink to every drop-in of
+# proofofwork-api.service.d/ (so both processes always share one environment),
+# plus proofofwork-api-summary-build-role.conf as zz-summary-build-role.conf,
+# which sorts last and sets the role, port and separate cache folder.
+[Unit]
+Description=ProofOfWork API canonical summary build process
+After=network-online.target electrs.service docker.service postgresql@16-main.service
+Wants=network-online.target electrs.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/proofofwork-api
+Environment=HOST=127.0.0.1
+Environment=PORT=8082
+Environment=MEMPOOL_BASE=http://127.0.0.1:8080
+ExecStart=/opt/node-v24.18.0-linux-x64/bin/node --max-old-space-size=16384 /opt/proofofwork-api/server/proof-api.mjs
+Restart=on-failure
+RestartSec=5
+User=powadmin
+Group=powadmin
+LimitCORE=0
+NoNewPrivileges=true
+ProtectHome=true
+ProtectSystem=full
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

@@ -18,7 +18,9 @@ ALLOCATION_POLICIES = {
     'ui': [
         {'path': '/var/backups/proofofwork-ui', 'reviewBytes': 16 * GIB, 'criticalBytes': 32 * GIB,
          'label': 'ui-release-and-rollback-evidence'},
-        {'path': '/var/tmp/proofofwork-deploy', 'reviewBytes': 1 * GIB, 'criticalBytes': 8 * GIB,
+        # The stager caps this folder at 8 GiB and each release leaves a source
+        # checkout of about 0.35 GiB, so review two GiB ahead of that cap.
+        {'path': '/var/tmp/proofofwork-deploy', 'reviewBytes': 6 * GIB, 'criticalBytes': 8 * GIB,
          'label': 'ui-deploy-scratch'},
         {'path': '/var/www', 'reviewBytes': 4 * GIB, 'criticalBytes': 16 * GIB,
          'label': 'ui-live-and-staged-surfaces'},
@@ -34,7 +36,10 @@ ALLOCATION_POLICIES = {
          'label': 'node-api-cache'},
         {'path': '/data/proofofwork-backups', 'reviewBytes': 64 * GIB, 'criticalBytes': 128 * GIB,
          'label': 'node-general-backups'},
-        {'path': '/data/proofofwork-release-backups', 'reviewBytes': 8 * GIB, 'criticalBytes': 32 * GIB,
+        # Holds the retained runtime archives, the per-release receipts the
+        # overlay acceptance list cites, and replay custody archives: about
+        # 33 GiB on 2026-12-06 after its redundant restore copies were removed.
+        {'path': '/data/proofofwork-release-backups', 'reviewBytes': 48 * GIB, 'criticalBytes': 64 * GIB,
          'label': 'node-release-backups'},
         {'path': '/var/log', 'reviewBytes': 2 * GIB, 'criticalBytes': 8 * GIB,
          'label': 'system-and-application-logs'},

@@ -243,6 +243,10 @@ import {
   WORK_AMO_V8_ACTIVATION_LATCH_MODEL,
   workAmoV8ActivationLatchReady as sharedWorkAmoV8ActivationLatchReady,
 } from "../server/work-amo-v8-activation-latch.mjs";
+import {
+  summaryBuildApiBase,
+  summaryBuildUrl,
+} from "../server/summary-build-api-base.mjs";
 
 const BACKFILL_PROCESS_STARTED_AT_MS = Date.now();
 const DEFAULT_API_BASE = "http://127.0.0.1:8081";
@@ -289,6 +293,14 @@ class CanonicalTransactionContentInvariantError extends Error {
 const API_BASE = String(CONFIGURED_API_BASE || DEFAULT_API_BASE).replace(
   /\/+$/u,
   "",
+);
+// The live canonical summary build may run in a second, loopback-only API
+// process so it does not hold up public reads. Every other call stays on
+// API_BASE, and there is no fallback: a build address that is set but down
+// fails the refresh visibly instead of quietly returning to the public process.
+const SUMMARY_BUILD_API_BASE = summaryBuildApiBase(
+  process.env.POW_SUMMARY_BUILD_API_BASE,
+  API_BASE,
 );
 const PWT_RANGE_REPLAY_VERIFIER_BINDING_MODEL =
   "proof-indexer-pwt-range-replay-verifier-binding-v1";
@@ -3787,7 +3799,11 @@ function readCanonicalSummaryJsonViaLoopbackHttp(url, options = {}) {
   });
 }
 
-async function readJson(url, options = {}) {
+async function readJson(requestedUrl, options = {}) {
+  // Only the live canonical summary build asks for the build process.
+  const url = options.summaryBuild === true
+    ? summaryBuildUrl(requestedUrl, SUMMARY_BUILD_API_BASE)
+    : requestedUrl;
   let lastError = null;
   const retries = Number.isFinite(options.retries)
     ? Math.max(0, Math.floor(options.retries))
@@ -20238,6 +20254,7 @@ async function storeCanonicalSummarySnapshot(client, options = {}) {
       canonicalSummaryUrl,
       {
         retries: 0,
+        summaryBuild: true,
         timeoutMs: CANONICAL_SUMMARY_REFRESH_TIMEOUT_MS,
       },
     );

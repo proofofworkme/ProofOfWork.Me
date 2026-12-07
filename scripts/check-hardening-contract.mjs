@@ -788,6 +788,86 @@ assert.match(bitcoinBridgeCheck, /network_name="mempool_mempool"/u);
 assert.match(bitcoinBridgeCheck, /expected_cidr="172\.27\.0\.1\/16"/u);
 assert.match(bitcoinBridgeCheck, /docker network inspect/u);
 assert.match(privateApi, /Environment=HOST=127\.0\.0\.1/u);
+
+// The build process must start with the same runtime and heap as the API.
+const apiHeapLimit = readFileSync(
+  "deploy/proofofwork-api-node-heap-limit.conf",
+  "utf8",
+);
+const execStart = (text) =>
+  [...text.matchAll(/^ExecStart=(.+)$/gmu)].map((match) => match[1]);
+assert.equal(execStart(apiHeapLimit).length, 1);
+assert.deepEqual(
+  execStart(readFileSync("deploy/proofofwork-api-summary-build.service", "utf8")),
+  execStart(apiHeapLimit),
+);
+
+// The summary-build process is a second copy of the API. It must stay on
+// loopback, on its own port and cache folder, and serve only the build role.
+const summaryBuildService = readFileSync(
+  "deploy/proofofwork-api-summary-build.service",
+  "utf8",
+);
+const summaryBuildRole = readFileSync(
+  "deploy/proofofwork-api-summary-build-role.conf",
+  "utf8",
+);
+const summaryBuildWorker = readFileSync(
+  "deploy/proofofwork-indexer-worker-summary-build.conf",
+  "utf8",
+);
+const environmentValues = (text, name) =>
+  [...text.matchAll(new RegExp(`^Environment=${name}=(.*)$`, "gmu"))].map(
+    (match) => match[1],
+  );
+for (const unit of [summaryBuildService, summaryBuildRole]) {
+  assert.deepEqual(environmentValues(unit, "HOST"), ["127.0.0.1"]);
+  assert.deepEqual(environmentValues(unit, "PORT"), ["8082"]);
+}
+assert.deepEqual(environmentValues(summaryBuildRole, "POW_API_ROLE"), [
+  "summary-build",
+]);
+const publicApiCacheDir = environmentValues(apiService, "POW_API_CACHE_DIR");
+const summaryBuildCacheDir = environmentValues(
+  summaryBuildRole,
+  "POW_API_CACHE_DIR",
+);
+assert.equal(publicApiCacheDir.length, 1);
+assert.deepEqual(summaryBuildCacheDir, [
+  "/data/proofofwork-api-summary-build-cache",
+]);
+assert.notEqual(summaryBuildCacheDir[0], publicApiCacheDir[0]);
+assert.ok(
+  !summaryBuildCacheDir[0].startsWith(`${publicApiCacheDir[0]}/`) &&
+    !publicApiCacheDir[0].startsWith(`${summaryBuildCacheDir[0]}/`),
+  "The two API processes must not nest their cache folders.",
+);
+assert.match(
+  summaryBuildRole,
+  /^RequiresMountsFor=\/data\/proofofwork-api-summary-build-cache$/mu,
+);
+for (const hardening of [
+  "User=powadmin",
+  "NoNewPrivileges=true",
+  "ProtectHome=true",
+  "ProtectSystem=full",
+  "PrivateTmp=true",
+]) {
+  assert.ok(summaryBuildService.includes(`\n${hardening}\n`), hardening);
+}
+assert.ok(!/CORS_ORIGIN/u.test(summaryBuildService));
+assert.deepEqual(
+  environmentValues(summaryBuildWorker, "POW_SUMMARY_BUILD_API_BASE"),
+  ["http://127.0.0.1:8082"],
+);
+assert.match(
+  summaryBuildWorker,
+  /^After=proofofwork-api-summary-build\.service$/mu,
+);
+assert.ok(
+  !workerService.includes("POW_SUMMARY_BUILD_API_BASE"),
+  "The build address is opt-in through its own drop-in.",
+);
 assert.match(privateApiSocket, /ListenStream=10\.77\.0\.2:8081/u);
 assert.match(privateApiSocket, /BindsTo=wg-quick@wg0\.service/u);
 assert.match(privateApiSocket, /PartOf=wg-quick@wg0\.service/u);

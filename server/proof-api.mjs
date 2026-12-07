@@ -28,6 +28,11 @@ import {
   measurePrivatePhase as measureMarketplaceReadPhase,
   withPrivatePhaseTimings as withMarketplaceReadPhases,
 } from "./wallet-read-observation.mjs";
+import {
+  SUMMARY_BUILD_ROLE,
+  apiRoleFromEnvironment,
+  summaryBuildRoleServes,
+} from "./summary-build-api-base.mjs";
 import { createPermissionVerificationStore } from "./permission-verification-store.mjs";
 import { powcatPointerFromAttachment } from "../src/shared/protocol/powcatMail.mjs";
 import { createPowcatReader, powcatDownloadHeaders } from "./powcat-reader.mjs";
@@ -498,6 +503,11 @@ const workMailBatchSelectionCache = new Map();
 
 const HOST = process.env.HOST ?? "127.0.0.1";
 const PORT = Number(process.env.PORT ?? 8081);
+// A process in the summary-build role exists only to run the after-block
+// canonical summary build away from public reads. It serves that route and
+// /health, and starts none of the public process's background refreshers.
+const SUMMARY_BUILD_ROLE_ACTIVE =
+  apiRoleFromEnvironment(process.env.POW_API_ROLE) === SUMMARY_BUILD_ROLE;
 const MEMPOOL_BASE_MAINNET = nodeApiBase(
   process.env.MEMPOOL_BASE ?? "http://127.0.0.1:8080",
 );
@@ -83384,6 +83394,10 @@ async function handleRequest(request, response) {
     `http://${request.headers.host ?? "localhost"}`,
   );
   const pathParts = url.pathname.split("/").filter(Boolean);
+  if (SUMMARY_BUILD_ROLE_ACTIVE && !summaryBuildRoleServes(url.pathname)) {
+    errorResponse(response, 404, "Not found.");
+    return;
+  }
 
   try {
     if (
@@ -85801,6 +85815,10 @@ server.listen(PORT, HOST, () => {
   console.log(`ProofOfWork OP_RETURN API listening on http://${HOST}:${PORT}`);
   console.log(`Mainnet mempool source: ${MEMPOOL_BASE_MAINNET}`);
   void pruneGeneratedPersistedCacheTemps();
+  if (SUMMARY_BUILD_ROLE_ACTIVE) {
+    console.log("API role: summary-build (build route and /health only)");
+    return;
+  }
   prewarmExpensiveReadCaches();
   if (amoBrowseEnabled()) amoBrowseStore.start();
   setTimeout(() => { void warmDnsVerifiedCoverage(); }, 5_000).unref();

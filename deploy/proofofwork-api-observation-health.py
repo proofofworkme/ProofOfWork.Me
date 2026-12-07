@@ -88,7 +88,10 @@ def summarize(observations):
 def main():
     assert sys.flags.isolated and os.geteuid() == 0 and len(sys.argv) == 1
     now = time.time()
-    journal = subprocess.run(['/usr/bin/journalctl', '--unit=proofofwork-api.service', '--since=10 minutes ago',
+    # The summary-build process logs the after-block build once the worker is pointed at it;
+    # journalctl returns nothing for that unit where it is not installed.
+    journal = subprocess.run(['/usr/bin/journalctl', '--unit=proofofwork-api.service',
+                              '--unit=proofofwork-api-summary-build.service', '--since=10 minutes ago',
                               '--output=json', '--no-pager', '--lines=5000'], capture_output=True, check=True, timeout=20)
     assert len(journal.stdout) <= 32 * 1024**2, 'Observation byte budget exceeded'
     lines = journal.stdout.splitlines(); observations = []
