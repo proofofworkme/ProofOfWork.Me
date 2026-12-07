@@ -498,6 +498,27 @@ at action time, and the retirement step in `second-continue-prepared` is run
 only after that decision. Fixture tests are not production completion: only
 the native terminal receipt is.
 
+## AMO browse snapshot budget — 2026-12-07
+
+From 13:26:38 UTC on 7 December every rebuild of the verified AMO browsing
+snapshot refused with `AMO browse snapshot exceeds its byte budget`. The last
+verified version passed its ten-minute age limit and
+`/api/v1/marketplace-browse` returned `503 AMO_BROWSE_WARMING` from 13:51:43
+UTC, which left the AMO and Marketplace pages on their loading state. Summary,
+Log and health reads kept serving block 979163; no listing or index data was
+lost, and the API process had not restarted.
+
+The complete book had reached 1,452 active listings. Measured with the store's
+own accounting on the public display projection, a listing costs about 20,000
+budget bytes and 230 nodes, and the two summary copies about 5 MiB and 120,000
+nodes, so the book passed the earlier 32 MiB default while the row limit stayed
+at 5,000. `server/amo-browse-snapshot.mjs` now sets 160 MiB and 2,000,000
+nodes, and its test requires both defaults to admit a full book at the row
+limit with a quarter of headroom, so growth reaches the explicit row limit
+first. Two versions are retained, so the worst case is about 320 MiB of the
+API's 16 GiB heap. The measurement used one 50-listing page of the live book,
+not all 1,452 rows.
+
 ## Publication forecast for the 11996fcd6b07 rollback pair — 2026-12-07
 
 The live pair is release `11996fcd6b07-20261206T010816Z` over rollback

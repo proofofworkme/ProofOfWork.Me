@@ -235,11 +235,23 @@ function validateCandidate(candidate, maxListings, assets) {
 }
 
 /** No persistence: a restart warms through the canonical readers before serving. */
+// The byte and node budgets must admit a complete book at the row limit. On
+// 2026-12-07 the live book reached 1,452 listings at about 20,000 budget bytes
+// and 230 nodes per listing, plus about 5 MiB and 120,000 nodes for the two
+// summary copies, and passed the earlier 32 MiB budget: every rebuild refused
+// and browsing returned 503 once the last verified version aged out.
+export const AMO_BROWSE_DEFAULT_LIMITS = Object.freeze({
+  maxListings: 5_000, maxBytes: 160 * 1024 * 1024, maxNodes: 2_000_000,
+});
+export const AMO_BROWSE_OBSERVED_COST = Object.freeze({
+  bytesPerListing: 20_000, nodesPerListing: 230, summaryBytes: 5 * 1024 * 1024, summaryNodes: 120_000,
+});
+
 export function createAmoBrowseSnapshotStore({
   build, observe, assets, isSealed, now = Date.now, onError = () => {},
   intervalMs = 60_000, observationIntervalMs = 15_000, minimumRefreshMs = 15_000,
-  maxAgeMs = 10 * 60_000, maxVersions = 2, maxListings = 5_000,
-  maxBytes = 32 * 1024 * 1024, maxNodes = 750_000,
+  maxAgeMs = 10 * 60_000, maxVersions = 2, maxListings = AMO_BROWSE_DEFAULT_LIMITS.maxListings,
+  maxBytes = AMO_BROWSE_DEFAULT_LIMITS.maxBytes, maxNodes = AMO_BROWSE_DEFAULT_LIMITS.maxNodes,
 }) {
   const versions = new Map();
   const incarnation = randomBytes(16).toString("hex");

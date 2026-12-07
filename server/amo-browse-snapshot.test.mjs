@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import vm from "node:vm";
-import { createAmoBrowseSnapshotStore } from "./amo-browse-snapshot.mjs";
+import {
+  AMO_BROWSE_DEFAULT_LIMITS, AMO_BROWSE_OBSERVED_COST, createAmoBrowseSnapshotStore,
+} from "./amo-browse-snapshot.mjs";
 
 const hash = (number) => number.toString(16).padStart(64, "0");
 const assets = { work: hash(1), powb: hash(2), incb: hash(3) };
@@ -403,6 +405,19 @@ test("snapshot memory, row, and request budgets refuse unsafe input", async () =
     assert.throws(() => normal.store.read(params(values)), code("AMO_BROWSE_REQUEST_INVALID"));
   }
   assert.throws(() => normal.store.read(params({ cursor: "invalid" })), code("AMO_BROWSE_CURSOR_CONFLICT"));
+});
+
+test("default budgets admit a complete book at the row limit with headroom", () => {
+  const { maxListings, maxBytes, maxNodes } = AMO_BROWSE_DEFAULT_LIMITS;
+  const cost = AMO_BROWSE_OBSERVED_COST;
+  const bytes = cost.summaryBytes + maxListings * cost.bytesPerListing;
+  const nodes = cost.summaryNodes + maxListings * cost.nodesPerListing;
+  // A quarter of headroom over the observed cost, so listing growth reaches the
+  // explicit row limit before either memory budget.
+  assert.ok(maxBytes >= bytes * 1.25, `${maxBytes} bytes for ${bytes}`);
+  assert.ok(maxNodes >= nodes * 1.25, `${maxNodes} nodes for ${nodes}`);
+  // The 2026-12-07 book that refused under the earlier 32 MiB budget.
+  assert.ok(cost.summaryBytes + 1_452 * cost.bytesPerListing > 32 * 1024 * 1024);
 });
 
 test("integration keeps browse before the request authority gate and startup warming configuration-scoped", async () => {

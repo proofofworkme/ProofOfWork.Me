@@ -39,7 +39,7 @@
         "nft"
       ],
       "disposition": "affected",
-      "reason": "Standalone AMO and the Computer marketplace workspace browse two WORK books at the existing endpoint. Signed face and frozen terms determine membership. Counts, continuation, exact listing lookup and the visible page follow the selected face across the complete snapshot. The live regression compares the canonical parent across Token, WORK and Growth and verifies Marketplace\u2019s immediate child against its returned listing evidence. Desktop and NFT use the shared Computer build. Private staging must reproduce every managed surface, including the transitive compatibility assets used by Marketplace and Pay.",
+      "reason": "Standalone AMO and the Computer marketplace workspace browse two WORK books at the existing endpoint. Signed face and frozen terms determine membership. Counts, continuation, exact listing lookup and the visible page follow the selected face across the complete snapshot. The live regression compares the canonical parent across Token, WORK and Growth and verifies Marketplace\u2019s immediate child against its returned listing evidence. Desktop and NFT use the shared Computer build. Private staging must reproduce every managed surface, including the transitive compatibility assets used by Marketplace and Pay. The AMO browse snapshot's byte and node budgets now admit a complete book at its 5,000-listing row limit; the earlier 32 MiB budget refused the 1,452-listing book on 7 December and browsing returned 503. No route, response shape or UI source changes.",
       "evidence": [
         "src/App.tsx",
         "scripts/check-marketplace-regressions.mjs",
