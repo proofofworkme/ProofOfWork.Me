@@ -498,6 +498,31 @@ at action time, and the retirement step in `second-continue-prepared` is run
 only after that decision. Fixture tests are not production completion: only
 the native terminal receipt is.
 
+## Pending AMO buys refused before confirmation — 2026-12-07
+
+Two valid WORK AMO V8 buys, `2b386471d7299a4f4992ddbfe9d3d75ff2209711b1bc0e16dcf9e05daf6a8f53`
+(250,000-proof tier) and `acd8e019840b72db6c1eb8e78eca2e4dae02bc34ee9d47623e8588769d63a28d`
+(25,000-proof tier), were recorded by the pending verifier as invalid buy
+attempts while they waited in the mempool, so the order book showed no pending
+sales for about an hour. Both confirmed, in blocks 979190 and 979188, and the
+confirmed path records each as a valid sale with its listing closed. No sale
+was lost.
+
+The rule that refused them is not established. The pending path stored only
+the public message `WORK AMO V8 rejected this listing or frozen settlement
+transaction.` and wrote nothing to the service log, and both listings had
+closed before a replay could be attempted.
+
+`server/proof-api.mjs` now writes one `WORK_AMO_V8_PENDING_REJECTED` line to
+the API service log for every pending transaction the active-shape check
+refuses, carrying the txid, tip height, action, listing, `code`, `reasonCode`,
+hint and the signed-shape check results. `WORK_AMO_V8_BROADCAST_REJECTED`,
+previously written for one code only, is now written for every refused
+broadcast decision in the same shape. Acceptance rules, counters, stored
+events and public messages are unchanged. This identifies the next refusal; it
+does not repair the false rejection, and it takes effect only after the node
+runtime is updated.
+
 ## AMO browse snapshot budget — 2026-12-07
 
 From 13:26:38 UTC on 7 December every rebuild of the verified AMO browsing

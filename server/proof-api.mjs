@@ -13979,6 +13979,24 @@ function workAmoV8ActiveMutationDecision(
       };
 }
 
+// One log shape for every refused AMO V8 mutation: the caller keeps its
+// public message, and the exact code, reason and failed signed-shape checks
+// are written to the service log. Nothing here changes what is accepted.
+function workAmoV8RejectionLogRecord(decision, actions, context = {}) {
+  return {
+    ...context,
+    actions: (Array.isArray(actions) ? actions : []).map((action) => ({
+      action: action?.action,
+      listingId: action?.listingId,
+      tokenId: action?.tokenId,
+    })),
+    code: decision?.code ?? null,
+    reasonCode: decision?.reasonCode ?? null,
+    ...(decision?.hint ? { hint: decision.hint } : {}),
+    shapeChecks: decision?.shapeChecks ?? null,
+  };
+}
+
 function assertCanonicalWorkTransferAmounts(capacity, transfers, senderAddress) {
   let remaining = BigInt(capacity.transferableBalanceSubatoms);
   for (const transfer of [...transfers].sort(
@@ -14371,21 +14389,10 @@ async function assertWorkMarketplaceBroadcastAllowed(
         { metadata, network },
       );
       if (!decision.allowed) {
-        if (decision.code === "WORK_AMO_V8_TRANSACTION_INVALID") {
-          console.warn(
-            "WORK_AMO_V8_BROADCAST_REJECTED",
-            JSON.stringify({
-              actions: actions.map((action) => ({
-                action: action.action,
-                listingId: action.listingId,
-                tokenId: action.tokenId,
-              })),
-              code: decision.code,
-              reasonCode: decision.reasonCode,
-              shapeChecks: decision.shapeChecks ?? null,
-            }),
-          );
-        }
+        console.warn(
+          "WORK_AMO_V8_BROADCAST_REJECTED",
+          JSON.stringify(workAmoV8RejectionLogRecord(decision, actions)),
+        );
         const error = new Error(
           decision.message ?? "Active WORK transaction shape is invalid.",
         );
@@ -75998,6 +76005,17 @@ async function pendingWorkVerifierStageTransactionInvalidReason(
       },
     );
     if (!decision.allowed) {
+      // The stored reason stays the generic message; the exact rule that
+      // refused a pending transaction is recorded here so it can be found.
+      console.warn(
+        "WORK_AMO_V8_PENDING_REJECTED",
+        JSON.stringify(
+          workAmoV8RejectionLogRecord(decision, actions, {
+            tipHeight,
+            txid: record.txid,
+          }),
+        ),
+      );
       return decision.message ?? "Active WORK transaction shape is invalid.";
     }
   } catch (error) {
