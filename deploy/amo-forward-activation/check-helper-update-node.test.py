@@ -92,6 +92,16 @@ class HelperUpdateTests(unittest.TestCase):
         self.assertEqual(self.kept, [b'// engine old\n'])
         self.assertEqual(self.host.calls, ['check work-amo-v5-raw.mjs', 'drain', 'restore'])
 
+    def test_named_browse_snapshot_source_is_the_only_file_replaced(self):
+        name = 'server/amo-browse-snapshot.mjs'
+        store = self.runtime/name; store.write_bytes(b'// browse old\n'); os.chmod(store, 0o644)
+        (self.checkout/name).write_bytes(b'// browse new\n')
+        receipt = self.run_update(path=name, beforeSha256=U.sha(b'// browse old\n'), afterSha256=U.sha(b'// browse new\n'))
+        self.assertEqual((receipt['path'], receipt['complete']), (name, True))
+        self.assertEqual(store.read_bytes(), b'// browse new\n'); self.assertEqual(self.target.read_bytes(), OLD)
+        self.assertEqual(self.kept, [b'// browse old\n'])
+        self.assertEqual(self.host.calls, ['check amo-browse-snapshot.mjs', 'drain', 'restore'])
+
     def test_unlisted_source_is_refused_before_any_read_or_drain(self):
         for name in ('server/proof-api.mjs', 'scripts/backfill-proof-indexer.mjs', '../etc/passwd', ''):
             with self.assertRaises(ValueError): self.run_update(path=name)

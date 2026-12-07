@@ -519,6 +519,11 @@ first. Two versions are retained, so the worst case is about 320 MiB of the
 API's 16 GiB heap. The measurement used one 50-listing page of the live book,
 not all 1,452 rows.
 
+`deploy/amo-forward-activation/helper-update-node.py` also accepts
+`server/amo-browse-snapshot.mjs`, a third release-owned source without a
+production overlay, so this fix can reach the node as a one-file update with
+the same hash fences, drained restart and automatic restore.
+
 ## Publication forecast for the 11996fcd6b07 rollback pair — 2026-12-07
 
 The live pair is release `11996fcd6b07-20261206T010816Z` over rollback

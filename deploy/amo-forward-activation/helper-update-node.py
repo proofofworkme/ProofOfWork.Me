@@ -12,7 +12,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 NAME = 'server/work-amo-expanded-liquidity.mjs'
-NAMES = (NAME, 'server/work-amo-v5-raw.mjs')
+NAMES = (NAME, 'server/work-amo-v5-raw.mjs', 'server/amo-browse-snapshot.mjs')
 PEER = 'server/proof-api.mjs'
 SOURCE = HERE.parents[1]/NAME
 FORMAT = 'proof-of-work-amo-forward-helper-update-request-v1'
