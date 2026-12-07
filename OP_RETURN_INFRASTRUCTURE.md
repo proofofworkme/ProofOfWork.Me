@@ -498,6 +498,32 @@ at action time, and the retirement step in `second-continue-prepared` is run
 only after that decision. Fixture tests are not production completion: only
 the native terminal receipt is.
 
+## Publication forecast for the 11996fcd6b07 rollback pair — 2026-12-07
+
+The live pair is release `11996fcd6b07-20261206T010816Z` over rollback
+`9b202c66062b-20261204T223002Z`. On 7 December the read-only preflight for a
+`3633ae80` candidate refused because this pair was not listed: the next
+publication would retire the outgoing rollback's archive group
+(`proofofwork-ui-release-9b202c66062b-20261204T223002Z.tgz` with its `.sha256`
+and `.provenance`) and the rollback root
+`proofofwork-www-pre-11996fcd6b07-20261206T010816Z`. Nothing was staged,
+published or retired by that preflight.
+
+This candidate adds exactly this ordered pair to the storage writer
+`deploy/audit30/ui-storage.py` and the publication reader
+`deploy/publish/publication_admission.py`. The successor storage writer SHA-256
+is `196d2b93ecfa23c1df14e9bbabf4e49e402eae7fd21e1c04a99866c66c6179fd`.
+`deploy/audit30/ui-release-policy.py` keeps every historical writer hash and
+admits this successor. `deploy/publish/check-preservation-admission.test.py`
+exercises both readers for the pair, its four expected paths, and refusals for
+changed paths, the reversed pair and any later pair.
+
+Source qualification is not installation or deletion authority. The installed
+retention package must be upgraded through the completed-cycle route before a
+preflight can observe this forecast, and the retirement itself needs an owner
+decision at action time. Every publication needs its own listed pair; the list
+never admits a pair in advance.
+
 ## Publication forecast for the 9b202c66062b rollback pair — 2026-12-05
 
 The second repair completed on 5 December at state revision 359 with the live

@@ -1403,6 +1403,8 @@ REVIEWED_RETIRED_PAIRS = (
     ('2084747c3f8c-20261118T181547Z', '9f18a0ce7032-20261118T004519Z'),
     # Larger List row fix publication forecast for this predecessor pair only.
     ('9b202c66062b-20261204T223002Z', '2084747c3f8c-20261118T181547Z'),
+    # Summary build split publication forecast for this predecessor pair only.
+    ('11996fcd6b07-20261206T010816Z', '9b202c66062b-20261204T223002Z'),
 )
 RETIREMENT_BASE = '/var/backups/proofofwork-ui'
 RETIREMENT_EVIDENCE = RETIREMENT_BASE + '/cleanup-evidence/older-backup-retirement-6fd05dc1e04e'
