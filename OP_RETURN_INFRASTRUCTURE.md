@@ -553,6 +553,11 @@ it is released. Idle handling and its `idle-client-error` line are unchanged.
 The node keeps unattended security upgrades, and it takes effect only after the
 node runtime is updated.
 
+`deploy/amo-forward-activation/helper-update-node.py` also accepts
+`server/db/postgres.mjs`, a fourth release-owned source without a production
+overlay, so this fix can reach the node as a one-file update with the same hash
+fences, drained restart and automatic restore.
+
 ## AMO browse snapshot budget — 2026-12-07
 
 From 13:26:38 UTC on 7 December every rebuild of the verified AMO browsing

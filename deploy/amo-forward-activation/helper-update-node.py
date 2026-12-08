@@ -18,7 +18,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 NAME = 'server/work-amo-expanded-liquidity.mjs'
-NAMES = (NAME, 'server/work-amo-v5-raw.mjs', 'server/amo-browse-snapshot.mjs')
+NAMES = (NAME, 'server/work-amo-v5-raw.mjs', 'server/amo-browse-snapshot.mjs', 'server/db/postgres.mjs')
 PEER = 'server/proof-api.mjs'
 OVERLAY_NAMES = (PEER, 'scripts/backfill-proof-indexer.mjs')
 COMMIT = re.compile(r'[0-9a-f]{40}\Z')

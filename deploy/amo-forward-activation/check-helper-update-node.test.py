@@ -102,6 +102,17 @@ class HelperUpdateTests(unittest.TestCase):
         self.assertEqual(self.kept, [b'// browse old\n'])
         self.assertEqual(self.host.calls, ['check amo-browse-snapshot.mjs', 'drain', 'restore'])
 
+    def test_named_database_pool_source_is_the_only_file_replaced(self):
+        name = 'server/db/postgres.mjs'
+        store = self.runtime/name; store.parent.mkdir(exist_ok=True)
+        store.write_bytes(b'// pool old\n'); os.chmod(store, 0o644)
+        (self.checkout/name).parent.mkdir(exist_ok=True); (self.checkout/name).write_bytes(b'// pool new\n')
+        receipt = self.run_update(path=name, beforeSha256=U.sha(b'// pool old\n'), afterSha256=U.sha(b'// pool new\n'))
+        self.assertEqual((receipt['path'], receipt['complete']), (name, True))
+        self.assertEqual(store.read_bytes(), b'// pool new\n'); self.assertEqual(self.target.read_bytes(), OLD)
+        self.assertEqual(self.kept, [b'// pool old\n'])
+        self.assertEqual(self.host.calls, ['check postgres.mjs', 'drain', 'restore'])
+
     def test_unlisted_source_is_refused_before_any_read_or_drain(self):
         for name in ('server/proof-api.mjs', 'scripts/backfill-proof-indexer.mjs', '../etc/passwd', ''):
             with self.assertRaises(ValueError): self.run_update(path=name)
