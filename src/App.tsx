@@ -27864,9 +27864,13 @@ export default function App() {
         await refreshMarketplaceBrowseSummary(true, false, signal);
         return;
       }
-      await Promise.all([refreshTokenBtcUsd(false), refreshWorkFloor(true, false)]);
-      await waitForDisplayRead(BACKGROUND_FRESH_REFRESH_DELAY_MS, signal);
-      signal.throwIfAborted();
+      // The fast read only fills an empty display. Once a verified quote is
+      // shown, each cycle is the one fresh read that owns last-good status.
+      if (!acceptedWorkFloorQuoteRef.current) {
+        await Promise.all([refreshTokenBtcUsd(false), refreshWorkFloor(true, false)]);
+        await waitForDisplayRead(BACKGROUND_FRESH_REFRESH_DELAY_MS, signal);
+        signal.throwIfAborted();
+      }
       await Promise.all([refreshTokenBtcUsd(true), refreshWorkFloor(true, true)]);
     };
     return createVisibleReadLoop(refreshWorkFloorMetrics,

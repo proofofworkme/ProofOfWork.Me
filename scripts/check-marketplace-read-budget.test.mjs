@@ -222,6 +222,23 @@ for (const standalone of [false,true]) test(`${standalone?'standalone':'Computer
   assert.equal(reads.length,1);assert.equal(reads[0][0],true);assert.equal(reads[0][1],true);assert.equal(reads[0][2],controller.signal);
 });
 
+test('the WORK floor loop reads once per cycle after a verified quote is shown',async()=>{
+  const reads=[];let cycle,interval;const waits=[];const accepted={current:undefined};
+  const context={network:'livenet',marketplaceMode:false,activeFolder:'work',walletMode:false,tokenRouteShowsWorkFloor:false,workTokenMode:false,
+    MARKETPLACE_LIVE_REFRESH_MS:60000,WORK_FLOOR_LIVE_REFRESH_MS:15000,BACKGROUND_FRESH_REFRESH_DELAY_MS:1000,acceptedWorkFloorQuoteRef:accepted,
+    createVisibleReadLoop:(read,ms)=>{cycle=read;interval=ms;return()=>{};},refreshMarketplaceBrowseSummary:()=>assert.fail('WORK floor used the marketplace summary'),
+    waitForDisplayRead:async ms=>{waits.push(ms);},refreshTokenBtcUsd:async fresh=>{reads.push(['price',fresh]);},
+    refreshWorkFloor:async(silent,fresh)=>{reads.push(['floor',silent,fresh]);if(fresh)accepted.current={snapshotId:'s'};}};
+  vm.runInNewContext(metricEffect(),context)();assert.equal(interval,15000);
+  const controller=new AbortController();
+  await cycle(controller.signal);
+  assert.deepEqual(reads,[['price',false],['floor',true,false],['price',true],['floor',true,true]]);assert.deepEqual(waits,[1000]);
+  reads.length=0;waits.length=0;await cycle(controller.signal);await cycle(controller.signal);
+  assert.deepEqual(reads,[['price',true],['floor',true,true],['price',true],['floor',true,true]]);assert.deepEqual(waits,[]);
+  accepted.current=undefined;reads.length=0;await cycle(controller.signal);
+  assert.equal(reads.filter(read=>read[0]==='floor').length,2);
+});
+
 function bondContext(fetchBook){
   const context={completeBondListingHistoryRef:{current:new Map()},completeBondListingHistoryInFlightRef:{current:new Map()},fetchCompleteTokenListings:fetchBook};
   context.completeTokenListingHistoryMatchesCheckpoint=bind(context,'completeTokenListingHistoryMatchesCheckpoint');
