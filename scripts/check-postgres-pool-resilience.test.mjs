@@ -84,3 +84,34 @@ test("Idle error logs never serialize error message, stack, or malformed code", 
     assert.doesNotMatch(messages.join(""), /private|credentials|query|stack/u);
   } finally { console.error = previous; await pool.end(); }
 });
+
+test("A checked-out client dropped by the database does not terminate the process and is replaced", async () => {
+  const database = await wireDatabase();
+  const pool = createProofIndexPool({ connectionString: `postgresql://fixture@127.0.0.1:${database.port}/fixture`,
+    env: { POW_INDEX_DB_CONNECT_TIMEOUT_MS: "1000", POW_INDEX_DB_POOL_MAX: "1" } });
+  const messages = [], previous = console.error;
+  console.error = value => messages.push(value);
+  const client = await pool.connect();
+  let released = false;
+  try {
+    assert.equal((await client.query("SELECT 1")).rows[0].value, 1);
+    // No listener is added here: an unhandled client error would end the process.
+    const socket = [...database.sockets][0];
+    const closed = once(socket, "close");
+    socket.write(frame("E", errorPayload("57P01"))); socket.end();
+    await closed;
+    await new Promise(resolve => setTimeout(resolve, 50));
+    assert.deepEqual(messages.map(message => JSON.parse(message))[0],
+      { service: "proof-index-database", event: "active-client-error", code: "57P01" });
+    assert.doesNotMatch(messages.join(""), /private|postgresql:|fixture/u);
+    await assert.rejects(client.query("SELECT 1"), "the holder still sees its query fail");
+    client.release(); released = true;
+    assert.equal(pool.totalCount, 0, "the broken client is discarded on release");
+    assert.equal((await pool.query("SELECT 1")).rows[0].value, 1);
+    assert.equal(database.connections, 2);
+    assert.equal(messages.filter(message => message.includes("idle-client-error")).length, 0);
+  } finally {
+    if (!released) client.release(true);
+    console.error = previous; await pool.end(); await database.close();
+  }
+});

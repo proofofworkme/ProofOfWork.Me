@@ -37,13 +37,26 @@ export function createProofIndexPool(options = {}) {
   // pg removes a failed idle client before emitting this event. Handling it
   // keeps a transient database interruption from terminating the process;
   // subsequent acquisitions reconnect, while active query failures still reject.
-  pool.on("error", (error) => {
+  const logClientError = (event, error) => {
     const code = String(error?.code ?? "");
     console.error(JSON.stringify({
       service: "proof-index-database",
-      event: "idle-client-error",
+      event,
       code: /^[A-Z0-9]{5}$/u.test(code) ? code : "UNKNOWN",
     }));
+  };
+  pool.on("error", (error) => logClientError("idle-client-error", error));
+  // pg listens for connection errors only while a client is idle. A client
+  // that is checked out when the database drops it would otherwise emit an
+  // unhandled error and terminate the process. Its holder's next query still
+  // rejects, and pg discards the broken client when it is released.
+  const checkedOut = new WeakSet();
+  pool.on("acquire", (client) => checkedOut.add(client));
+  pool.on("release", (_error, client) => checkedOut.delete(client));
+  pool.on("connect", (client) => {
+    client.on("error", (error) => {
+      if (checkedOut.has(client)) logClientError("active-client-error", error);
+    });
   });
   return pool;
 }

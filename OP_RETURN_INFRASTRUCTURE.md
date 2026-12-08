@@ -534,6 +534,25 @@ carrying the actions, the mint and transfer counts, `reasonCode` and the
 readiness flags it tested. Acceptance, status codes and public messages are
 unchanged, and it takes effect only after the node runtime is updated.
 
+## API terminated by a database restart — 2026-12-08
+
+At 06:24:36 UTC on 8 December the node's unattended package upgrade moved
+PostgreSQL from 16.15 to 16.16 and restarted it. The API process terminated
+three times in 28 seconds on `terminating connection due to administrator
+command` (57P01) and was restarted by systemd each time. Each start begins with
+no verified AMO browsing snapshot, so the AMO page showed its loading state
+until about 06:27:46 UTC. The same upgrade path restarted PostgreSQL on 22
+August.
+
+`server/db/postgres.mjs` handled connection errors only for idle pool clients.
+A client that a reader had checked out emitted an unhandled error. The pool now
+keeps a listener on every client: an error on a checked-out client writes one
+`active-client-error` line with the five-character error code only, the
+holder's next query still rejects, and the pool discards the broken client when
+it is released. Idle handling and its `idle-client-error` line are unchanged.
+The node keeps unattended security upgrades, and it takes effect only after the
+node runtime is updated.
+
 ## AMO browse snapshot budget — 2026-12-07
 
 From 13:26:38 UTC on 7 December every rebuild of the verified AMO browsing
