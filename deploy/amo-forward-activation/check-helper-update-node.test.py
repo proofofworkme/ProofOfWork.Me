@@ -179,4 +179,51 @@ class HelperUpdateTests(unittest.TestCase):
         self.assertEqual((private/'receipt.json.previous.mjs').read_bytes(), OLD)
         with self.assertRaises(ValueError): U.private_outputs(private/'receipt.json')
 
+    def new_file(self):
+        name = U.NEW_NAMES[0]; fresh = self.checkout/name; fresh.write_bytes(NEW)
+        patcher = patch.object(U, 'SOURCE', self.checkout/U.NAME); patcher.start(); self.addCleanup(patcher.stop)
+        return name, self.runtime/name
+
+    def run_create(self, name, **changes):
+        request = {'create':True, 'path':name, 'afterSha256':U.sha(NEW), **changes}
+        return U.create(self.host.helper(), request, lambda value: self.journal.append(dict(value)))
+
+    def test_creates_only_the_listed_new_source_without_a_restart(self):
+        name, target = self.new_file()
+        receipt = self.run_create(name)
+        self.assertTrue(receipt['complete'] and receipt['created']); self.assertFalse(receipt['removedCreated'])
+        self.assertEqual(target.read_bytes(), NEW); self.assertEqual(os.stat(target).st_mode & 0o777, 0o644)
+        self.assertEqual(os.stat(target).st_nlink, 1); self.assertEqual(self.target.read_bytes(), OLD)
+        self.assertEqual(self.host.calls, ['check '+Path(name).name])
+        self.assertEqual(sorted(path.name for path in target.parent.iterdir()),
+            sorted(['proof-api.mjs', 'work-amo-expanded-liquidity.mjs', Path(name).name]))
+
+    def test_create_never_overwrites_and_refuses_unlisted_or_unpinned_sources(self):
+        name, target = self.new_file()
+        for changes in ({'afterSha256':'1'*64}, {'afterSha256':None}):
+            with self.assertRaises(ValueError): self.run_create(name, **changes)
+        for other in (U.NAME, U.PEER, 'server/other.mjs', '../'+name, None):
+            with self.assertRaises(ValueError): self.run_create(other)
+        target.write_bytes(b'// already here\n')
+        with self.assertRaises(ValueError): self.run_create(name)
+        self.assertEqual(target.read_bytes(), b'// already here\n')
+        target.unlink(); target.symlink_to(self.target)
+        with self.assertRaises(ValueError): self.run_create(name)
+        self.assertEqual(self.target.read_bytes(), OLD)
+        self.assertEqual(self.journal, []); self.assertEqual(self.host.calls, [])
+
+    def test_failed_create_removes_only_the_file_it_made(self):
+        name, target = self.new_file()
+        states = self.host.states; seen = []
+        def moved(units):
+            seen.append(1); rows = states(units)
+            if len(seen) > 1: rows = {unit:{**row, 'MainPID':'9'} for unit, row in rows.items()}
+            return rows
+        self.host.states = moved
+        with self.assertRaises(ValueError): self.run_create(name)
+        self.assertFalse(os.path.lexists(target)); self.assertTrue(self.journal[-1]['removedCreated'])
+        self.assertFalse(self.journal[-1]['complete'])
+        self.assertEqual(sorted(path.name for path in target.parent.iterdir()),
+            ['proof-api.mjs', 'work-amo-expanded-liquidity.mjs'])
+
 if __name__ == '__main__': unittest.main()

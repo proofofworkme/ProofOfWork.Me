@@ -846,6 +846,12 @@ assert.match(
   summaryBuildRole,
   /^RequiresMountsFor=\/data\/proofofwork-api-summary-build-cache$/mu,
 );
+// The shared drop-ins set ProtectSystem=strict with only the public cache
+// folder writable, so the build role must open its own folder.
+assert.match(
+  summaryBuildRole,
+  /^ReadWritePaths=-\/data\/proofofwork-api-summary-build-cache$/mu,
+);
 for (const hardening of [
   "User=powadmin",
   "NoNewPrivileges=true",

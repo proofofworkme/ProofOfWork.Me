@@ -3074,8 +3074,13 @@ other path and starts neither the marketplace browse poller nor the DNS
 warm-up loop. Its drop-in directory holds a symlink to every drop-in of
 `proofofwork-api.service.d/`, so both processes share one environment, and
 `deploy/proofofwork-api-summary-build-role.conf` installed last as
-`zz-summary-build-role.conf`. The two processes must never share a cache
-folder; the build process uses `/data/proofofwork-api-summary-build-cache`.
+`zzzzzzzzzzzz-summary-build-role.conf`. The node's shared drop-ins include
+names beginning with up to eight `z`, so the earlier `zz-` name would not have
+sorted last there. The two processes must never share a cache folder; the
+build process uses `/data/proofofwork-api-summary-build-cache`. A shared
+drop-in sets `ProtectSystem=strict` and opens only the public cache folder for
+writing, so the role drop-in also opens the build cache folder with
+`ReadWritePaths=`; without it the build process could not write its cache.
 The worker sends only the live build there once
 `deploy/proofofwork-indexer-worker-summary-build.conf` is installed as
 `proofofwork-indexer-worker.service.d/60-summary-build.conf`, which sets
@@ -3088,6 +3093,28 @@ build process down, snapshots stop refreshing, public reads serve the last
 complete snapshot and health reports it. Rollback is removing the worker
 drop-in, restarting the worker and stopping the build service; the build path
 only reads. `proofofwork-api-observation-health` reads both units' journals.
+
+`deploy/node-summary-build-units.py` carries out the node steps. Each step is
+`plan <step>` first, which only reads and prints a plan, then `apply` with
+that reviewed plan on stdin; `apply` derives the plan again and acts only when
+both are identical, so any change to the tool, the unit files or the node in
+between refuses. `build-service` requires that the installed API and worker
+sources already carry the split, links every `.conf` drop-in of the public
+API, refuses when one of them would sort after the role drop-in, creates the
+cache folder, reloads systemd, and starts the process only after systemd
+reports its role, loopback host, port 8082 and separate cache folder; it then
+requires 200 on `/health` and 404 on another route. The plan lists drop-in
+names and one combined hash, never their contents. `worker-switch` installs
+the worker drop-in and restarts only the worker. `observation-health` replaces
+the installed health script with the checkout's bytes and keeps the previous
+bytes beside it. `rollback` removes the worker drop-in, restarts the worker
+and stops and disables the build process, leaving its files. A failed step
+removes what it created. The public API is never restarted by this tool.
+`deploy/amo-forward-activation/helper-update-node.py` adds the one runtime
+source the split needs that the node does not have,
+`server/summary-build-api-base.mjs`, through a `"create": true` request: it
+refuses when anything is already at that path, never overwrites, restarts
+nothing and removes only its own file if it fails.
 Install the
 Bitcoin Core hardening file as
 `/etc/systemd/system/bitcoind.service.d/90-hardening.conf`. Replace the broad

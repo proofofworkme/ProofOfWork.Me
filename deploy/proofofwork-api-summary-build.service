@@ -5,8 +5,10 @@
 # Install: this file as /etc/systemd/system/proofofwork-api-summary-build.service,
 # then in proofofwork-api-summary-build.service.d/ a symlink to every drop-in of
 # proofofwork-api.service.d/ (so both processes always share one environment),
-# plus proofofwork-api-summary-build-role.conf as zz-summary-build-role.conf,
-# which sorts last and sets the role, port and separate cache folder.
+# plus proofofwork-api-summary-build-role.conf as
+# zzzzzzzzzzzz-summary-build-role.conf, which sorts last and sets the role,
+# port and separate cache folder. deploy/node-summary-build-units.py does this
+# from a reviewed plan and checks the resulting environment before starting.
 [Unit]
 Description=ProofOfWork API canonical summary build process
 After=network-online.target electrs.service docker.service postgresql@16-main.service
