@@ -128,6 +128,16 @@ previous bytes on any failure. The previous bytes are kept beside the receipt.
 The scoped sixteen-file controller in section 1 is for a first install and
 refuses when its new helpers already exist.
 
+`server/proof-api.mjs` and `scripts/backfill-proof-indexer.mjs` carry
+production overlays, so the same tool never replaces them with checkout bytes.
+A request that names one of them must also give `baseCommit` and
+`targetCommit`, two commits of the checkout with the base an ancestor of the
+target and the target in the checkout's history. The tool merges the committed
+change between them three ways into the installed bytes and publishes only when
+the merge has no conflict and the result equals `afterSha256`. Every other
+fence, the drained restart and the automatic restore are unchanged. Naming
+either file without the two commits stays refused.
+
 After the update the API status must show the declaration txid, as in section
 4. If the first eligible block has already passed, `clear` the pins and publish
 a new declaration.

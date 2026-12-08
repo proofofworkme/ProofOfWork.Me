@@ -549,6 +549,35 @@ not all 1,452 rows.
 production overlay, so this fix can reach the node as a one-file update with
 the same hash fences, drained restart and automatic restore.
 
+## Publication forecast for the c85ec47a20f8 rollback pair and overlay merge installs — 2026-12-07
+
+The live pair is release `c85ec47a20f8-20261207T144725Z` over rollback
+`11996fcd6b07-20261206T010816Z`. The next publication would retire the outgoing
+rollback's archive group
+(`proofofwork-ui-release-11996fcd6b07-20261206T010816Z.tgz` with its `.sha256`
+and `.provenance`) and the rollback root
+`proofofwork-www-pre-c85ec47a20f8-20261207T144725Z`. This candidate adds exactly
+this ordered pair to `deploy/audit30/ui-storage.py` and
+`deploy/publish/publication_admission.py`. The successor storage writer SHA-256
+is `18437c21b9e60912324652c11f88ef40989427f1a7c91163392d5590cb8b3faf`;
+`deploy/audit30/ui-release-policy.py` admits it and keeps every historical
+writer hash. As before, this is not installation or deletion authority: the
+installed retention package must be upgraded first, and the retirement needs an
+owner decision at action time.
+
+The node's `server/proof-api.mjs` and `scripts/backfill-proof-indexer.mjs`
+carry production overlays and match no commit, so a committed change to either
+could not be installed without replacing those overlays.
+`deploy/amo-forward-activation/helper-update-node.py` now accepts those two
+paths only together with `baseCommit` and `targetCommit`. It merges the
+committed change between the two commits three ways into the installed bytes
+and publishes only when the merge has no conflict and the result equals the
+reviewed `afterSha256`; the lock, hash pins, drained restart, kept previous
+bytes and automatic restore are those of the one-file update. A rehearsal on a
+copy of the installed API source (`86622164…`) with `c85ec47a` to `fea6be9e`
+gives `d010cacf33a5af848383ea808ddbc4f2324f77b9504beea20dbf08cad261a76e`, the
+pending-rejection logging with the overlays intact. Nothing was installed.
+
 ## Publication forecast for the 11996fcd6b07 rollback pair — 2026-12-07
 
 The live pair is release `11996fcd6b07-20261206T010816Z` over rollback

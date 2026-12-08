@@ -6,14 +6,24 @@ production overlay, with the bytes of this exact committed checkout. A request
 without a path names the expanded-liquidity helper. It never changes another
 source, the database, settings or any unit. The previous bytes are kept beside
 the receipt and restored when anything fails.
+
+The API and worker sources carry production overlays, so they are never
+replaced with checkout bytes. A request that names one of them must also name
+two commits of this checkout; the committed change between them is merged
+three ways into the installed bytes, and the result is published only when it
+merges without conflict and equals the reviewed result hash.
 """
-import datetime, fcntl, hashlib, json, os, re, stat, subprocess, sys
+import datetime, fcntl, hashlib, json, os, re, shutil, stat, subprocess, sys, tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 NAME = 'server/work-amo-expanded-liquidity.mjs'
 NAMES = (NAME, 'server/work-amo-v5-raw.mjs', 'server/amo-browse-snapshot.mjs')
 PEER = 'server/proof-api.mjs'
+OVERLAY_NAMES = (PEER, 'scripts/backfill-proof-indexer.mjs')
+COMMIT = re.compile(r'[0-9a-f]{40}\Z')
+GIT_ENV = {'PATH': '/usr/bin:/bin', 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': '/dev/null',
+    'GIT_OPTIONAL_LOCKS': '0', 'HOME': '/nonexistent', 'LC_ALL': 'C'}
 SOURCE = HERE.parents[1]/NAME
 FORMAT = 'proof-of-work-amo-forward-helper-update-request-v1'
 SHA = re.compile(r'[0-9a-f]{64}\Z')
@@ -37,6 +47,34 @@ def node_binary(pid):
 def syntax_check(node, path):
     subprocess.run([str(node), '--check', str(path)], check=True, capture_output=True, timeout=30)
 
+def checkout_git(*args):
+    checkout = SOURCE.parents[1]
+    return subprocess.run(['/usr/bin/git', '-c', 'safe.directory='+str(checkout), '-C', str(checkout), *args],
+        capture_output=True, timeout=120, env=GIT_ENV)
+
+def merged_candidate(name, current, base, target, work):
+    """Installed overlay bytes with exactly the committed base-to-target change merged in."""
+    require(all(isinstance(value, str) and COMMIT.fullmatch(value) for value in (base, target))
+        and base != target, 'Invalid merge commits')
+    require(isinstance(work, Path) and work.is_dir(), 'Private merge folder required')
+    for older, newer in ((base, target), (target, 'HEAD')):
+        require(checkout_git('merge-base', '--is-ancestor', older, newer).returncode == 0,
+            'Merge commits are not in this checkout history')
+    files = []
+    for label, raw in (('installed', current), ('base', None), ('target', None)):
+        if raw is None:
+            shown = checkout_git('show', (base if label == 'base' else target)+':'+name)
+            require(shown.returncode == 0, 'Committed source unavailable')
+            raw = shown.stdout
+        path = work/(label+'.mjs')
+        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), 'wb') as stream:
+            stream.write(raw)
+        files.append(str(path))
+    require(Path(files[1]).read_bytes() != Path(files[2]).read_bytes(), 'Commits do not change this source')
+    done = subprocess.run(['/usr/bin/git', 'merge-file', '-p', *files], capture_output=True, timeout=120, env=GIT_ENV)
+    require(done.returncode == 0, 'Committed change does not merge cleanly into the installed source')
+    return done.stdout
+
 def publish(h, target, raw, metadata):
     """Atomic same-directory replacement that keeps the helper's owner and mode."""
     temp = target.with_name('.amo-forward-helper-'+os.urandom(12).hex())
@@ -50,17 +88,27 @@ def publish(h, target, raw, metadata):
         if os.path.lexists(temp): temp.unlink()
     h['sync'](target.parent)
 
-def apply(h, request, journal, keep):
+def apply(h, request, journal, keep, work=None):
     before, after = request.get('beforeSha256'), request.get('afterSha256')
     require(all(isinstance(value, str) and SHA.fullmatch(value) for value in (before, after))
         and before != after, 'Invalid helper pins')
     name = request.get('path', NAME)
-    require(name in NAMES, 'Source is not a reviewed one-file update')
+    merge = 'baseCommit' in request or 'targetCommit' in request
+    require(name in (OVERLAY_NAMES if merge else NAMES), 'Source is not a reviewed one-file update')
     target, source = h['ROOT']/name, SOURCE.parents[1]/name
-    candidate = h['safe_read'](source)
-    require(sha(candidate) == after, 'Committed helper differs from the reviewed bytes')
-    current = h['safe_read'](target)
-    require(sha(current) == before, 'Installed helper differs from the reviewed baseline')
+    if merge:
+        current = h['safe_read'](target)
+        require(sha(current) == before, 'Installed helper differs from the reviewed baseline')
+        candidate = merged_candidate(name, current, request.get('baseCommit'), request.get('targetCommit'), work)
+        require(sha(candidate) == after, 'Merged source differs from the reviewed result')
+        source = work/'candidate.mjs'
+        with os.fdopen(os.open(source, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), 'wb') as stream:
+            stream.write(candidate)
+    else:
+        candidate = h['safe_read'](source)
+        require(sha(candidate) == after, 'Committed helper differs from the reviewed bytes')
+        current = h['safe_read'](target)
+        require(sha(current) == before, 'Installed helper differs from the reviewed baseline')
     metadata = owner_mode(target)
     require(metadata == owner_mode(h['ROOT']/PEER) and not metadata[2] & 0o022,
         'Helper metadata differs from the API source')
@@ -75,6 +123,8 @@ def apply(h, request, journal, keep):
         'startedAt': datetime.datetime.now(datetime.timezone.utc).isoformat(),
         'beforeSha256': before, 'afterSha256': after, 'servicesBefore': services,
         'complete': False, 'restoredPrevious': False}
+    if merge:
+        receipt.update(mergeBaseCommit=request['baseCommit'], mergeTargetCommit=request['targetCommit'])
     journal(receipt)
     drained = False
     try:
@@ -137,8 +187,8 @@ def main():
     require(len(raw) <= 65536, 'Oversized helper update request')
     request = json.loads(raw)
     require(isinstance(request, dict) and request.get('format') == FORMAT and
-        set(request) - {'path'} == {'format', 'beforeSha256', 'afterSha256', 'helperSha256', 'controllerSha256',
-            'receiptPath'}, 'Wrong helper update request')
+        set(request) - {'path', 'baseCommit', 'targetCommit'} == {'format', 'beforeSha256', 'afterSha256',
+            'helperSha256', 'controllerSha256', 'receiptPath'}, 'Wrong helper update request')
     h = load_helper(request)
     journal, keep = private_outputs(Path(request['receiptPath']))
     lock = h['LOCK']; info = lock.lstat()
@@ -146,9 +196,11 @@ def main():
         and (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode), info.st_nlink) == (0, 0, 0o600, 1),
         'Unsafe operations lock')
     fd = os.open(lock, os.O_RDONLY | os.O_NOFOLLOW)
+    work = Path(tempfile.mkdtemp(prefix='.merge-', dir=Path(request['receiptPath']).parent))
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        print(json.dumps(apply(h, request, journal, keep), sort_keys=True), flush=True)
-    finally: os.close(fd)
+        print(json.dumps(apply(h, request, journal, keep, work), sort_keys=True), flush=True)
+    finally:
+        shutil.rmtree(work, ignore_errors=True); os.close(fd)
 
 if __name__ == '__main__': main()

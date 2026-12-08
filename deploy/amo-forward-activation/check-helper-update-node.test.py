@@ -1,6 +1,6 @@
 #!/usr/bin/python3 -I
 """Fixture tests for the one-file verifier helper update; nothing contacts a service."""
-import importlib.util, os, tempfile, unittest
+import importlib.util, os, subprocess, tempfile, unittest
 from pathlib import Path
 from unittest.mock import patch
 
@@ -106,6 +106,58 @@ class HelperUpdateTests(unittest.TestCase):
         for name in ('server/proof-api.mjs', 'scripts/backfill-proof-indexer.mjs', '../etc/passwd', ''):
             with self.assertRaises(ValueError): self.run_update(path=name)
         self.assertEqual(self.host.calls, []); self.assertEqual(self.journal, [])
+
+    def commit_api(self, raw, message):
+        git = lambda *args: subprocess.run(['/usr/bin/git', '-C', str(self.checkout), '-c', 'user.name=t',
+            '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', *args], check=True,
+            capture_output=True, env=U.GIT_ENV).stdout.decode().strip()
+        if not (self.checkout/'.git').exists(): git('init', '-q')
+        (self.checkout/U.PEER).write_bytes(raw); git('add', '-A'); git('commit', '-q', '-m', message)
+        return git('rev-parse', 'HEAD')
+
+    def overlay_fixture(self):
+        lines = ['// line %d\n' % n for n in range(40)]
+        base = ''.join(lines).encode()
+        target = ''.join(lines[:30] + ['// committed change\n'] + lines[30:]).encode()
+        installed = ''.join(lines[:5] + ['// production overlay\n'] + lines[5:]).encode()
+        merged = ''.join(lines[:5] + ['// production overlay\n'] + lines[5:30] + ['// committed change\n']
+            + lines[30:]).encode()
+        commits = self.commit_api(base, 'base'), self.commit_api(target, 'target')
+        (self.runtime/U.PEER).write_bytes(installed)
+        work = Path(self.temp.name).resolve()/'work'; work.mkdir(mode=0o700)
+        return installed, merged, commits, work
+
+    def test_overlay_source_receives_only_the_committed_change(self):
+        installed, merged, (base, target), work = self.overlay_fixture()
+        receipt = U.apply(self.host.helper(), {'path': U.PEER, 'baseCommit': base, 'targetCommit': target,
+            'beforeSha256': U.sha(installed), 'afterSha256': U.sha(merged)},
+            lambda value: self.journal.append(dict(value)), self.kept.append, work)
+        self.assertTrue(receipt['complete'])
+        self.assertEqual((receipt['mergeBaseCommit'], receipt['mergeTargetCommit']), (base, target))
+        self.assertEqual((self.runtime/U.PEER).read_bytes(), merged); self.assertIn(b'production overlay', merged)
+        self.assertEqual(self.kept, [installed]); self.assertEqual(self.target.read_bytes(), OLD)
+        self.assertEqual(self.host.calls, ['check candidate.mjs', 'drain', 'restore'])
+
+    def test_overlay_merge_refuses_before_any_drain(self):
+        installed, merged, (base, target), work = self.overlay_fixture()
+        good = {'path': U.PEER, 'baseCommit': base, 'targetCommit': target,
+            'beforeSha256': U.sha(installed), 'afterSha256': U.sha(merged)}
+        conflicted = installed.replace(b'// line 29\n', b'// line 29 changed in production\n')
+        cases = [dict(good, afterSha256='2'*64), dict(good, beforeSha256='3'*64),
+            dict(good, baseCommit=target, targetCommit=base), dict(good, baseCommit=base, targetCommit=base),
+            dict(good, baseCommit='4'*40), dict(good, targetCommit='HEAD'),
+            {key: value for key, value in good.items() if key != 'baseCommit'},
+            dict(good, path=U.NAME), dict(good, path='server/work-amo-v5-raw.mjs')]
+        for number, request in enumerate(cases):
+            fresh = work/('case-%d' % number); fresh.mkdir(mode=0o700)
+            with self.assertRaises(ValueError, msg=str(number)):
+                U.apply(self.host.helper(), request, self.journal.append, self.kept.append, fresh)
+        (self.runtime/U.PEER).write_bytes(conflicted)
+        with self.assertRaises(ValueError):
+            U.apply(self.host.helper(), dict(good, beforeSha256=U.sha(conflicted)), self.journal.append,
+                self.kept.append, work)
+        self.assertEqual((self.runtime/U.PEER).read_bytes(), conflicted)
+        self.assertEqual(self.host.calls, []); self.assertEqual(self.journal, []); self.assertEqual(self.kept, [])
 
     def test_private_outputs_refuse_existing_or_shared_paths(self):
         private = Path(self.temp.name).resolve()/'receipts'; private.mkdir(mode=0o700)
