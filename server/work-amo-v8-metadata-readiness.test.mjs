@@ -197,6 +197,7 @@ function harness(options = {}) {
     const workAmoV8MetadataInFlight = new Map();
     const workAmoV8MigrationReadinessIdentities = new WeakMap();
     let workAmoV8MigrationReadinessIdentitySequence = 0;
+    const workAmoV8ReadinessDiagnostics = new WeakMap();
     ${functions}
     const actualIdentity = workAmoV8MigrationReadinessIdentity;
     workAmoV8MigrationReadinessIdentity = (...args) => {
@@ -208,12 +209,14 @@ function harness(options = {}) {
     };
     globalThis.runMetadata = workAmoV8Metadata;
     globalThis.flightCount = () => workAmoV8MetadataInFlight.size;
+    globalThis.readinessDiagnostic = (payload) => workAmoV8ReadinessDiagnostics.get(payload);
   `, context, { timeout: 1000 });
   return {
     calls,
     state,
     run: (opts = {}, network = "livenet") => context.runMetadata(network, opts),
     flights: context.flightCount,
+    diagnostic: (payload) => context.readinessDiagnostic(payload),
   };
 }
 
@@ -461,4 +464,34 @@ test("a rejected recursive owner clears its single-flight entry and later calls 
   const result = await h.run();
   assert.equal(result.ready, true);
   assert.equal(h.flights(), 0);
+});
+
+test("a forced gate read records why its readiness audit was unusable, beside the payload", async () => {
+  const cases = [
+    ["healthy", {}, { readinessAudit: "returned", sweep: "complete", readError: "" }],
+    ["rejection", { onRead: () => { throw new Error("fixture audit deadline"); } },
+      { readinessAudit: "missing", sweep: "readiness-read-failed", readError: "fixture audit deadline" }],
+    ["null", { onRead: () => null },
+      { readinessAudit: "missing", sweep: "readiness-read-failed", readError: "" }],
+    ["incomplete", { onRead: () => readiness({ evidenceComplete: false }) },
+      { readinessAudit: "returned", sweep: "complete", readinessAuditEvidenceComplete: false }],
+    ["tip moved", { onProbe: (number) => probe(number === 3 ? { tipHash: hex("f") } : {}) },
+      { readinessAudit: "missing", sweep: "tip-or-worker-changed-during-read" }],
+    ["probe gone", { onProbe: (number) => (number === 2 ? null : probe()) },
+      { readinessAudit: "missing", sweep: "live-probe-unavailable" }],
+  ];
+  for (const [name, options, expected] of cases) {
+    const h = harness(options);
+    const result = await h.run({ force: true });
+    const diagnostic = h.diagnostic(result);
+    assert.ok(diagnostic, name);
+    for (const [key, value] of Object.entries(expected)) {
+      assert.equal(diagnostic[key], value, `${name}: ${key}`);
+    }
+    assert.equal(diagnostic.declarationEvidence, "live", name);
+    assert.equal(name === "healthy", result.ready === true, name);
+    assert.ok(!("readiness" in result) && !("readinessDiagnostic" in result), name);
+  }
+  const long = harness({ onRead: () => { throw new Error("x".repeat(1000)); } });
+  assert.equal(long.diagnostic(await long.run({ force: true })).readError.length, 240);
 });
