@@ -93,6 +93,19 @@ class OverlayRefreshTests(unittest.TestCase):
         self.assertTrue(result['ok']); self.assertEqual(copied.read_bytes(), update.read_bytes())
         self.assertEqual(os.stat(copied).st_mode & 0o777, 0o600)
 
+    def test_created_source_receipt_is_accepted_only_when_it_completed(self):
+        (self.root/'added.mjs').write_text('added v1\n')
+        made = {'restoredPrevious': None, 'created': True, 'removedCreated': False}
+        for bad in ({'created': False}, {'removedCreated': True}, {'complete': False}, {'recoveryIncomplete': True}):
+            with self.assertRaisesRegex(ValueError, 'did not complete'):
+                self.plan(self.overlay, self.single('added.mjs', b'added v1\n', **{**made, **bad}), folder='created-receipts-1')
+        update = self.single('added.mjs', b'added v1\n', **made)
+        request = self.plan(self.overlay, update, folder='created-receipts-1')
+        self.assertIn('added.mjs', [c['path'] for c in request['changes']])
+        result = R.apply(self.V, request, 'stamp3')
+        self.assertTrue(result['ok']); self.assertIn('added.mjs', result['changedPaths'])
+        self.assertEqual((self.evidence/'created-receipts-1'/update.name).read_bytes(), update.read_bytes())
+
     def test_refuses_bytes_no_completed_receipt_accepts(self):
         (self.root/'stray.mjs').write_text('nobody approved this\n')
         with self.assertRaisesRegex(ValueError, 'stray.mjs'): self.plan(self.overlay)

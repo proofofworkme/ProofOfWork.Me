@@ -58,7 +58,10 @@ def receipt_pins(doc):
     """The files one completed rollout receipt accepted, as {path: after-hash}."""
     require(isinstance(doc, dict), 'Receipt is not an object')
     if doc.get('format') == 'proof-of-work-amo-forward-helper-update-receipt-v1':
-        require(doc.get('complete') is True and doc.get('restoredPrevious') is False and
+        # A receipt for a newly created source records what it created instead of what it restored.
+        settled = (doc.get('created') is True and doc.get('removedCreated') is False
+                   if 'created' in doc else doc.get('restoredPrevious') is False)
+        require(doc.get('complete') is True and settled and
                 not doc.get('recoveryIncomplete'), 'Single-file update did not complete')
         pins = {doc.get('path'): doc.get('afterSha256')}
     else:

@@ -3115,6 +3115,11 @@ source the split needs that the node does not have,
 `server/summary-build-api-base.mjs`, through a `"create": true` request: it
 refuses when anything is already at that path, never overwrites, restarts
 nothing and removes only its own file if it fails.
+Its receipt records `created` and `removedCreated` rather than
+`restoredPrevious`; `deploy/node-overlay-refresh.py` accepts such a receipt
+only when it completed, created the file and did not remove it again. The
+first such file was created on the node on 2026-12-08 before the refresh tool
+knew that receipt shape, which is why this rule followed it.
 Install the
 Bitcoin Core hardening file as
 `/etc/systemd/system/bitcoind.service.d/90-hardening.conf`. Replace the broad
