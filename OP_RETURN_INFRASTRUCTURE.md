@@ -534,6 +534,25 @@ carrying the actions, the mint and transfer counts, `reasonCode` and the
 readiness flags it tested. Acceptance, status codes and public messages are
 unchanged, and it takes effect only after the node runtime is updated.
 
+The first such line was written at 15:22:59 UTC on 8 December for a refused
+buy: activation reached, tip verified, `evidenceComplete` false and reason
+`work-amo-v8-declaration-evidence-unavailable`. The declaration was not what
+was missing. On broadcast the gate forces a fresh full readiness audit
+(`proofIndexWorkPrecisionV2MigrationReadiness`), and the reported
+`evidenceComplete` is the declaration's combined with that audit's; an audit
+that fails was replaced by nothing without a log line, so the gate reported the
+declaration reason and refused on that single attempt. The same audit hit its
+time budget repeatedly in wallet reads that day while the API was busy; that
+it timed out for this buy is likely and not established. Each
+`WORK_AMO_V8_BROADCAST_PAUSED` line now carries a `readiness` object:
+`declarationEvidence` (`live`, `persistent-latch` or `unavailable`),
+`readinessAudit` (`returned` or `missing`), `readinessAuditEvidenceComplete`,
+`sweep` (`complete`, `readiness-read-failed`, `live-probe-unavailable`,
+`tip-or-worker-changed-during-read`, `sweep-failed` or `not-run`) and
+`readError`, the audit's error message cut to 240 characters. It is kept
+beside the metadata object, so the public status payload, the reason code, the
+gate's decision and its single attempt are all unchanged.
+
 ## API terminated by a database restart — 2026-12-08
 
 At 06:24:36 UTC on 8 December the node's unattended package upgrade moved

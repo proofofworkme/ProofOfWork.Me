@@ -83,3 +83,39 @@ test("the pause record carries readiness flags and no transaction data", () => {
   }
   assert.doesNotMatch(body, /saleAuthorization|signature|hex|address/iu);
 });
+
+test("a pause names what was missing: declaration or readiness audit", () => {
+  const record = functionBody("workAmoV8PausedLogRecord");
+  assert.match(record, /readiness:\s*\(metadata && typeof metadata === "object"\s*\? workAmoV8ReadinessDiagnostics\.get\(metadata\)/u);
+  const metadata = functionBody("workAmoV8Metadata");
+  const stored = metadata.slice(metadata.indexOf("workAmoV8ReadinessDiagnostics.set(payload"));
+  for (const field of [
+    "declarationEvidence:",
+    "readinessAudit:",
+    "readinessAuditEvidenceComplete:",
+    "readError:",
+    "sweep:",
+  ]) {
+    assert.ok(stored.includes(field), field);
+  }
+  // The diagnostic rides beside the payload; the public payload gains no field.
+  assert.ok(stored.includes("return payload;"));
+  assert.doesNotMatch(metadata, /payload\.readiness\b|readinessDiagnostic,\n\s*\};\n\s*return payload/u);
+});
+
+test("a failed readiness read is recorded, never silently dropped", () => {
+  const sweep = functionBody("workAmoV8ExactReadinessSweep");
+  assert.doesNotMatch(sweep, /\.catch\(\(\) => null\)/u);
+  for (const state of [
+    "live-probe-unavailable",
+    "tip-or-worker-changed-during-read",
+    "readiness-read-failed",
+    "complete",
+  ]) {
+    assert.ok(sweep.includes(`"${state}"`), state);
+  }
+  assert.match(sweep, /diagnostic\.readError = errorSummary\(error\)\.slice\(0, 240\)/u);
+  const metadata = functionBody("workAmoV8Metadata");
+  assert.match(metadata, /\{ force, diagnostic: readinessDiagnostic \}/u);
+  assert.ok(metadata.includes('"sweep-failed"'));
+});

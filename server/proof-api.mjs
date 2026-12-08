@@ -11623,10 +11623,14 @@ async function workAmoV8ExactLiveProbe(network) {
   return workAmoV8ExactLiveProbeKey(probe) ? probe : null;
 }
 
+// Why a write-gate decision had no usable readiness audit. Kept beside the
+// metadata object rather than inside it, so the public payload is unchanged.
+const workAmoV8ReadinessDiagnostics = new WeakMap();
+
 async function workAmoV8ExactReadinessSweep(
   network,
   expectedDeclaration,
-  { force = false } = {},
+  { force = false, diagnostic = null } = {},
 ) {
   // Exclude unrelated full-mempool and publication churn while keeping Core/
   // worker tips, readiness/era, and pending membership/projection bound.
@@ -11637,6 +11641,7 @@ async function workAmoV8ExactReadinessSweep(
   const before = await workAmoV8ExactLiveProbe(network);
   const beforeKey = workAmoV8ExactLiveProbeKey(before, sweepKeyOptions);
   if (!beforeKey) {
+    if (diagnostic) diagnostic.sweep = "live-probe-unavailable";
     return null;
   }
   const migrationReadiness =
@@ -11644,12 +11649,23 @@ async function workAmoV8ExactReadinessSweep(
       network,
       expectedDeclaration,
       { force },
-    ).catch(() => null);
+    ).catch((error) => {
+      if (diagnostic) {
+        diagnostic.readError = errorSummary(error).slice(0, 240);
+      }
+      return null;
+    });
   const after = await workAmoV8ExactLiveProbe(network);
   if (
     workAmoV8ExactLiveProbeKey(after, sweepKeyOptions) !== beforeKey
   ) {
+    if (diagnostic) diagnostic.sweep = "tip-or-worker-changed-during-read";
     return null;
+  }
+  if (diagnostic) {
+    diagnostic.sweep = migrationReadiness
+      ? "complete"
+      : "readiness-read-failed";
   }
   return {
     migrationReadiness,
@@ -11841,6 +11857,7 @@ async function workAmoV8Metadata(
   let readinessCacheKey = "";
   let declarationTx = null;
   let canonicalDeclarationHash = "";
+  const readinessDiagnostic = { readError: "", sweep: "not-run" };
   let workerReadiness = {
     era: "",
     finishedAt: "",
@@ -12021,8 +12038,12 @@ async function workAmoV8Metadata(
     const finalSweep = await workAmoV8ExactReadinessSweep(
       network,
       expectedDeclaration,
-      { force },
-    ).catch(() => null);
+      { force, diagnostic: readinessDiagnostic },
+    ).catch((error) => {
+      readinessDiagnostic.sweep = "sweep-failed";
+      readinessDiagnostic.readError = errorSummary(error).slice(0, 240);
+      return null;
+    });
     migrationReadiness = finalSweep?.migrationReadiness ?? null;
     if (finalSweep?.probe) {
       tipHeight = finalSweep.probe.tipHeight;
@@ -12174,6 +12195,18 @@ async function workAmoV8Metadata(
     workerReadiness,
     writesConfigured: WORK_AMO_V8_WRITES_CONFIGURED,
   };
+  workAmoV8ReadinessDiagnostics.set(payload, {
+    declarationEvidence: liveEvidenceReady
+      ? "live"
+      : persistentDeclarationEvidence
+        ? "persistent-latch"
+        : "unavailable",
+    readinessAudit: migrationReadiness ? "returned" : "missing",
+    readinessAuditEvidenceComplete:
+      migrationReadiness?.evidenceComplete ?? null,
+    readError: readinessDiagnostic.readError,
+    sweep: readinessDiagnostic.sweep,
+  });
   return payload;
 }
 
@@ -14016,6 +14049,10 @@ function workAmoV8PausedLogRecord(code, metadata, actions, context = {}) {
     protocolReady: metadata?.protocolReady ?? null,
     protocolWritesEnabled: metadata?.protocolWritesEnabled ?? null,
     writeAdmission: metadata?.writeAdmission ?? null,
+    readiness:
+      (metadata && typeof metadata === "object"
+        ? workAmoV8ReadinessDiagnostics.get(metadata)
+        : null) ?? null,
   };
 }
 
