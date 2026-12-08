@@ -603,6 +603,22 @@ not all 1,452 rows.
 production overlay, so this fix can reach the node as a one-file update with
 the same hash fences, drained restart and automatic restore.
 
+## Publication forecast for the 5eb858da501b rollback pair — 2026-12-08
+
+The live pair is release `5eb858da501b-20261208T004545Z` over rollback
+`c85ec47a20f8-20261207T144725Z`. The next publication would retire the outgoing
+rollback's archive group
+(`proofofwork-ui-release-c85ec47a20f8-20261207T144725Z.tgz` with its `.sha256`
+and `.provenance`) and the rollback root
+`proofofwork-www-pre-5eb858da501b-20261208T004545Z`. This candidate adds exactly
+this ordered pair to `deploy/audit30/ui-storage.py` and
+`deploy/publish/publication_admission.py`. The successor storage writer SHA-256
+is `7f1ac39c340ed7cb1feb2953c74ed197adb5fa0bfd3b5e461ce70a9b904b636f`;
+`deploy/audit30/ui-release-policy.py` admits it and keeps every historical
+writer hash. As before, this is not installation or deletion authority: the
+installed retention package must be upgraded first, and the retirement needs an
+owner decision at action time.
+
 ## Publication forecast for the c85ec47a20f8 rollback pair and overlay merge installs — 2026-12-07
 
 The live pair is release `c85ec47a20f8-20261207T144725Z` over rollback

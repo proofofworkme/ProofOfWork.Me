@@ -138,7 +138,10 @@ class PublicationAdmission(unittest.TestCase):
         self.assert_exact_rotation('11996fcd6b07-20261206T010816Z', '9b202c66062b-20261204T223002Z')
 
     def test_pending_rejection_logging_forecasts_only_the_exact_c85e_1199_rotation(self):
-        current, previous = 'c85ec47a20f8-20261207T144725Z', '11996fcd6b07-20261206T010816Z'
+        self.assert_exact_rotation('c85ec47a20f8-20261207T144725Z', '11996fcd6b07-20261206T010816Z')
+
+    def test_display_read_release_forecasts_only_the_exact_5eb8_c85e_rotation(self):
+        current, previous = '5eb858da501b-20261208T004545Z', 'c85ec47a20f8-20261207T144725Z'
         self.assert_exact_rotation(current, previous)
         storage = runpy.run_path(str(HERE.parent / 'audit30/ui-storage.py'))
         for pairs in (A['REVIEWED_RETIRED_PAIRS'], storage['REVIEWED_RETIRED_PAIRS']):
@@ -215,6 +218,7 @@ class PublicationAdmission(unittest.TestCase):
         self.assertIn('fe05646ea1dacfe008488b93ea21d925b4c749a07407b7007e88d44cf461f16b', reviewed)
         self.assertIn('1cc0466347e31e0d17bbd39eb179e61f7a93962cb16f6122c39d8c6fdd912714', reviewed)
         self.assertIn('196d2b93ecfa23c1df14e9bbabf4e49e402eae7fd21e1c04a99866c66c6179fd', reviewed)
+        self.assertIn('18437c21b9e60912324652c11f88ef40989427f1a7c91163392d5590cb8b3faf', reviewed)
 
     def test_storage_retired_scope_cannot_skip_the_exact_forecast_gate(self):
         for observed in (retired_observation(), successor_retired_observation(), b_a2_retired_observation()):

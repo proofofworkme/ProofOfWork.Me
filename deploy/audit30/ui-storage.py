@@ -1407,6 +1407,8 @@ REVIEWED_RETIRED_PAIRS = (
     ('11996fcd6b07-20261206T010816Z', '9b202c66062b-20261204T223002Z'),
     # Pending-rejection logging publication forecast for this predecessor pair only.
     ('c85ec47a20f8-20261207T144725Z', '11996fcd6b07-20261206T010816Z'),
+    # Display read and Growth axis publication forecast for this predecessor pair only.
+    ('5eb858da501b-20261208T004545Z', 'c85ec47a20f8-20261207T144725Z'),
 )
 RETIREMENT_BASE = '/var/backups/proofofwork-ui'
 RETIREMENT_EVIDENCE = RETIREMENT_BASE + '/cleanup-evidence/older-backup-retirement-6fd05dc1e04e'
