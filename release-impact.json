@@ -30,7 +30,8 @@
     "src/features/work-batch/workBatchSigning.test.mjs",
     "server/summary-build-api-base.test.mjs",
     "server/work-amo-v8-rejection-log.test.mjs",
-    "scripts/check-postgres-pool-resilience.test.mjs"
+    "scripts/check-postgres-pool-resilience.test.mjs",
+    "scripts/check-growth-display.test.mjs"
   ],
   "reviews": [
     {
@@ -224,7 +225,7 @@
         "accounting"
       ],
       "disposition": "affected",
-      "reason": "Log and Growth use accepted protocol events to attribute a confirmed larger List's liquidity and registry fees once. The ticket remains locked principal, and the sale consideration comes from frozen terms. Growth retains the existing AMO product and activity assumptions. Monthly log reconciliation and duplicate-stage storage measurements introduce no economic event, demand, fee or value; Growth accounting and generated reports are unchanged by this infrastructure repair. The indirect boot-completion evidence repair adds no economic record, product, demand or value; Growth assumptions, reports and exactly-once accounting are unchanged.",
+      "reason": "Log and Growth use accepted protocol events to attribute a confirmed larger List's liquidity and registry fees once. The ticket remains locked principal, and the sale consideration comes from frozen terms. Growth retains the existing AMO product and activity assumptions. Monthly log reconciliation and duplicate-stage storage measurements introduce no economic event, demand, fee or value; Growth accounting and generated reports are unchanged by this infrastructure repair. The indirect boot-completion evidence repair adds no economic record, product, demand or value; Growth assumptions, reports and exactly-once accounting are unchanged. The Growth chart axis and compact value text stay bounded at any magnitude; values and arithmetic are unchanged.",
       "evidence": [
         "server/proof-api.mjs",
         "server/db/proof-index-reader.mjs",
@@ -232,7 +233,9 @@
         "scripts/generate-current-growth.mjs",
         "scripts/check-index-recovery-behavior.mjs",
         "scripts/check-work-batch-growth.test.mjs",
-        "scripts/check-current-growth.test.mjs"
+        "scripts/check-current-growth.test.mjs",
+        "src/features/growth/growthDisplay.mjs",
+        "scripts/check-growth-display.test.mjs"
       ]
     },
     {

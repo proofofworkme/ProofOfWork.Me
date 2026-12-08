@@ -1,5 +1,5 @@
 import GrowthProductCoverage from "./features/growth/GrowthProductCoverage";
-import { growthMagnitude } from "./features/growth/growthDisplay.mjs";
+import { growthLogAxis, growthMagnitude } from "./features/growth/growthDisplay.mjs";
 import { ReviewDialog } from "./shared/components/ReviewDialog";
 import { ActionTransactionReview, type ActionReview } from "./shared/components/ActionTransactionReview";
 import { ActionRecoveryPanel } from "./shared/components/ActionRecoveryPanel";
@@ -47508,6 +47508,9 @@ function growthCompactNumber(value: number, decimals = 0) {
   if (!Number.isFinite(value)) {
     return "0";
   }
+  if (Math.abs(value) >= 1e15) {
+    return growthMagnitude(value);
+  }
 
   const units = [
     { label: "T", size: 1_000_000_000_000 },
@@ -47537,6 +47540,9 @@ function growthSats(value: number) {
 function growthUsd(value: number) {
   if (!Number.isFinite(value)) {
     return "$0";
+  }
+  if (Math.abs(value) >= 1e15) {
+    return `$${growthMagnitude(value)}`;
   }
 
   const units = [
@@ -48581,9 +48587,8 @@ function GrowthLineChart({
   const yValues = [
     ...modelPoints.map((row) => row.sats),
     ...visibleActualPoints.map((point) => point.sats),
-  ].filter((value) => value > 0);
-  const yMin = Math.max(1, Math.floor(Math.min(...yValues) * 0.72));
-  const yMax = Math.max(10_000_000, Math.ceil(Math.max(...yValues) * 1.2));
+  ];
+  const { max: yMax, min: yMin, ticks: yTicks } = growthLogAxis(yValues);
   const logMin = Math.log10(yMin);
   const logMax = Math.log10(yMax);
   const xFor = (years: number) =>
@@ -48596,10 +48601,6 @@ function GrowthLineChart({
     (1 -
       (Math.log10(Math.max(yMin, value)) - logMin) / (logMax - logMin || 1)) *
       plotHeight;
-  const yTicks = Array.from(
-    { length: Math.floor(logMax) - Math.floor(logMin) + 1 },
-    (_, index) => 10 ** (Math.floor(logMin) + index),
-  ).filter((tick) => tick >= yMin && tick <= yMax);
   const xTicks = [0, 1, 2, 5, 10];
 
   return (
@@ -48632,7 +48633,7 @@ function GrowthLineChart({
             y={yFor(tick) + 4}
             textAnchor="end"
           >
-            {growthCompactNumber(tick)}
+            {growthMagnitude(tick)}
           </text>
         </g>
       ))}
