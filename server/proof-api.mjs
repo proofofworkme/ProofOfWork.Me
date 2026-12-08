@@ -13997,6 +13997,28 @@ function workAmoV8RejectionLogRecord(decision, actions, context = {}) {
   };
 }
 
+// A broadcast the write gate refuses before its shape is judged logs which
+// readiness condition was false. Nothing here changes what is accepted.
+function workAmoV8PausedLogRecord(code, metadata, actions, context = {}) {
+  return {
+    ...context,
+    actions: (Array.isArray(actions) ? actions : []).map((action) => ({
+      action: action?.action,
+      listingId: action?.listingId,
+      tokenId: action?.tokenId,
+    })),
+    code,
+    reasonCode: metadata?.reasonCode ?? null,
+    activationReached: metadata?.activation?.reached ?? null,
+    activationTipVerified: metadata?.activation?.tipVerified ?? null,
+    evidenceComplete: metadata?.evidenceComplete ?? null,
+    listingWritesEnabled: metadata?.listingWritesEnabled ?? null,
+    protocolReady: metadata?.protocolReady ?? null,
+    protocolWritesEnabled: metadata?.protocolWritesEnabled ?? null,
+    writeAdmission: metadata?.writeAdmission ?? null,
+  };
+}
+
 function assertCanonicalWorkTransferAmounts(capacity, transfers, senderAddress) {
   let remaining = BigInt(capacity.transferableBalanceSubatoms);
   for (const transfer of [...transfers].sort(
@@ -14333,6 +14355,20 @@ async function assertWorkMarketplaceBroadcastAllowed(
       metadata?.activation?.reached !== true &&
       metadata?.activation?.tipVerified !== true
     ) {
+      console.warn(
+        "WORK_AMO_V8_BROADCAST_PAUSED",
+        JSON.stringify(
+          workAmoV8PausedLogRecord(
+            "WORK_AMO_V8_ACTIVATION_UNKNOWN",
+            metadata,
+            actions,
+            {
+              mints: workMintActions.length,
+              transfers: workTransferActions.length,
+            },
+          ),
+        ),
+      );
       const error = new Error(
         "WORK AMO V8 admission cannot prove whether the configured activation boundary has been reached; governed writes are paused.",
       );
@@ -14354,6 +14390,20 @@ async function assertWorkMarketplaceBroadcastAllowed(
           workMintActions.length > 0) &&
         !protocolReady
       ) {
+        console.warn(
+          "WORK_AMO_V8_BROADCAST_PAUSED",
+          JSON.stringify(
+            workAmoV8PausedLogRecord(
+              "WORK_AMO_V8_WRITES_PAUSED",
+              metadata,
+              actions,
+              {
+                mints: workMintActions.length,
+                transfers: workTransferActions.length,
+              },
+            ),
+          ),
+        );
         const error = new Error(
           "WORK AMO V8 writes are paused until exact declaration evidence, Q16 replay, current relational parity, and write admission are ready.",
         );
@@ -14371,6 +14421,20 @@ async function assertWorkMarketplaceBroadcastAllowed(
         (metadata?.protocolWritesEnabled !== true ||
           (newListingAttempt && metadata?.listingWritesEnabled !== true))
       ) {
+        console.warn(
+          "WORK_AMO_V8_BROADCAST_PAUSED",
+          JSON.stringify(
+            workAmoV8PausedLogRecord(
+              "WORK_AMO_V8_WRITES_PAUSED",
+              metadata,
+              actions,
+              {
+                mints: workMintActions.length,
+                transfers: workTransferActions.length,
+              },
+            ),
+          ),
+        );
         const error = new Error(
           "WORK AMO V8 governed writes are paused until exact declaration evidence, Q16 migration, canonical replay, current parity, and the explicit write gate are ready.",
         );

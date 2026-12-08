@@ -47,3 +47,39 @@ test("the log record carries code, reason, hint and shape checks only", () => {
   }
   assert.doesNotMatch(body, /saleAuthorization|signature|hex|address/iu);
 });
+
+test("every write-gate pause is logged with its readiness reason", () => {
+  const body = functionBody("assertWorkMarketplaceBroadcastAllowed");
+  assert.equal(body.match(/"WORK_AMO_V8_BROADCAST_PAUSED"/gu)?.length, 3);
+  for (const code of [
+    "WORK_AMO_V8_ACTIVATION_UNKNOWN",
+    "WORK_AMO_V8_WRITES_PAUSED",
+  ]) {
+    const thrown = [...body.matchAll(new RegExp(`code: "${code}"`, "gu"))];
+    assert.ok(thrown.length > 0, code);
+    for (const match of thrown) {
+      const before = body.slice(match.index - 1400, match.index);
+      const logged = before.lastIndexOf('"WORK_AMO_V8_BROADCAST_PAUSED"');
+      const created = before.lastIndexOf("const error = new Error(");
+      assert.ok(logged > 0 && created > logged, code);
+      assert.ok(before.slice(logged, created).includes(`"${code}",`), code);
+    }
+  }
+});
+
+test("the pause record carries readiness flags and no transaction data", () => {
+  const body = functionBody("workAmoV8PausedLogRecord");
+  for (const field of [
+    "reasonCode:",
+    "activationReached:",
+    "activationTipVerified:",
+    "evidenceComplete:",
+    "listingWritesEnabled:",
+    "protocolReady:",
+    "protocolWritesEnabled:",
+    "writeAdmission:",
+  ]) {
+    assert.ok(body.includes(field), field);
+  }
+  assert.doesNotMatch(body, /saleAuthorization|signature|hex|address/iu);
+});

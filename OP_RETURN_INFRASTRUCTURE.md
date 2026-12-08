@@ -523,6 +523,17 @@ events and public messages are unchanged. This identifies the next refusal; it
 does not repair the false rejection, and it takes effect only after the node
 runtime is updated.
 
+On 8 December at 04:43 UTC two AMO marketplace broadcasts were refused with the
+generic `WORK AMO V8 governed writes are paused` message and left no log line.
+That refusal comes from the write gate in `assertWorkMarketplaceBroadcastAllowed`,
+which runs before the shape check, while the node was catching up after a new
+block; the readiness condition that was false is not established. The gate now
+writes one `WORK_AMO_V8_BROADCAST_PAUSED` line for each of its three refusals
+(`WORK_AMO_V8_ACTIVATION_UNKNOWN` and both `WORK_AMO_V8_WRITES_PAUSED` sites),
+carrying the actions, the mint and transfer counts, `reasonCode` and the
+readiness flags it tested. Acceptance, status codes and public messages are
+unchanged, and it takes effect only after the node runtime is updated.
+
 ## AMO browse snapshot budget — 2026-12-07
 
 From 13:26:38 UTC on 7 December every rebuild of the verified AMO browsing
