@@ -11635,6 +11635,16 @@ function workAmoV8ReaderRefusalLabel(value) {
     : "";
 }
 
+// The reader discards a sound audit when the readiness epoch advances while
+// it runs. A forced gate read may repeat its whole sweep once for exactly
+// that refusal. Every fence runs again in full; nothing is carried over.
+function workAmoV8SweepMayRepeat(force, attempt, readerCode) {
+  return force === true && attempt === 1 && (
+    readerCode === "initial-epoch-changed" ||
+    readerCode === "audited-epoch-mismatch"
+  );
+}
+
 async function workAmoV8ExactReadinessSweep(
   network,
   expectedDeclaration,
@@ -11646,48 +11656,72 @@ async function workAmoV8ExactReadinessSweep(
     includeMempool: false,
     includeWorkerPublication: false,
   };
-  const before = await workAmoV8ExactLiveProbe(network);
-  const beforeKey = workAmoV8ExactLiveProbeKey(before, sweepKeyOptions);
-  if (!beforeKey) {
-    if (diagnostic) diagnostic.sweep = "live-probe-unavailable";
-    return null;
-  }
-  const migrationReadiness =
-    await proofIndexWorkPrecisionV2MigrationReadiness(
-      network,
-      expectedDeclaration,
-      {
-        force,
-        // Observation only: the reader names which of its checkpoint fences
-        // refused. The result and the gate's decision are not affected.
-        onUnavailable: (refusal) => {
-          if (!diagnostic) return;
-          diagnostic.readerCode = workAmoV8ReaderRefusalLabel(refusal?.code);
-          diagnostic.readerStage = workAmoV8ReaderRefusalLabel(refusal?.stage);
-        },
-      },
-    ).catch((error) => {
-      if (diagnostic) {
-        diagnostic.readError = errorSummary(error).slice(0, 240);
+  let repeatedAfter = "";
+  for (let attempt = 1; ; attempt += 1) {
+    let readerCode = "";
+    if (diagnostic) {
+      diagnostic.attempts = attempt;
+      diagnostic.readError = "";
+      diagnostic.readerCode = "";
+      diagnostic.readerStage = "";
+    }
+    const finish = (sweep, value) => {
+      if (diagnostic) diagnostic.sweep = sweep;
+      if (attempt > 1) {
+        // A repeat that succeeds logs no pause line, so record it here.
+        console.log(`WORK_AMO_V8_READINESS_SWEEP_REPEATED ${JSON.stringify({
+          repeatedAfter,
+          readerCode,
+          sweep,
+        })}`);
       }
-      return null;
-    });
-  const after = await workAmoV8ExactLiveProbe(network);
-  if (
-    workAmoV8ExactLiveProbeKey(after, sweepKeyOptions) !== beforeKey
-  ) {
-    if (diagnostic) diagnostic.sweep = "tip-or-worker-changed-during-read";
-    return null;
+      return value;
+    };
+    const before = await workAmoV8ExactLiveProbe(network);
+    const beforeKey = workAmoV8ExactLiveProbeKey(before, sweepKeyOptions);
+    if (!beforeKey) {
+      return finish("live-probe-unavailable", null);
+    }
+    const migrationReadiness =
+      await proofIndexWorkPrecisionV2MigrationReadiness(
+        network,
+        expectedDeclaration,
+        {
+          force,
+          // The reader names which of its checkpoint fences refused. The
+          // label never changes the result of that read.
+          onUnavailable: (refusal) => {
+            readerCode = workAmoV8ReaderRefusalLabel(refusal?.code);
+            if (!diagnostic) return;
+            diagnostic.readerCode = readerCode;
+            diagnostic.readerStage = workAmoV8ReaderRefusalLabel(refusal?.stage);
+          },
+        },
+      ).catch((error) => {
+        if (diagnostic) {
+          diagnostic.readError = errorSummary(error).slice(0, 240);
+        }
+        return null;
+      });
+    const after = await workAmoV8ExactLiveProbe(network);
+    if (
+      workAmoV8ExactLiveProbeKey(after, sweepKeyOptions) !== beforeKey
+    ) {
+      return finish("tip-or-worker-changed-during-read", null);
+    }
+    if (
+      !migrationReadiness &&
+      workAmoV8SweepMayRepeat(force, attempt, readerCode)
+    ) {
+      repeatedAfter = readerCode;
+      if (diagnostic) diagnostic.repeatedAfter = readerCode;
+      continue;
+    }
+    return finish(
+      migrationReadiness ? "complete" : "readiness-read-failed",
+      { migrationReadiness, probe: after },
+    );
   }
-  if (diagnostic) {
-    diagnostic.sweep = migrationReadiness
-      ? "complete"
-      : "readiness-read-failed";
-  }
-  return {
-    migrationReadiness,
-    probe: after,
-  };
 }
 
 function workAmoV8PersistentDeclarationEvidence(
@@ -11875,9 +11909,11 @@ async function workAmoV8Metadata(
   let declarationTx = null;
   let canonicalDeclarationHash = "";
   const readinessDiagnostic = {
+    attempts: 0,
     readError: "",
     readerCode: "",
     readerStage: "",
+    repeatedAfter: "",
     sweep: "not-run",
   };
   let workerReadiness = {
@@ -12226,9 +12262,11 @@ async function workAmoV8Metadata(
     readinessAudit: migrationReadiness ? "returned" : "missing",
     readinessAuditEvidenceComplete:
       migrationReadiness?.evidenceComplete ?? null,
+    attempts: readinessDiagnostic.attempts,
     readError: readinessDiagnostic.readError,
     readerCode: readinessDiagnostic.readerCode,
     readerStage: readinessDiagnostic.readerStage,
+    repeatedAfter: readinessDiagnostic.repeatedAfter,
     sweep: readinessDiagnostic.sweep,
   });
   return payload;

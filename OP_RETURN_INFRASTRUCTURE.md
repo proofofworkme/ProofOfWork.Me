@@ -570,6 +570,34 @@ a not-ready audit (`full-proof-not-ready`) is labelled too. The callback is
 observation only: the read, the single attempt, the reason code, the public
 payload and the gate's decision are unchanged.
 
+### One repeat of the gate sweep after an epoch refusal — 2026-12-09
+
+The first pause logged with the reader code, at 2026-12-09 23:04:17 UTC on a
+`list5`, read `readerCode: "initial-epoch-changed"`, `readerStage:
+"epoch-binding"`. The readiness epoch advances whenever a transaction commits
+a change to readiness-relevant rows, including the worker's routine pending
+state, and the forced audit takes about three seconds. A commit between the
+reader's first and last compact sample discards a sound audit, and the gate
+refused a valid write on that single attempt.
+
+A forced gate read (`force: true`) now repeats its whole sweep once when, and
+only when, the reader labelled the refusal `initial-epoch-changed` or
+`audited-epoch-mismatch` (`workAmoV8SweepMayRepeat`). The repeat is a complete
+sweep: its own live probe before, its own strict reader call, its own live
+probe after. Nothing from the first pass is reused, the reader is still called
+without epoch rebinding, and a second refusal of any kind is final. Other
+reader refusals, a thrown read, an unlabelled empty read, a changed tip or
+worker and every unforced read are never repeated. No reader fence, probe,
+expiry or admission rule is relaxed; a write that could not pass before cannot
+pass now.
+
+The `readiness` object gains `attempts` (1 or 2) and `repeatedAfter` (the
+first refusal's code, or empty). Because a repeat that succeeds logs no pause
+line, each repeat also logs one
+`WORK_AMO_V8_READINESS_SWEEP_REPEATED {repeatedAfter, readerCode, sweep}` line,
+which is the count of collisions the repeat absorbed. Cost: one more forced
+audit, about three seconds, on the affected request only.
+
 ## API terminated by a database restart — 2026-12-08
 
 At 06:24:36 UTC on 8 December the node's unattended package upgrade moved

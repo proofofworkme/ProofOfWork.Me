@@ -29,6 +29,7 @@ const functions = [
   "workQ16PendingMembershipSnapshotReady",
   "workAmoV8ExactLiveProbeKey",
   "workAmoV8ReaderRefusalLabel",
+  "workAmoV8SweepMayRepeat",
   "workAmoV8ExactReadinessSweep",
   "workAmoV8Metadata",
 ].map(sourceFunction).join("\n\n");
@@ -123,7 +124,7 @@ function readiness(overrides = {}) {
 
 function harness(options = {}) {
   const state = { now: NOW, ...options };
-  const calls = { reads: [], probes: 0, identities: 0, keys: 0, discovery: [], errors: [] };
+  const calls = { reads: [], probes: 0, identities: 0, keys: 0, discovery: [], errors: [], logs: [] };
   const stableReadiness = readiness();
   // Only I/O and protocol-module boundaries are fixtures. The tested metadata,
   // final sweep, probe keys, pending membership/expiry and single-flight are real.
@@ -135,7 +136,10 @@ function harness(options = {}) {
     calls,
     compareCanonicalUtf8: (a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)),
     sha256Hex: hash,
-    console: { error: (value) => calls.errors.push(String(value)) },
+    console: {
+      error: (value) => calls.errors.push(String(value)),
+      log: (value) => calls.logs.push(String(value)),
+    },
     errorSummary: (error) => error.message,
     freshDataUnavailableError: (message) => new Error(message),
     configuredWorkAmoV8Declaration: () => state.noDeclaration ? null : DECLARATION,
@@ -499,14 +503,15 @@ test("a forced gate read records why its readiness audit was unusable, beside th
   } });
   const readerCases = [
     ["epoch moved", refused("initial-epoch-changed", "epoch-binding"),
-      { readinessAudit: "missing", sweep: "readiness-read-failed",
+      { readinessAudit: "missing", sweep: "readiness-read-failed", attempts: 2,
+        repeatedAfter: "initial-epoch-changed",
         readerCode: "initial-epoch-changed", readerStage: "epoch-binding" }],
     ["not ready", refused("full-proof-not-ready", "result-proof", () => readiness({ parityReady: false })),
-      { readinessAudit: "returned", sweep: "complete",
+      { readinessAudit: "returned", sweep: "complete", attempts: 1, repeatedAfter: "",
         readerCode: "full-proof-not-ready", readerStage: "result-proof" }],
     ["free text", refused("SELECT secret FROM t; x".repeat(9), { stage: 1 }),
       { readinessAudit: "missing", readerCode: "", readerStage: "" }],
-    ["healthy", {}, { readinessAudit: "returned", readerCode: "", readerStage: "" }],
+    ["healthy", {}, { readinessAudit: "returned", readerCode: "", readerStage: "", attempts: 1, repeatedAfter: "" }],
   ];
   for (const [name, options, expected] of readerCases) {
     const h = harness(options);
@@ -520,4 +525,75 @@ test("a forced gate read records why its readiness audit was unusable, beside th
   }
   const long = harness({ onRead: () => { throw new Error("x".repeat(1000)); } });
   assert.equal(long.diagnostic(await long.run({ force: true })).readError.length, 240);
+});
+
+test("a forced gate read repeats its whole sweep once after an epoch refusal, and only then", async () => {
+  const refuseOn = (numbers, code, stage = "epoch-binding") => ({ onRead: (entry, _state, stable) => {
+    if (!numbers.includes(entry.number)) return stable;
+    entry.onUnavailable({ code, stage });
+    return null;
+  } });
+  const baseline = harness();
+  assert.equal((await baseline.run({ force: true })).ready, true);
+  assert.equal(baseline.calls.logs.length, 0);
+
+  for (const code of ["initial-epoch-changed", "audited-epoch-mismatch"]) {
+    const h = harness(refuseOn([1], code));
+    const result = await h.run({ force: true });
+    const diagnostic = h.diagnostic(result);
+    assert.equal(result.ready, true, code);
+    assert.equal(h.calls.reads.length, baseline.calls.reads.length + 1, code);
+    // The repeat takes its own probe before and after its own read.
+    assert.equal(h.calls.probes, baseline.calls.probes + 2, code);
+    assert.deepEqual(
+      [diagnostic.attempts, diagnostic.repeatedAfter, diagnostic.readerCode, diagnostic.sweep],
+      [2, code, "", "complete"], code);
+    assert.deepEqual(h.calls.logs, [
+      `WORK_AMO_V8_READINESS_SWEEP_REPEATED ${JSON.stringify({ repeatedAfter: code, readerCode: "", sweep: "complete" })}`,
+    ], code);
+  }
+
+  // A second refusal is final: never a third read.
+  const twice = harness(refuseOn([1, 2], "initial-epoch-changed"));
+  const refusedTwice = await twice.run({ force: true });
+  assert.equal(refusedTwice.ready, false);
+  assert.equal(twice.calls.reads.length, 2);
+  assert.equal(twice.diagnostic(refusedTwice).attempts, 2);
+  assert.equal(twice.calls.logs.length, 1);
+
+  // Other refusals, a thrown read and an unlabelled empty read are not repeated.
+  for (const options of [
+    refuseOn([1], "pending-witness-expired", "result-proof"),
+    refuseOn([1], "compact-contract-unavailable", "initial-compact"),
+    refuseOn([1], "read-exception", "full-audit"),
+    { onRead: () => null },
+    { onRead: () => { throw new Error("fixture audit deadline"); } },
+  ]) {
+    const h = harness(options);
+    const result = await h.run({ force: true });
+    assert.equal(result.ready, false);
+    assert.equal(h.calls.reads.length, 1);
+    assert.equal(h.diagnostic(result).attempts, 1);
+    assert.equal(h.diagnostic(result).repeatedAfter, "");
+    assert.equal(h.calls.logs.length, 0);
+  }
+
+  // An unforced read is never repeated.
+  const unforced = harness();
+  await unforced.run();
+  const unforcedRefused = harness(refuseOn([unforced.calls.reads.length], "initial-epoch-changed"));
+  assert.equal((await unforcedRefused.run()).ready, false);
+  assert.equal(unforcedRefused.calls.reads.length, unforced.calls.reads.length);
+  assert.equal(unforcedRefused.calls.logs.length, 0);
+
+  // The repeat is refused like any sweep when the tip moves during it.
+  const moved = harness({
+    ...refuseOn([1], "initial-epoch-changed"),
+    onProbe: (number) => probe(number === baseline.calls.probes + 2 ? { tipHash: hex("f") } : {}),
+  });
+  const movedResult = await moved.run({ force: true });
+  assert.equal(movedResult.ready, false);
+  assert.equal(moved.calls.reads.length, 2);
+  assert.equal(moved.diagnostic(movedResult).sweep, "tip-or-worker-changed-during-read");
+  assert.equal(moved.diagnostic(movedResult).attempts, 2);
 });

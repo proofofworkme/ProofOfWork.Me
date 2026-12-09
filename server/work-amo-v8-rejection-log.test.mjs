@@ -93,9 +93,11 @@ test("a pause names what was missing: declaration or readiness audit", () => {
     "declarationEvidence:",
     "readinessAudit:",
     "readinessAuditEvidenceComplete:",
+    "attempts:",
     "readError:",
     "readerCode:",
     "readerStage:",
+    "repeatedAfter:",
     "sweep:",
   ]) {
     assert.ok(stored.includes(field), field);
@@ -119,8 +121,19 @@ test("a failed readiness read is recorded, never silently dropped", () => {
   assert.match(sweep, /diagnostic\.readError = errorSummary\(error\)\.slice\(0, 240\)/u);
   // The reader's own refusal code is observed, and only as a fixed label.
   assert.match(sweep, /onUnavailable: \(refusal\) => \{/u);
-  assert.match(sweep, /diagnostic\.readerCode = workAmoV8ReaderRefusalLabel\(refusal\?\.code\)/u);
+  assert.match(sweep, /readerCode = workAmoV8ReaderRefusalLabel\(refusal\?\.code\)/u);
   assert.match(sweep, /diagnostic\.readerStage = workAmoV8ReaderRefusalLabel\(refusal\?\.stage\)/u);
+  // The sweep repeats at most once, only as the named rule allows, and each
+  // pass takes its own probes before and after its own read.
+  const rule = functionBody("workAmoV8SweepMayRepeat");
+  assert.match(rule, /force === true && attempt === 1 && \(/u);
+  assert.deepEqual(rule.match(/"[a-z-]+"/gu), ['"initial-epoch-changed"', '"audited-epoch-mismatch"']);
+  assert.equal(sweep.match(/workAmoV8SweepMayRepeat\(force, attempt, readerCode\)/gu)?.length, 1);
+  assert.equal(sweep.match(/\bcontinue;/gu)?.length, 1);
+  const loop = sweep.slice(sweep.indexOf("for (let attempt = 1; ; attempt += 1) {"));
+  assert.equal(loop.match(/await workAmoV8ExactLiveProbe\(network\)/gu)?.length, 2);
+  assert.ok(loop.indexOf("const before = await") < loop.indexOf("proofIndexWorkPrecisionV2MigrationReadiness("));
+  assert.ok(loop.indexOf("proofIndexWorkPrecisionV2MigrationReadiness(") < loop.indexOf("const after = await"));
   const metadata = functionBody("workAmoV8Metadata");
   assert.match(metadata, /\{ force, diagnostic: readinessDiagnostic \}/u);
   assert.ok(metadata.includes('"sweep-failed"'));
