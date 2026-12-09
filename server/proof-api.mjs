@@ -11627,6 +11627,14 @@ async function workAmoV8ExactLiveProbe(network) {
 // metadata object rather than inside it, so the public payload is unchanged.
 const workAmoV8ReadinessDiagnostics = new WeakMap();
 
+// A reader refusal code or stage is a short fixed label. Anything else is
+// logged as empty, so no free text can reach the pause record this way.
+function workAmoV8ReaderRefusalLabel(value) {
+  return typeof value === "string" && /^[a-z0-9-]{1,64}$/u.test(value)
+    ? value
+    : "";
+}
+
 async function workAmoV8ExactReadinessSweep(
   network,
   expectedDeclaration,
@@ -11648,7 +11656,16 @@ async function workAmoV8ExactReadinessSweep(
     await proofIndexWorkPrecisionV2MigrationReadiness(
       network,
       expectedDeclaration,
-      { force },
+      {
+        force,
+        // Observation only: the reader names which of its checkpoint fences
+        // refused. The result and the gate's decision are not affected.
+        onUnavailable: (refusal) => {
+          if (!diagnostic) return;
+          diagnostic.readerCode = workAmoV8ReaderRefusalLabel(refusal?.code);
+          diagnostic.readerStage = workAmoV8ReaderRefusalLabel(refusal?.stage);
+        },
+      },
     ).catch((error) => {
       if (diagnostic) {
         diagnostic.readError = errorSummary(error).slice(0, 240);
@@ -11857,7 +11874,12 @@ async function workAmoV8Metadata(
   let readinessCacheKey = "";
   let declarationTx = null;
   let canonicalDeclarationHash = "";
-  const readinessDiagnostic = { readError: "", sweep: "not-run" };
+  const readinessDiagnostic = {
+    readError: "",
+    readerCode: "",
+    readerStage: "",
+    sweep: "not-run",
+  };
   let workerReadiness = {
     era: "",
     finishedAt: "",
@@ -12205,6 +12227,8 @@ async function workAmoV8Metadata(
     readinessAuditEvidenceComplete:
       migrationReadiness?.evidenceComplete ?? null,
     readError: readinessDiagnostic.readError,
+    readerCode: readinessDiagnostic.readerCode,
+    readerStage: readinessDiagnostic.readerStage,
     sweep: readinessDiagnostic.sweep,
   });
   return payload;

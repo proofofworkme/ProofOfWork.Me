@@ -28,6 +28,7 @@ const functions = [
   "workQ16MempoolSnapshot",
   "workQ16PendingMembershipSnapshotReady",
   "workAmoV8ExactLiveProbeKey",
+  "workAmoV8ReaderRefusalLabel",
   "workAmoV8ExactReadinessSweep",
   "workAmoV8Metadata",
 ].map(sourceFunction).join("\n\n");
@@ -491,6 +492,31 @@ test("a forced gate read records why its readiness audit was unusable, beside th
     assert.equal(diagnostic.declarationEvidence, "live", name);
     assert.equal(name === "healthy", result.ready === true, name);
     assert.ok(!("readiness" in result) && !("readinessDiagnostic" in result), name);
+  }
+  const refused = (code, stage, value = null) => ({ onRead: (entry) => {
+    entry.onUnavailable({ code, stage });
+    return typeof value === "function" ? value() : value;
+  } });
+  const readerCases = [
+    ["epoch moved", refused("initial-epoch-changed", "epoch-binding"),
+      { readinessAudit: "missing", sweep: "readiness-read-failed",
+        readerCode: "initial-epoch-changed", readerStage: "epoch-binding" }],
+    ["not ready", refused("full-proof-not-ready", "result-proof", () => readiness({ parityReady: false })),
+      { readinessAudit: "returned", sweep: "complete",
+        readerCode: "full-proof-not-ready", readerStage: "result-proof" }],
+    ["free text", refused("SELECT secret FROM t; x".repeat(9), { stage: 1 }),
+      { readinessAudit: "missing", readerCode: "", readerStage: "" }],
+    ["healthy", {}, { readinessAudit: "returned", readerCode: "", readerStage: "" }],
+  ];
+  for (const [name, options, expected] of readerCases) {
+    const h = harness(options);
+    const result = await h.run({ force: true });
+    const diagnostic = h.diagnostic(result);
+    for (const [key, value] of Object.entries(expected)) {
+      assert.equal(diagnostic[key], value, `${name}: ${key}`);
+    }
+    assert.equal(name === "healthy", result.ready === true, name);
+    assert.ok(!("readerCode" in result) && !("readerStage" in result), name);
   }
   const long = harness({ onRead: () => { throw new Error("x".repeat(1000)); } });
   assert.equal(long.diagnostic(await long.run({ force: true })).readError.length, 240);

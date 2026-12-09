@@ -94,6 +94,8 @@ test("a pause names what was missing: declaration or readiness audit", () => {
     "readinessAudit:",
     "readinessAuditEvidenceComplete:",
     "readError:",
+    "readerCode:",
+    "readerStage:",
     "sweep:",
   ]) {
     assert.ok(stored.includes(field), field);
@@ -115,6 +117,10 @@ test("a failed readiness read is recorded, never silently dropped", () => {
     assert.ok(sweep.includes(`"${state}"`), state);
   }
   assert.match(sweep, /diagnostic\.readError = errorSummary\(error\)\.slice\(0, 240\)/u);
+  // The reader's own refusal code is observed, and only as a fixed label.
+  assert.match(sweep, /onUnavailable: \(refusal\) => \{/u);
+  assert.match(sweep, /diagnostic\.readerCode = workAmoV8ReaderRefusalLabel\(refusal\?\.code\)/u);
+  assert.match(sweep, /diagnostic\.readerStage = workAmoV8ReaderRefusalLabel\(refusal\?\.stage\)/u);
   const metadata = functionBody("workAmoV8Metadata");
   assert.match(metadata, /\{ force, diagnostic: readinessDiagnostic \}/u);
   assert.ok(metadata.includes('"sweep-failed"'));

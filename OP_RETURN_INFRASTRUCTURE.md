@@ -553,6 +553,23 @@ it timed out for this buy is likely and not established. Each
 beside the metadata object, so the public status payload, the reason code, the
 gate's decision and its single attempt are all unchanged.
 
+### Reader refusal code on the pause line — 2026-12-09
+
+A scan of 2026-12-08 and 2026-12-09 found four more pauses with
+`readinessAudit: "missing"`, `sweep: "readiness-read-failed"` and an empty
+`readError`. The readiness reader returns nothing without throwing from about
+ten checkpoint fences (for example `initial-epoch-changed` when the readiness
+epoch moves during the full audit, or `pending-witness-expired`), and the pause
+line could not say which. The reader already reports the fence through its
+`onUnavailable` callback; the gate's final sweep now passes that callback and
+the `readiness` object gains `readerCode` and `readerStage`. Each is kept only
+when it is a lowercase label of at most 64 characters, otherwise it is logged
+empty, so no error text, SQL or request data can enter the record this way.
+Both are empty when the reader returned a usable result. A reader that returns
+a not-ready audit (`full-proof-not-ready`) is labelled too. The callback is
+observation only: the read, the single attempt, the reason code, the public
+payload and the gate's decision are unchanged.
+
 ## API terminated by a database restart — 2026-12-08
 
 At 06:24:36 UTC on 8 December the node's unattended package upgrade moved
