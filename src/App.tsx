@@ -15,6 +15,7 @@ import type { PagesPublicationDraft, PagesDnsLinkRequest, PagesViewState, PagesB
 import type { CodeViewState } from "./features/code/CodeRoot";
 import type { CodeLocation, CodeSourceReference } from "./features/code/codeNavigation";
 import { BrowserWindow, type BrowserSession, type BrowserTemplateDraft } from "./features/browser/BrowserWindow";
+import { applyBrowserReferenceImages, type BrowserImageDataUrl } from "./features/browser/browserReferences";
 import { PowcatPublisher } from "./features/powcat/PowcatPublisher";
 import { outpoint as powcatOutpoint, signPowcatPayment, type PublishWallet } from "./features/powcat/powcatPublish";
 import { openPowcatJournal, readPowcatReservedInputs } from "./features/powcat/powcatJournal.mjs";
@@ -40840,9 +40841,10 @@ function browserStaticAttributeMarkup(
     .join("");
 }
 
-function browserStaticDocument(html: string) {
+function browserStaticDocument(html: string, referenceImages?: ReadonlyMap<string, BrowserImageDataUrl>) {
   const template = document.createElement("template");
   template.innerHTML = browserStaticStructuralShells(html);
+  if (referenceImages?.size) applyBrowserReferenceImages(template.content, referenceImages);
   sanitizeBrowserStaticFragment(template.content);
 
   const htmlShell = template.content.querySelector("pow-static-html");
@@ -40894,12 +40896,16 @@ function browserStaticDocument(html: string) {
   ].join("\n");
 }
 
-function BrowserPageFrame({ page }: { page: BrowserPage }) {
+function BrowserPageFrame({ page, referenceImages }: {
+  page: BrowserPage;
+  referenceImages?: ReadonlyMap<string, BrowserImageDataUrl>;
+}) {
+  const html = useMemo(() => browserStaticDocument(page.html, referenceImages), [page.html, referenceImages]);
   return (
     <iframe
       referrerPolicy="no-referrer"
       sandbox=""
-      srcDoc={browserStaticDocument(page.html)}
+      srcDoc={html}
       title={`${page.attachment.name} rendered from ${page.txid}`}
     />
   );
@@ -41008,6 +41014,7 @@ function BrowserApp({
     loadGenerationRef.current += 1;
     loadControllerRef.current?.abort();
     setLoading(false);
+    setPage(undefined);
     setNetwork(nextNetwork);
     setStatus({
       tone: "idle",
@@ -41057,7 +41064,7 @@ function BrowserApp({
           syncBrowserRoute("", network);
           setStatus({ tone: "idle", text: "Enter a ProofOfWork txid or .pow name to open a page." });
         }}
-        renderStaticPage={(currentPage) => <BrowserPageFrame page={currentPage} />}
+        renderStaticPage={(currentPage, referenceImages) => <BrowserPageFrame page={currentPage} referenceImages={referenceImages} />}
         explorerHref={(currentPage) => explorerTxUrl(currentPage.txid, currentPage.network)}
         editHref={(currentPage) => pagesTxUrl(currentPage.txid, currentPage.network)}
         createHref={appHref(PAGES_APP_URL, LOCAL_PAGES_APP_URL)}
@@ -41170,6 +41177,7 @@ function BrowserWorkspace({
     loadGenerationRef.current += 1;
     loadControllerRef.current?.abort();
     setLoading(false);
+    setPage(undefined);
     setNetwork(nextNetwork);
     setStatus({
       tone: "idle",
@@ -41192,7 +41200,7 @@ function BrowserWorkspace({
           setPage(undefined); setLoading(false);
           setStatus({ tone: "idle", text: "Enter a ProofOfWork txid or .pow name to open a page." });
         }}
-        renderStaticPage={(currentPage) => <BrowserPageFrame page={currentPage} />}
+        renderStaticPage={(currentPage, referenceImages) => <BrowserPageFrame page={currentPage} referenceImages={referenceImages} />}
         explorerHref={(currentPage) => explorerTxUrl(currentPage.txid, currentPage.network)}
         editHref={(currentPage) => pagesTxUrl(currentPage.txid, currentPage.network)}
         createHref={appHref(PAGES_APP_URL, LOCAL_PAGES_APP_URL)}

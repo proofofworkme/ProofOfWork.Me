@@ -1,11 +1,14 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowLeft, ArrowRight, ArrowUpRight, Code2, Copy, Download, Expand, Globe, Maximize2, Minimize2, Play, Plus, RefreshCw, Search, ShieldCheck, Square, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { ArrowLeft, ArrowRight, ArrowUpRight, Code2, Copy, Download, Expand, Globe, Link2, Maximize2, Minimize2, Play, Plus, RefreshCw, Search, ShieldCheck, Square, X } from "lucide-react";
 import { BrowserNetworkTabs } from "../../shared/components/BrowserNetworkTabs";
 import { browserAppDocument, browserDocumentTitle } from "./browserAppDocument";
+import { readBrowserReferenceImages } from "./browserReferenceAssets";
+import { collectBrowserReferences, type BrowserImageDataUrl, type BrowserImageReference } from "./browserReferences";
 
 type Network = "livenet" | "testnet" | "testnet4";
 type Entry = { target: string; network: Network };
 type Tab = { id: number; title: string; entries: Entry[]; index: number };
+type ImageRequest = { references: BrowserImageReference[] };
 export type BrowserTemplateDraft = { title: string; kicker: string; body: string };
 // Local navigation and unsent template fields only; no verified bytes or run permission.
 export type BrowserSession = { tabs: Tab[]; activeId: number; query: string; network: Network; expanded: boolean; template?: BrowserTemplateDraft };
@@ -20,7 +23,7 @@ type Props<T extends Page> = {
   normalizeTarget: (target: string) => string;
   onQueryChange: (query: string) => void; onNetworkChange: (network: Network) => void;
   onNavigate: (target: string, network: Network) => Promise<void>; onClear: () => void;
-  renderStaticPage: (page: T) => ReactNode;
+  renderStaticPage: (page: T, referenceImages?: ReadonlyMap<string, BrowserImageDataUrl>) => ReactNode;
   explorerHref: (page: T) => string; editHref: (page: T) => string;
   createHref: string; templateTools?: ReactNode;
   initialSession?: BrowserSession;
@@ -49,6 +52,37 @@ export function BrowserWindow<T extends Page>({ page, query, network, loading, e
   const entry = activeTab.entries[activeTab.index];
   const displayedPage = page && entry && page.network === network && sameEntry(entry, { target: targetOf(page), network: page.network }) ? page : undefined;
   const activeRuntime = displayedPage && runtime?.key === pageKey(displayedPage) ? runtime : undefined;
+  const referencePage = loading ? undefined : displayedPage;
+  const references = useMemo(
+    () => referencePage ? collectBrowserReferences(referencePage.html, document, normalizeTarget) : undefined,
+    [referencePage, normalizeTarget],
+  );
+  const imageReferences = references?.images;
+  const canReadImages = referencePage?.confirmed === true && network === "livenet";
+  const [requestedImages, setRequestedImages] = useState<ImageRequest>();
+  const imageRequest = canReadImages && requestedImages?.references === imageReferences ? requestedImages : undefined;
+  const [referenceAssets, setReferenceAssets] = useState<{
+    request: ImageRequest;
+    verified: ReadonlyMap<string, BrowserImageDataUrl>;
+  }>();
+  const verifiedImages = imageRequest && referenceAssets?.request === imageRequest ? referenceAssets.verified : undefined;
+  const readingImages = !!imageRequest && !verifiedImages;
+  useEffect(() => {
+    setReferenceAssets(undefined);
+    if (!imageRequest) return;
+    const controller = new AbortController();
+    let active = true;
+    const timeout = window.setTimeout(() => controller.abort(), 25_000);
+    void readBrowserReferenceImages(imageRequest.references, network, controller.signal).then(verified => {
+      window.clearTimeout(timeout);
+      if (active) setReferenceAssets({ request: imageRequest, verified });
+    });
+    return () => {
+      active = false;
+      controller.abort();
+      window.clearTimeout(timeout);
+    };
+  }, [imageRequest, network]);
   useEffect(() => { onSessionChange?.({ tabs, activeId, query, network, expanded }); },
     [tabs, activeId, query, network, expanded, onSessionChange]);
 
@@ -126,6 +160,15 @@ export function BrowserWindow<T extends Page>({ page, query, network, loading, e
     catch { setNotice("Clipboard unavailable. Select the source or download HTML."); }
   }
 
+  let imageStatus = "";
+  if (imageReferences?.length) {
+    if (!canReadImages) imageStatus = "Referenced images require a confirmed Mainnet page.";
+    else if (readingImages) imageStatus = "Verifying referenced images…";
+    else if (verifiedImages) imageStatus = verifiedImages.size
+      ? `${verifiedImages.size} of ${imageReferences.length} referenced images verified.`
+      : "Referenced images unavailable.";
+  }
+
   return <section ref={root} className={`browser-window${embedded ? " is-embedded" : ""}${expanded ? " is-expanded" : ""}`} aria-label="ProofOfWork Browser">
     <div className="browser-tabs-row"><div className="browser-tabs" role="tablist" aria-label="Browser tabs">{tabs.map(tab => <div className={`browser-tab${tab.id === activeId ? " is-active" : ""}`} key={tab.id}>
       <button type="button" role="tab" aria-selected={tab.id === activeId} tabIndex={tab.id === activeId ? 0 : -1} aria-controls="browser-current-page" onClick={() => selectTab(tab)} onKeyDown={event => {
@@ -154,8 +197,36 @@ export function BrowserWindow<T extends Page>({ page, query, network, loading, e
     </div>
     {notice ? <p className="browser-notice" role="status">{notice}</p> : null}
     {activeRuntime ? <p className="browser-run-note">Inline JavaScript runs locally. State lasts for this run. Wallet access and network requests are disabled.</p> : null}
+
+    {referencePage && references && (references.links.length > 0 || imageReferences?.length) ? <details className="browser-reference-card" key={targetOf(referencePage)}>
+        <summary>{references.links.length ? "Page links" : "Page images"}<Link2 size={16} aria-hidden="true" /></summary>
+        <div className="browser-inspector-content">
+          {references.links.length > 0 ? <ul className="browser-reference-links">
+            {references.links.map(link => link.kind === "pow"
+              ? <li key={link.target}><button type="button" className="browser-reference-link" onClick={() => {
+                navigate(link.target, referencePage.network);
+                root.current?.querySelector<HTMLInputElement>(".browser-address-input")?.focus({ preventScroll: true });
+              }}>
+                <span>{link.label || "Open ProofOfWork page"}</span><code>{link.target}</code>
+              </button></li>
+              : <li key={link.href}><a className="browser-reference-link" href={link.href} target="_blank" rel="noopener noreferrer">
+                <span>{link.label || "Open website"} <ArrowUpRight size={14} aria-hidden="true" /></span>
+                <code>{link.href}</code><span className="browser-reference-hint">Opens in a new tab</span>
+              </a></li>)}
+          </ul> : null}
+          {canReadImages && imageReferences?.length && !activeRuntime && verifiedImages?.size !== imageReferences.length
+            ? <button type="button" className="secondary small browser-reference-load" disabled={readingImages}
+                onClick={() => setRequestedImages({ references: imageReferences })}>
+                {verifiedImages ? "Retry referenced images" : "Load referenced images"}
+              </button> : null}
+          {imageStatus ? <p className="browser-reference-status" role="status">{imageStatus}</p> : null}
+          {references.linksLimited ? <p className="browser-reference-hint">More links are available in the HTML source.</p> : null}
+          {references.imagesLimited ? <p className="browser-reference-hint">Additional image references exceed the preview limit.</p> : null}
+        </div>
+      </details> : null}
+
     {displayedPage ? <div className="browser-page-grid" id="browser-current-page" role="tabpanel"><article className="browser-preview-card" aria-label={displayedPage.attachment.name}>
-      {activeRuntime ? <iframe key={activeRuntime.runId} title="Published Pages app" sandbox="allow-scripts" allow="camera 'none'; microphone 'none'; geolocation 'none'; payment 'none'; clipboard-read 'none'; clipboard-write 'none'; fullscreen 'none'; autoplay 'none'; display-capture 'none'" referrerPolicy="no-referrer" src={`/pages-runner.html#${encodeURIComponent(activeRuntime.html)}`} /> : renderStaticPage(displayedPage)}
+      {activeRuntime ? <iframe key={activeRuntime.runId} title="Published Pages app" sandbox="allow-scripts" allow="camera 'none'; microphone 'none'; geolocation 'none'; payment 'none'; clipboard-read 'none'; clipboard-write 'none'; fullscreen 'none'; autoplay 'none'; display-capture 'none'" referrerPolicy="no-referrer" src={`/pages-runner.html#${encodeURIComponent(activeRuntime.html)}`} /> : renderStaticPage(displayedPage, verifiedImages)}
     </article></div> : <div className="browser-new-tab" id="browser-current-page" role="tabpanel"><Globe size={38} aria-hidden="true" /><h2>{loading ? "Opening your page" : "The ProofOfWork web"}</h2><p>{loading ? "Verifying transaction bytes and confirmed name records." : "Open a .pow name or transaction ID. Run a published app when you’re ready."}</p></div>}
 
     {displayedPage ? <div className="browser-inspectors"><details className="browser-proof-card"><summary>Page evidence<ShieldCheck size={16} /></summary><div className="browser-inspector-content"><a className="secondary small link-button" href={explorerHref(displayedPage)} target="_blank" rel="noreferrer">View TX<ArrowUpRight size={14} /></a><dl>

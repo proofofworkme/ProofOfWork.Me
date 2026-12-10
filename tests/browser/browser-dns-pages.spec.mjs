@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { createHash } from "node:crypto";
 import * as bitcoin from "bitcoinjs-lib";
 import { createOwnerOutputCommitmentFixture } from "../fixtures/ownerOutputCommitment.mjs";
 import { dnsChildPageSnapshot } from "../fixtures/dnsChildPageSnapshot.mjs";
@@ -10,6 +11,10 @@ const HASH = "a".repeat(64);
 const PAGE = "b".repeat(64);
 const SECOND = "c".repeat(64);
 const LINK = "d".repeat(64);
+const IMAGE_TXID = "e".repeat(64);
+const PNG_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2ZfMAAAAASUVORK5CYII=";
+const PNG_BYTES = Buffer.from(PNG_BASE64, "base64");
+const PNG_HASH = createHash("sha256").update(PNG_BYTES).digest("hex");
 const EPOCH = { txid: HASH, protocolVout: 1, recordOrdinal: 0 };
 const HEIGHT = 970000;
 const ACTIVATION = 969998;
@@ -53,8 +58,15 @@ function pageTransaction(txid, { confirmed = true, html = true, sourceHtml } = {
       block_hash: confirmed ? HASH : undefined, block_time: 1791388800 } };
 }
 
+function linkedImage(txid, overrides = {}) {
+  return { txid, network: "livenet", confirmed: true, name: "pixel.png", mime: "image/png",
+    size: PNG_BYTES.length, fileHash: PNG_HASH, partTxids: [HASH],
+    blockHeight: HEIGHT - 2, blockHash: HASH, bytes: PNG_BYTES, ...overrides };
+}
+
 async function fixture(page) {
-  const state = { dns: dnsSnapshot(), requests: [], writes: [], external: [], pageOptions: {}, gate: null };
+  const state = { dns: dnsSnapshot(), requests: [], writes: [], external: [], pageOptions: {}, gate: null,
+    pages: new Map(), assets: new Map(), assetRequests: [] };
   fixtureStates.set(page, state);
   await page.addInitScript(() => {
     if (window !== window.top) return;
@@ -77,9 +89,23 @@ async function fixture(page) {
       if (state.gate?.kind === "dns") await state.gate.promise;
       return route.fulfill({ contentType: "application/json", body: JSON.stringify(response) }).catch(() => {});
     }
+    const linker = url.pathname.match(/^\/api\/v1\/powcat\/([a-f0-9]{64})$/u)?.[1];
+    if (linker) {
+      const download = url.searchParams.has("download");
+      state.assetRequests.push({ txid: linker, download, fromBrowser: route.request().frame() === page.mainFrame() });
+      const file = state.assets.get(linker);
+      if (!file) return route.fulfill({ status: 404, json: { error: "Unknown linked file" } });
+      const { bytes, ...metadata } = file;
+      if (download) {
+        if (state.gate?.kind === "asset" && state.gate.txid === linker) await state.gate.promise;
+        return route.fulfill({ contentType: "application/octet-stream", body: bytes }).catch(() => {});
+      }
+      expect(url.searchParams.get("fresh")).toBe("1");
+      return route.fulfill({ json: metadata });
+    }
     const txid = url.pathname.match(/^\/api\/v1\/tx\/([a-f0-9]{64})$/u)?.[1];
     if (txid) {
-      const response = pageTransaction(txid, state.pageOptions);
+      const response = pageTransaction(txid, state.pages.get(txid) ?? state.pageOptions);
       if (state.gate?.kind === "page" && txid === PAGE) await state.gate.promise;
       return route.fulfill({ contentType: "application/json", body: JSON.stringify({ tx: response }) }).catch(() => {});
     }
@@ -293,9 +319,167 @@ test("Unsupported names and non-Mainnet DNS never request domain content", async
   expect(state.requests.some(url => url.pathname.startsWith("/api/v1/dns/"))).toBe(false);
 });
 
+async function openPageReferences(page, title = "Page links") {
+  const summary = page.locator("summary").filter({ hasText: title });
+  const details = page.locator("details").filter({ has: summary });
+  if (await details.getAttribute("open") === null) await summary.click();
+  return details;
+}
+
+for (const route of ["/?browser=1", "/?folder=browser"]) {
+  test(`Phase 1 enables verified page links and static images in ${route}`, async ({ page }) => {
+    const state = await fixture(page);
+    const sourceHtml = `<!doctype html><html><body><h1>Hybrid page</h1>
+      <a href="pow://${SECOND}">Open transaction</a>
+      <a href="pow://alice.pow">Open .pow page</a>
+      <a href="https://example.invalid/reader?ref=page">External reader</a>
+      <a href="https://author@example.invalid/reader">Credentialed link</a>
+      <img id="verified-image" alt="Verified pixel" src="pow://${IMAGE_TXID}?sha256=${PNG_HASH}">
+      <img id="remote-image" alt="Remote pixel" src="https://example.invalid/image.png">
+      <script>document.body.dataset.executed = "yes"</script></body></html>`;
+    state.pages.set(PAGE, { sourceHtml });
+    state.dns = dnsSnapshot("alice.pow", SECOND);
+    state.assets.set(IMAGE_TXID, linkedImage(IMAGE_TXID));
+
+    await page.goto(route);
+    await search(page, PAGE);
+    await expectPage(page, "Hybrid page");
+    const frame = page.frameLocator(".browser-preview-card iframe");
+    await expect(frame.locator("body")).toHaveAttribute("inert", "");
+    await expect(frame.locator('a').filter({ hasText: "Open transaction" })).not.toHaveAttribute("href", /./u);
+    const image = frame.locator("#verified-image");
+    const links = await openPageReferences(page);
+    await expect(image).not.toHaveAttribute("src", /./u);
+    expect(state.assetRequests).toEqual([]);
+    await links.getByRole("button", { name: "Load referenced images", exact: true }).click();
+    await expect(image).toHaveAttribute("src", /^data:image\/png;base64,/u);
+    await expect.poll(() => image.evaluate(node => node.naturalWidth)).toBe(1);
+    await expect(frame.locator("#remote-image")).not.toHaveAttribute("src", /./u);
+    expect(state.assetRequests).toEqual([
+      { txid: IMAGE_TXID, download: false, fromBrowser: true },
+      { txid: IMAGE_TXID, download: true, fromBrowser: true },
+    ]);
+    expect(await page.locator(".browser-source-card pre").textContent()).toBe(sourceHtml);
+    expect(state.requests.some(url => url.pathname.endsWith(`/tx/${SECOND}`) || url.pathname.endsWith("/dns/alice"))).toBe(false);
+
+    const outbound = links.getByRole("link", { name: /External reader/u });
+    await expect(outbound).toHaveAttribute("href", "https://example.invalid/reader?ref=page");
+    await expect(outbound).toHaveAttribute("target", "_blank");
+    await expect(links.getByText("Credentialed link", { exact: true })).toHaveCount(0);
+    await links.getByRole("button", { name: /Open transaction/u }).click();
+    await expectPage(page, "Updated page");
+    await expect(page.getByLabel("Transaction ID or .pow name", { exact: true })).toHaveValue(SECOND);
+    await expect(page.locator(".browser-proof-card")).toContainText(SECOND);
+
+    await page.getByRole("button", { name: "Back", exact: true }).click();
+    await expectPage(page, "Hybrid page");
+    const restoredLinks = await openPageReferences(page);
+    await expect(image).not.toHaveAttribute("src", /./u);
+    await expect(restoredLinks.getByRole("button", { name: "Load referenced images", exact: true })).toBeEnabled();
+    expect(state.assetRequests).toHaveLength(2);
+    await restoredLinks.getByRole("button", { name: /Open \.pow page/u }).click();
+    await expectPage(page, "Updated page");
+    await expect(page.getByLabel("Transaction ID or .pow name", { exact: true })).toHaveValue("alice.pow");
+    await expect(page.locator(".browser-proof-card")).toContainText(LINK);
+    expect(state.requests.some(url => url.pathname === "/api/v1/dns/alice")).toBe(true);
+    expect(state.external).toEqual([]);
+  });
+}
+
+test("Phase 1 omits pin-mismatched, corrupted, pending and unsupported linked images", async ({ page }) => {
+  const state = await fixture(page);
+  const invalid = [
+    { txid: "1".repeat(64), digest: HASH, overrides: {} },
+    { txid: "2".repeat(64), digest: PNG_HASH, overrides: { bytes: Buffer.alloc(PNG_BYTES.length) } },
+    { txid: "3".repeat(64), digest: PNG_HASH, overrides: { confirmed: false } },
+    { txid: "4".repeat(64), digest: PNG_HASH, overrides: { mime: "image/svg+xml" } },
+  ];
+  for (const item of invalid) state.assets.set(item.txid, linkedImage(item.txid, item.overrides));
+  const images = invalid.map(({ txid, digest }) => `<img alt="Linked image" src="pow://${txid}?sha256=${digest}">`).join("");
+  state.pageOptions = { sourceHtml: `<!doctype html><html><body><h1>Unavailable images</h1>${images}</body></html>` };
+  await page.goto(`/?browser=1&txid=${PAGE}`);
+  await expectPage(page, "Unavailable images");
+
+  const references = await openPageReferences(page, "Page images");
+  expect(state.assetRequests).toEqual([]);
+  await references.getByRole("button", { name: "Load referenced images", exact: true }).click();
+  await expect(references.locator(".browser-reference-status")).toHaveText("Referenced images unavailable.");
+  const frame = page.frameLocator(".browser-preview-card iframe");
+  await expect(frame.locator("img[src]")).toHaveCount(0);
+  expect(state.assetRequests.filter(request => !request.download).map(request => request.txid).sort()).toEqual(invalid.map(item => item.txid));
+  expect(state.assetRequests.filter(request => request.download).map(request => request.txid)).toEqual([invalid[1].txid]);
+  expect(state.assetRequests.every(request => request.fromBrowser)).toBe(true);
+});
+
+test("Phase 1 opens pending HTML without fetching its linked images", async ({ page }) => {
+  const state = await fixture(page);
+  state.pageOptions = { confirmed: false, sourceHtml: `<!doctype html><html><body><h1>Pending hybrid page</h1>
+    <img alt="Linked image" src="pow://${IMAGE_TXID}?sha256=${PNG_HASH}"></body></html>` };
+  state.assets.set(IMAGE_TXID, linkedImage(IMAGE_TXID));
+  await page.goto(`/?browser=1&txid=${PAGE}`);
+  await expectPage(page, "Pending hybrid page");
+  await expect(page.locator(".browser-proof-card")).toContainText("Pending");
+  await expect(page.frameLocator(".browser-preview-card iframe").locator("img[src]")).toHaveCount(0);
+  await expect(page.getByText("Load referenced images", { exact: true })).toHaveCount(0);
+  expect(state.assetRequests).toEqual([]);
+});
+
+test("Phase 1 clears verified pages and image authorization when switching networks", async ({ page }) => {
+  const state = await fixture(page);
+  state.pageOptions = { sourceHtml: `<!doctype html><html><body><h1>Hybrid page</h1>
+    <img alt="Linked image" src="pow://${IMAGE_TXID}?sha256=${PNG_HASH}"></body></html>` };
+  state.assets.set(IMAGE_TXID, linkedImage(IMAGE_TXID));
+  await page.goto(`/?browser=1&txid=${PAGE}`);
+  await expectPage(page, "Hybrid page");
+  const references = await openPageReferences(page, "Page images");
+  await references.getByRole("button", { name: "Load referenced images", exact: true }).click();
+  await expect(page.frameLocator(".browser-preview-card iframe").locator("img")).toHaveAttribute("src", /^data:/u);
+
+  const network = page.getByLabel("Browser ProofOfWork network", { exact: true });
+  await network.selectOption("testnet4");
+  await expect(page.locator(".browser-page-grid")).toHaveCount(0);
+  await network.selectOption("livenet");
+  await expect(page.locator(".browser-page-grid")).toHaveCount(0);
+  expect(state.assetRequests).toHaveLength(2);
+
+  await search(page, PAGE);
+  await expectPage(page, "Hybrid page");
+  await expect(page.frameLocator(".browser-preview-card iframe").locator("img[src]")).toHaveCount(0);
+  expect(state.assetRequests).toHaveLength(2);
+});
+
+test("Phase 1 cancels pending image bytes when a native link leaves the page", async ({ page }) => {
+  const state = await fixture(page);
+  state.pages.set(PAGE, { sourceHtml: `<!doctype html><html><body><h1>Hybrid page</h1>
+    <a href="pow://${SECOND}">Open transaction</a>
+    <img alt="Linked image" src="pow://${IMAGE_TXID}?sha256=${PNG_HASH}"></body></html>` });
+  state.assets.set(IMAGE_TXID, linkedImage(IMAGE_TXID));
+  let release;
+  state.gate = { kind: "asset", txid: IMAGE_TXID, promise: new Promise(resolve => { release = resolve; }) };
+  let canceled = false;
+  page.on("requestfailed", request => {
+    const url = new URL(request.url());
+    if (url.pathname.endsWith(`/powcat/${IMAGE_TXID}`) && url.searchParams.has("download")) canceled = true;
+  });
+  try {
+    await page.goto(`/?folder=browser&txid=${PAGE}`);
+    await expectPage(page, "Hybrid page");
+    const links = await openPageReferences(page);
+    expect(state.assetRequests).toEqual([]);
+    await links.getByRole("button", { name: "Load referenced images", exact: true }).click();
+    await expect.poll(() => state.assetRequests.some(request => request.download)).toBe(true);
+    await links.getByRole("button", { name: /Open transaction/u }).click();
+    await expectPage(page, "Updated page");
+    await expect.poll(() => canceled).toBe(true);
+    await expect(page.frameLocator(".browser-preview-card iframe").locator("img")).toHaveCount(0);
+  } finally {
+    release();
+  }
+});
+
 const COUNTER_HTML = `<!doctype html><html><head><title>Proof counter</title></head><body>
 <h1>Proof counter</h1><button id="add">Add proof</button><output id="counter">0</output><pre id="scope"></pre>
-<img id="embedded" alt="Embedded proof" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2ZfMAAAAASUVORK5CYII=">
+<img id="embedded" alt="Embedded proof" src="data:image/png;base64,${PNG_BASE64}">
 <script>let count=0; document.getElementById('add').onclick=()=>document.getElementById('counter').textContent=String(++count);
 const evidence={wallet:typeof window.unisat};
 try{parent.document.body.dataset.browserEscape='yes';evidence.parent='exposed'}catch{evidence.parent='blocked'}

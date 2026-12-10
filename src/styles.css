@@ -9674,6 +9674,45 @@ html
 .browser-window summary > svg { float: right; }
 .browser-window details[open] > summary { color: var(--text); }
 .browser-inspector-content { border-top: 1px solid var(--border); min-width: 0; padding: 14px; }
+.browser-reference-card {
+  background: var(--surface-soft);
+  border-bottom: 1px solid var(--border);
+  min-width: 0;
+}
+.browser-reference-links {
+  display: grid;
+  gap: 8px;
+  list-style: none;
+  margin: 0;
+  max-height: min(240px, 35dvh);
+  overflow-y: auto;
+  padding: 0;
+}
+.browser-reference-card .browser-reference-link {
+  align-items: start;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text);
+  display: grid;
+  font-size: .875rem;
+  gap: 4px;
+  min-height: 44px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  padding: 8px 12px;
+  text-align: left;
+  text-decoration: none;
+  white-space: normal;
+  width: 100%;
+}
+.browser-reference-card .browser-reference-link:hover { border-color: var(--border-interactive); }
+.browser-reference-link svg { vertical-align: middle; }
+.browser-reference-link code { font: .75rem/1.5 var(--font-mono, monospace); }
+.browser-reference-load { min-height: 44px; }
+.browser-reference-links + .browser-reference-load { margin-top: 8px; }
+.browser-reference-hint, .browser-reference-status { color: var(--muted); font-size: .75rem; }
+.browser-reference-card p { margin: 8px 0 0; }
 .browser-window .browser-proof-card dl { display: grid; gap: 8px; margin-top: 12px; }
 .browser-window .browser-proof-card dl div { align-items: baseline; display: grid; gap: 12px; grid-template-columns: 100px minmax(0, 1fr); }
 .browser-window .browser-proof-card dd { color: var(--text); font: .78rem/1.5 var(--font-mono, monospace); margin: 0; overflow-wrap: anywhere; }

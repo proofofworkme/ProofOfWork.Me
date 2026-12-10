@@ -589,6 +589,7 @@ discovery, and replay rules.
 - Previews images, PDFs, audio, video, text, Markdown, JSON, and code files directly in the app, with copy support for text/code content.
 - Adds a standalone public Desktop app that searches any ProofOfWork address or confirmed ProofOfWork ID and displays/previews confirmed public attachments without a wallet connection.
 - Adds a standalone public Browser app that loads a txid, renders HTML from a message body or verified `text/html` attachment in a sandbox, and exposes a Computer-native HTML template.
+- Browser and Computer expose authored transaction, `.pow`, and HTTPS links through **Page links**. The static viewer can display hash-pinned raster images from confirmed linked Files. [Pages reference syntax](PAGES.md#browser-page-links-and-images)
 - Keeps wallet signing outside Browser-rendered HTML pages.
 - Exposes Browser as a first-class Computer sidebar workspace, so HTML pages are part of the ProofOfWork Computer and not only a standalone subdomain.
 - Adds the Pages authoring surface and Computer workspace for

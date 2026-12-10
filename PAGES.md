@@ -98,6 +98,37 @@ runner. Publishing or resolving a name never grants execution or signing
 authority. Browser tabs, navigation, history, reload and network changes stop
 execution; returning to a page requires new verification and an explicit run.
 
+## Browser page links and images
+
+Authors can use `<a href="pow://<txid>">` to link to another HTML transaction or
+`<a href="pow://alice.pow">` to link to a confirmed root or active one-level child
+name. Standalone Browser and Computer Browser show supported destinations in
+their **Page links** controls outside the rendered document. Transaction links
+stay on the selected network and use the existing HTML transaction reader.
+Mainnet name links resolve again through the confirmed DNS page-link reader.
+Ordinary HTTPS links show their destination and open a separate browser tab on
+user action. Browser lists up to 24 distinct destinations per page.
+
+Use `<img src="pow://<linker-txid>?sha256=<file-sha256>" alt="…">` in a confirmed
+Mainnet page to reference a confirmed Mainnet file published with
+[Chain Content](CHAIN_CONTENT.md). Readers select **Load referenced images**
+in **Page links**, or in **Page images** when the page has only image
+references. Browser starts the linked-file reads on that action. It checks the
+exact linker and declared SHA-256 against first-party proof metadata, then
+verifies returned bytes and size. Browser can display PNG, JPEG, GIF, WebP,
+and AVIF. It checks up to six distinct referenced images and fills up to 12
+image placements per page. Each file can be up to 256 KiB. Invalid, pending,
+unavailable, detached, oversized, or mismatched files leave the image
+unavailable.
+
+Browser resolves images outside the static sandbox and passes only verified
+image data to the inert frame. A new page or network requires a fresh choice to
+load referenced images. The original HTML remains available for evidence,
+copying, downloading, and editing in Pages. Inline scripts, stylesheets and
+external media cannot be loaded through this reference mechanism. The existing
+Run app sandbox still has no parent API, network, storage, or wallet authority.
+Opening references creates no transaction, fee, or additional Growth value.
+
 ## Publication through Mail
 
 **Review publication** stages the exact draft HTML in the existing Mail

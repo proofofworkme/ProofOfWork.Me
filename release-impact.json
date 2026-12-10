@@ -1,57 +1,125 @@
 {
   "format": "pow-upgrade-impact-v1",
-  "upgrade": "work-amo-expanded-liquidity",
-  "liveCheck": "scripts/check-amo-liquidity-live.mjs",
+  "upgrade": "browser-verified-page-references",
+  "liveCheck": "scripts/check-browser-references-live.mjs",
   "ciTests": [
-    "scripts/check-amo-expanded-liquidity-replay.test.mjs",
-    "scripts/check-amo-private-staging.test.mjs",
-    "scripts/check-amo-standby-policy.test.mjs",
-    "scripts/check-amo-shadow-core-gateway.test.mjs",
-    "server/permission-verification-store.test.mjs",
-    "server/db/permission-reader.test.mjs",
-    "server/db/work-batch-reader.test.mjs",
-    "server/db/work-mail-batch-reader.test.mjs",
-    "scripts/complete-token-history-pages.test.mjs",
-    "server/work-amo-v8-metadata-readiness.test.mjs",
-    "server/amo-browse-snapshot.test.mjs",
-    "server/marketplace-authority-read.test.mjs",
-    "src/features/marketplace/marketplaceBrowse.test.mjs",
-    "scripts/check-work-batch-growth.test.mjs",
-    "scripts/check-current-growth.test.mjs",
+    "scripts/check-upgrade-impact.test.mjs",
+    "scripts/check-dns-page-links.test.mjs",
+    "scripts/check-dns-page-links-raw.test.mjs",
+    "server/dns-page-link-discovery.test.mjs",
+    "src/shared/protocol/dnsSubdomainPages.test.mjs",
+    "server/powcat1.test.mjs",
+    "server/powcat-reader.test.mjs",
+    "src/shared/protocol/powcatMail.test.mjs",
+    "scripts/check-powcat-live.test.mjs",
     "server/search-projection.test.mjs",
-    "server/work-wallet-capacity.test.mjs",
-    "scripts/check-jobs-work-capacity.test.mjs",
-    "scripts/check-boost-tip-work-capacity.test.mjs",
-    "scripts/check-code-client.test.mjs",
-    "scripts/check-pay-client.test.mjs",
-    "scripts/check-ui-monthly-rotation.test.mjs",
-    "scripts/check-ui-boot-completion.test.mjs",
-    "scripts/build-work-amo-expanded-liquidity-declaration.test.mjs",
-    "src/features/work-batch/workBatchSigning.test.mjs",
-    "server/summary-build-api-base.test.mjs",
-    "server/work-amo-v8-rejection-log.test.mjs",
-    "scripts/check-postgres-pool-resilience.test.mjs",
-    "scripts/check-growth-display.test.mjs"
+    "scripts/check-current-growth.test.mjs",
+    "scripts/check-linked-growth-live.test.mjs",
+    "scripts/check-seo-metadata.test.mjs"
   ],
   "reviews": [
     {
       "targets": [
-        "marketplace",
+        "browser",
         "computer",
-        "desktop",
         "nft"
       ],
       "disposition": "affected",
-      "reason": "Standalone AMO and the Computer marketplace workspace browse two WORK books at the existing endpoint. Signed face and frozen terms determine membership. Counts, continuation, exact listing lookup and the visible page follow the selected face across the complete snapshot. The live regression compares the canonical parent across Token, WORK and Growth and verifies Marketplace\u2019s immediate child against its returned listing evidence. Desktop and NFT use the shared Computer build. Private staging must reproduce every managed surface, including the transitive compatibility assets used by Marketplace and Pay. The AMO browse snapshot's byte and node budgets now admit a complete book at its 5,000-listing row limit; the earlier 32 MiB budget refused the 1,452-listing book on 7 December and browsing returned 503. No route, response shape or UI source changes. The one-file node update tool additionally accepts server/amo-browse-snapshot.mjs so this fix installs with the existing hash fences, drained restart and automatic restore.",
+      "reason": "The standalone Browser and Computer Browser use the same first-party controls for txid, .pow and HTTPS links. Confirmed Mainnet HTML can display bounded raster image data from a Mainnet powcat1 linker with a pinned SHA-256. The reader selects Load referenced images to start verification before Browser passes passive data into the inert frame. A network change clears the prior page and cancels its pending reference reads. Source, permissions and Run app retain their existing behavior. The NFT compatibility bundle mirrors Computer byte for byte. The local regression exercises both entry points with deterministic records. The live gate checks the historical welcome transaction from the live API and exercises link and reader-initiated image rendering from the deployed bundles with isolated read-only fixtures.",
       "evidence": [
-        "src/App.tsx",
-        "scripts/check-marketplace-regressions.mjs",
-        "scripts/ledger-audit-snapshot.mjs",
-        "server/marketplace-authority-read.test.mjs",
-        "server/amo-browse-snapshot.test.mjs",
-        "src/features/marketplace/marketplaceBrowse.test.mjs",
-        "tests/browser/amo-browse.spec.mjs",
-        "scripts/check-amo-direct-stage-design.py"
+        "tests/browser/browser-dns-pages.spec.mjs",
+        "tests/browser/computer-layouts.spec.mjs",
+        "scripts/check-browser-references-live.mjs",
+        "deploy/publish/check-ui-release.test.py"
+      ]
+    },
+    {
+      "targets": [
+        "landing"
+      ],
+      "disposition": "compatible",
+      "reason": "Browser already has its homepage product card, shared Utility menu and Computer launcher item. The upgrade uses the same product, icon, title, metadata, host and navigation entry points. The rendered homepage card and product directory remain part of the release check.",
+      "evidence": [
+        "tests/browser/seo.spec.mjs",
+        "tests/browser/product-interface.spec.mjs",
+        "tests/browser/computer-layouts.spec.mjs",
+        "scripts/check-browser-references-live.mjs"
+      ]
+    },
+    {
+      "targets": [
+        "desktop",
+        "files",
+        "mail"
+      ],
+      "disposition": "compatible",
+      "reason": "The historical Browser welcome body at 8c2fd17b10a6550896035b9f725054d3c6e10c314911808d8f7aaa2955c3015b remains exact and browsable. Existing Mail review and the Files publisher produce the same authored PWM HTML, powcat1 parts and linker records. Selecting a displayed reference consumes those records without creating a new attachment, delivery or fee. Existing Mail and Files and public Desktop continue to show the original bytes and publication state.",
+      "evidence": [
+        "tests/browser/desktop-welcome-ui.spec.mjs",
+        "tests/browser/powcat-files-mail.spec.mjs",
+        "tests/browser/pages.spec.mjs",
+        "scripts/check-browser-references-live.mjs"
+      ]
+    },
+    {
+      "targets": [
+        "pages",
+        "dns"
+      ],
+      "disposition": "compatible",
+      "reason": "Standalone Pages and Computer Pages import, edit and publish exact HTML through ordinary Mail review and keep their existing preview behavior. DNS owner actions, confirmed root and one-level child resolution and their activation gates retain their existing canonical readers. Following an authored .pow name repeats existing Browser resolution and never grants authority to change the name.",
+      "evidence": [
+        "tests/browser/pages.spec.mjs",
+        "tests/browser/advanced-dns.spec.mjs",
+        "tests/browser/browser-dns-pages.spec.mjs",
+        "server/dns-page-link-discovery.test.mjs",
+        "src/shared/protocol/dnsSubdomainPages.test.mjs"
+      ]
+    },
+    {
+      "targets": [
+        "wire",
+        "indexer",
+        "api",
+        "backfill-reorg"
+      ],
+      "disposition": "compatible",
+      "reason": "Publication, signing, relay and admission keep existing PWM HTML and powcat1 records. The indexer and checkpointed tx, DNS and powcat endpoints need no new parser, schema, activation or backfill. Browser starts powcat verification after an explicit image-load action because the fresh metadata read reconstructs the linked file before reporting its size. The existing reader verifies fresh linker and part membership and exact bytes. A missing, reorged or unverifiable dependency cannot render as a verified image. Direct txids retain pending static visibility. DNS requires a fresh confirmed name target and subsequent page verification.",
+      "evidence": [
+        "server/powcat1.test.mjs",
+        "server/powcat-reader.test.mjs",
+        "server/dns-page-link-discovery.test.mjs",
+        "scripts/check-dns-page-links-raw.test.mjs",
+        "tests/browser/browser-dns-pages.spec.mjs"
+      ]
+    },
+    {
+      "targets": [
+        "activity",
+        "search"
+      ],
+      "disposition": "compatible",
+      "reason": "Log including the Activity alias and standalone and embedded Search continue to expose the original canonical HTML, name and linked-file evidence subject to their existing coverage rules. A view or click has no carrier or checkpoint index row. The established linked-file live checker reconciles the canonical linker and part evidence across Search and Log at one checkpoint.",
+      "evidence": [
+        "scripts/check-powcat-live.mjs",
+        "scripts/check-powcat-live.test.mjs",
+        "server/search-projection.test.mjs",
+        "tests/browser/search-ui.spec.mjs"
+      ]
+    },
+    {
+      "targets": [
+        "growth",
+        "work",
+        "accounting"
+      ],
+      "disposition": "compatible",
+      "reason": "Growth and WORK continue to count the existing HTML publication, file carriers, payments and valid attached WORK once. Following a link or reusing an image adds zero transactions, miner fees, payment, WORK movement, modeled demand and capacity. Existing product coverage, fee assumptions, blockspace allocations, and generated reports keep the same inputs. The release gate also checks the rendered Growth dashboard.",
+      "evidence": [
+        "scripts/check-current-growth.test.mjs",
+        "scripts/check-linked-growth-live.test.mjs",
+        "tests/browser/growth.spec.mjs",
+        "scripts/check-browser-references-live.mjs"
       ]
     },
     {
@@ -60,282 +128,63 @@
         "permission",
         "local-signing"
       ],
-      "disposition": "affected",
-      "reason": "Wallet and embedded Computer review 546 sats to the registry, the 546-sat ticket at output 2, the miner fee and the 5,460-sat fee for a new larger List. Permission constrains the signed face and transaction outputs. Its journal authenticates the original native frame, the selected replacement and their permitted provenance changes before accepting a replayed suffix. Seal keeps its seller authorization and publication reviews. The existing check:permission command exercises local/permission-controller/controller.test.mjs. Reviewed transactions and seller seal authorizations now name each local signing stage: the pre-sign check, the UniSat request, the returned signature, the final recheck and relay. The wallet prompt is shown only while the provider request is outstanding. A failure after signing and before relay states that this page did not broadcast the retained TXID; an attempted relay keeps the existing status-check message. The recovery hold, every pre-relay check and the signed bytes are unchanged. The network and account guard reports a missing account read, a failed read, an empty account list, a different account and an unverifiable network separately, states whether a switch was requested, and still stops the write in every case.",
+      "disposition": "compatible",
+      "reason": "Browser does not request wallet permission, prepare transactions, read wallet state for references or expose methods through the frame. Wallet and Permission stay in their own standalone and Computer workspaces under existing local review and wallet authority.",
       "evidence": [
-        "src/App.tsx",
-        "scripts/check-ui-contract.mjs",
-        "scripts/check-h19-work-capacity-client.mjs",
-        "tests/browser/mail-compose.spec.mjs",
-        "scripts/check-permission-wallet-commitment.test.mjs",
-        "server/db/permission-supersession.mjs",
-        "server/permission-verification-store.test.mjs",
-        "src/features/work-batch/workBatchSigning.test.mjs"
+        "tests/browser/browser-dns-pages.spec.mjs",
+        "tests/browser/pages.spec.mjs",
+        "tests/browser/wallet-connection.spec.mjs",
+        "tests/browser/permission-ui.spec.mjs"
       ]
     },
     {
       "targets": [
-        "wire",
-        "work",
-        "indexer",
-        "api",
-        "backfill-reorg"
+        "id",
+        "marketplace",
+        "token",
+        "infinity",
+        "inception",
+        "pay"
       ],
-      "disposition": "affected",
-      "reason": "Additive declaration evidence binds its carrier, canonical block position, fee terms and eligibility boundary. The owner-selected transaction has an exact self-payment and wrapped-carrier witness bound to its txid. It contributes zero registry revenue. Fresh larger Lists require independently matching index, schema, replay and live admission at the current tip. The original V8 declaration and its global fail-closed rules continue to govern the original book and ordinary WORK transfers. The 977230 replay publisher retains the incumbent archive, proves exact native and transition commitments against raw Core blocks and qualifies occupied and empty blocks through the pinned tip. Both raw engines reproduce every ordered record, derived child, fee and economic effect. Same-process catch-up rotates read-only snapshots, verifies the physical original frames and relational evidence for the full prefix, and carries both engines through strictly canonical descendants. Production enters only at a matching fresh tip and keeps new List admission closed throughout. A root-custodied verified prefix lets the new read-only qualifier extend only the tail under unchanged engine, dependency, native, relational, lineage, parent-byte and economic checks. Root path changes are distinguished from actual dependency changes by reconstructing both absolute pinned inventories and comparing package content, lockfiles, runtime and resolutions with only the authenticated checkout roots normalized. A controlled rehearsal or drained publication retains the actual index writer fence and permits Core-only descendants only when the full pinned prefix remains canonical. Independent native verification precedes worker catch-up and fresh exact-tip checks for every public surface. The cold publication path avoids rereading an identical uncached predecessor but preserves checks for matching hot or alternate manifests and keeps full independent verification. Isolated PostgreSQL verifies rollback, native digest parity, ordinary Core advancement, index drift and reorg refusal. These verifier and storage changes do not change fees, signing, historical ticket rules, or rendered assets. The publisher rechecks the original rows and canonical indexed evidence before selecting each proved replacement. The storage monitor verifies the applicable native inventory. Storage retains signed faces and frozen terms across replay, recovery and settlement. Historical V6 estimates use the current response\u2019s exact network value and exclude faces with unrepresentable atom quantities. WORK and Marketplace use the same canonical floor value for V8 read estimates at a matching checkpoint. The managed standby lifecycle holds the exact slot through verified read-only recovery and removes only its proven inactive slot; protected plan validation and systemd cgroup observation bind the run; a host watchdog step consumes exact read-only primary samples and queues an exact service stop under the pinned deployment lock. The candidate runtime now connects the one-use launcher, exact isolated backup/recovery hooks, systemd watchdog pump and post-reboot exact-slot recheck. The inert installer verifies the committed package scope and refuses existing paths. The installed package and exact combined rehearsal remain release prerequisites. The exact controller file-map pin and content-hashed standby manifest preserve admission even when filesystem timestamps alias. The AMO-only 768-block window applies to the exact new same-commit release and uses measured storage census with finite AMO-only cumulative raw and native input limits. Per-frame, record, dependency, and canonical tip evidence remain mandatory. The read-only AMO qualification retains a finite twelve-hour monotonic deadline including snapshot rotation and closing validation; the byte, row, block and snapshot limits are unchanged. The mainnet relational gate now checks direct send3 reporting size from its own carrier in a mixed Mail transaction, and checks every plain WORK batch recipient reporting size from its bound parent carrier while retaining zero child fees. Both strict comparisons were reproduced against the authenticated historical blocks; the existing lineage, row and economic gates are unchanged. The AMO-only compact qualification receipt has one finite 128 MiB limit from writer to independent verifier, preserving the full witness fields, exact byte pin and original generic WORK limit. Governed v3 stores only position-bound old/new witness deltas for repeated WORK projections. Native publication rematerializes the complete projection from the immutable frame and verifies its exact original and corrected digests without changing durable schema or economics. The native publisher forms one typed replacement row, updating only the proved payload and event commitment. This avoids per-column re-evaluation of large JSON without changing any trigger, verifier, rollback or timeout. Detached replay stages authenticated native frames outside the maintenance window. An exact drained transaction adopts bounded prebuilt chunks using stock triggers and independent pointer and archive verification. The earlier segmented AMO candidate bounded the span at 1024 ordered blocks through 978253. It binds the original ordered row bytes, declaration, sources, historical prefix and native/relational checks to a bounded transport. The writer still requires its own qualified evidence, custody and a matching canonical checkpoint. No file-size, native, raw, disk, memory or timeout grant accompanies the count change. The legacy reader, prior replay proof, and rollback are preserved. The isolated Node build admission needed a finite 49 GiB retained pool at the measured allocation; per-build, physical and rollback limits remain unchanged. This changes no live service, renderer, protocol or signing path. The December 1 predecessor used 1,152 frames through 978381 and 56 GiB. After the December 2 census found 1,202 frames and 62,524,030,941 incumbent bytes, the owner approved a finite successor of 1,344 frames through 978573 and 72 GiB logical data. The independent 48 GiB allocated-stage ceiling, 128 MiB frame limit, physical floors and all CPU, memory and phase deadlines remain unchanged. Current producer, admission, cold, owner and restoration paths must all bind the same successor; prior measurements keep their original identities and do not grant current capacity. The complete 1,344-frame original-pointer fixture exceeds the former 256 KiB control bound, so its writer, supervisor and independent reader use a finite 288 KiB bound with unchanged exact pointer evidence and native, qualification, physical and phase limits. The actual Node 24 full-range physical-generation header fixture is 1,121,271 bytes, above its old 1 MiB header bound. The shared private, held and production codec and inspection readers use a finite 1,152 KiB header bound while preserving complete witnesses, historical headers, the 128 MiB encoded and 192 MiB logical qualification totals, and the independent census result and ancestry bounds. Continuation groups hold at sixteen new frames within an authenticated snapshot, and all native/restoration consumers share the same policy. Reused historical bytes and exact source provenance remain mandatory. The bounded read-only capacity census explicitly leaves proposed-byte, physical-fit and publication claims false until measured; no runtime writes or release are implied by preparation. Private fixed-checkpoint native preparation uses its own false-authority wire and exact protected source/application/PID1 provenance; public sizing still emits counters only, and writer readers reject the calibration type even after flag or format changes. The fixed RPC configuration reader accepts only the deployed root:root 0600 or 0640 file through one protected descriptor with bounded reads and stable file/parent identities; private receipts retain their strict 0600 contract. This corrects the first pre-session private refusal without changing configuration or granting native authority. The preparation health observer authenticates the existing typed canonical-tip-deferred state through one fixed uncached health observation and a bounded read-only worker metadata projection. Exact canonical before/after hashes, one-block advance, retained prior tip, matching diagnostics, scheduled retry, freshness, zero failures and all pending/canonical guards remain required. A clean one-block idle gap additionally requires the existing durable readiness reader to verify matching actual prior replay commitments and pending readiness at the exact summary/index checkpoint. Status labels alone never establish this proof. A running worker with an eligible summary exactly two blocks behind aligned canonical Core/index may only wait after uncached health and an independent summary-hash witness between matching best-tip hashes. All existing availability, pending, freshness, failure, containment and canonical guards remain. The stopped a3789 attempt omitted summary height/hash from its diagnostic, so its exact refusal cannot be attributed retrospectively to this case. HTTP 503 cannot establish readiness; every observation consumes the original health deadline. Bounded diagnostics preserve refusal classification without exposing private configuration. The stopped source-0706 partial prefix pass and independent cleanup remain historical evidence, not capacity or publication authority. The source-dd9711 P0 completed only its historical physical prefix before an unlocated TypeError; no private preparation receipt was produced. Its exact failed terminal and independent healthy cleanup remain retained evidence. That prefix completion supplies neither semantic replay completion nor authority to skip the next full verification. Bounded diagnostics now retain the exact replay operation and height, authenticated loaded-engine locations and transport cause classes/codes while preserving the original error. Semantic replay progress remains separate from physical verification, and diagnostics confer no authority or changes to receipt bytes. Cold and hot calibration keep their real producer identities and physical bounds. Current owner integration must consume those exact native receipts and preserve the independently bounded hold, writer fence and restoration path. The current owner adds an explicitly budgeted held calibration phase after genuine held qualification. Private preparation grants maintenance readiness only; it cannot authorize the writer. A separately typed protected child capsule reopens the actual parent process, PID 1 invocation, original hold inode, kernel-owned locks and phase deadlines. Fresh tail and hot measurements retain their actual held identity; reusable historical cold measurements keep their original identity. The total three-hour window, full transaction reserve and minimum fifteen-minute restoration reserve remain mandatory. A newly produced private v2 receipt binds its actual full physical pass to database/postmaster, relation, catalog and archive/chunk tuple generations. Complete fresh generation closure and 128 hot hashes preserve reuse checks; legacy receipts retain their full path. An actual corrected-wire census produces ordered chunks and protected compressed payloads before maintenance. Qualification-scoped seals allow rehearsal and production evidence to coexist on unchanged payload inodes. The production owner has a separate qualification and permit and independently reconciles every possible commit outcome before restoring runtime. Runtime source exchange preserves the exact original source delta and refuses foreign changes. The retained source-a3789 runtime review measured 18 raw candidate files totaling 6,366,297 bytes; preserving accepted live overlays yielded 6,371,684 composed source bytes and an 8,516,047-byte inline plan. A successor must rebind and verify its own exact source plan before use. Reviewed runtime source is bounded at 4 MiB per file, 8 MiB per original or candidate set and 12 MiB per canonical inline plan across owner, writer and reconciliation readers. Exact reviewed incumbent UID/GID 1000:1000 metadata is preserved. Runtime plan v2 binds the sole declarations parent and its recoverable inode journal; an absent parent is installed without replacement only under the real hold, and foreign directory contents or identities refuse recovery. A pre-effect failure permits restoration only after independent no-commit proof and exact original live bytes, metadata and dependencies; unsealed private scratch remains preserved without adoption or deletion. Native payload and phase ceilings remain unchanged. Successful rehearsal admission reopens the actual same-source owner, writer acknowledgement, independent no-commit proof, restored readiness and PID1/application journals; fixture flags are not release evidence. Actual native child resource settings, process birth and finite termination reserve are verified. Production remains contingent on completed physical measurements, a successful rehearsal, final approval, all surface checks and release synchronization. The first rehearsal has a separately typed drain abort deadline with unmeasured completion explicitly false; production rejects that bootstrap plan and still requires actual successful rehearsal timings. The actual generated rollback entry and inner owner both explicitly admit only that bootstrap plan; the production parser remains strict. The generated cycle binds the current owner metadata stage to its exact qualification, qualifier invocation and persisted result digest, which independent custody closure reopens before writer dispatch. Actual retained-entry and Bundle.stage/compiled-cycle regressions reject foreign or legacy control shapes and changed result bytes while preserving restoration. Read-only timing measures real qualification, capacity and isolated metadata-stage work without issuing publication seals. Completed continuation preserves old chunk-piece and payload identities and admits only genuine bounded suffix work. Held tail origin is separately pinned by the actual owner capsule and independently reopened through the official complete census-chain inspector. The immutable spool seed stays distinct from the current continued replay, and every current cold segment must bind the selected replay; prior cold measurements cannot be relabeled. Foreign seed, root, source, checkpoint, owner or terminal fails before tail observer or payload writes. These metadata checks consume the existing calibration and child deadlines and do not establish measured timing fit. Isolated PostgreSQL covers actual candidate publication provenance and changed tuple/chunk/catalog refusal; partial-drain faults exercise the original recovery algorithms. The December 2 b629f032 attempt correctly refused its historical prefix after automatic PostgreSQL maintenance changed only the postmaster incarnation. An explicit full-origin private request reconstructs all replay rows from the declaration, with null prefix and complete suffix counters. Historical requests remain bound to their original qualification and never fall back automatically. Current-peer, snapshot, physical-generation and P1 incarnation fences remain exact. All resource and freshness limits are unchanged; full-origin completion and timing remain required native evidence. The release tooling adds a versioned monthly log guard for the configured btmp and dpkg families. An exact sealed revision-347 transition verifies the observed rotation, effective configuration, original PID1 records and complete retirement ancestry. The new policy reader admits only the reviewed storage-code hash. Read-only candidate construction reopens the same installed retirement evidence under matching candidate storage, policy and retirement modules. Both controller and retirement reader receive the same authenticated historical helper source bytes, preserving the complete initial-347 history without borrowing an incompatible module token. The regression executes each real helper loader, verifies the six-edge chain and refuses missing terminal evidence or altered companions. Historical v1/v2 models, all nonlog guards, source/archive preservation and capacity limits remain exact. Local preparation grants no production installation, retirement or AMO activation authority. The final AMO descendant uses an explicit v6 owner selection and v2 source review to admit exactly ten frozen UI maintenance code/test paths. Their cdae91b3 commit/tree and canonical thirty-file package remain unchanged and are authenticated from actual Git objects at both source identities. The full delta, original ancestor, clean checkout and native verifier inventory stay mandatory; legacy versions retain their original scope and arbitrary runtime changes refuse. Actual Git and negative admission tests run through the existing AMO CI entry. This source admission changes no protocol, database, accounting, rendered surface, production configuration or operational approval. The explicit v7 owner selection and v3 source review additionally admit only two fixed old/new test-file digests, without changing the frozen cdae package or historical v1/v2 schemas. Pending-status fixtures now exercise the real historical model argument; the direct-installer package regression authenticates its intentionally historical 1c5 Git blobs. The ordinary V6 private publication route dynamically authenticates the installed lifecycle, omits direct-installer approval and still requires fresh capacity/status/timing admission. Production controller, replay, accounting and product surfaces are unchanged by these fixture/admission repairs. The owner-approved December 3 preparation window admits 2048 frames through 979277 and 128 GiB logical native bytes, with 2 MiB qualification headers, 448 KiB exact pointer controls and a 2305-row historical observation query. All active readers, generated producers and boundary fixtures agree. The 2064-directory interface and 36 MiB completed-census metadata reserve remain inside the unchanged 48 GiB allocated-stage guard; per-frame, raw, aggregate receipt, continuation, incarnation, physical floor and runtime limits remain exact. This changes preparation capacity only: frozen cdae maintenance source, protocol fees, signing, pending/confirmed/reorg rules, accounting, public surfaces and final production cutover approval are unchanged. Actual full-origin completion, current physical fit and final native verification remain required. The boot-execution evidence successor changes release-tooling verification only. A typed indirect attestation authenticates the exact completed cdae native source, full held boot scope, same-boot time bridge and current unit/log identities without reconstructing missing ExecStartPre. The exact five-module successor to revision 349 preserves historical schemas and original monthly ancestry; real package and final AMO commits are bound in separate source-admission steps. The small retained-document check is not a full installed proof, native replay or cutover result. No protocol writer, indexer, API, signing, fee, pending/reorg behavior or accounting rule changes in this repair. Source-review v4 and owner selection v8 authenticate the actual 38dba096 repair package, its exact eleven-path parent delta and all thirty final-descendant package blobs. Older v1-v3 forms remain strict; explicit protected stage selectors and complete clean Git admission are required. This admission changes no protocol write, rendered surface, accounting event or production cutover authority. Forward activation uses a new delayed declaration published as an ordinary carrier with its registry payment: the runtime is released with the declaration unset, the pins are set before the first eligible block, and the live indexer writes the bound transitions without a replay. The owner published that declaration as transaction 7437212cec947b0fc8d611f4ac79cb95be65179a6463c73ad15c9c6686daa47b with a 36-block offset; the documentation change alters no runtime, wire rule, rendered surface or accounting event. The boundary read takes the block height from the independently verified canonical block because Core's transaction lookup does not state one; a one-file hash-fenced controller installs that verifier repair. The projected row for a confirmed larger List now carries the verified liquidity fee output from its opening event, which the indexer requires; without it the first confirmed larger Lists halted indexing at 978911. The same controller installs that engine source. The worker can send the live canonical summary build to a second loopback API process through POW_SUMMARY_BUILD_API_BASE; unset, the build stays on the existing API address and nothing changes. A process started with POW_API_ROLE=summary-build serves only /health and that build route, answers 404 elsewhere and starts no background refreshers. The build computation, its inputs, the stored snapshot and every public response are unchanged; the service files are prepared and not installed. Every refused AMO V8 mutation now writes its exact code, reason and failed signed-shape checks to the API service log, on the pending verifier path as well as on broadcast; acceptance, counting, stored events and public messages are unchanged. A broadcast paused by the write gate before its shape is judged likewise logs its reason code and the readiness flags tested, with the same refusal returned. A database connection dropped while a reader holds it is now logged by error code and discarded instead of terminating the API or worker process; the holder still sees its query fail and nothing about reads, writes or acceptance changes. The one-file node update tool additionally accepts server/db/postgres.mjs so this fix installs with the existing hash fences, drained restart and automatic restore. The one-file node update tool can install a committed change to the API or worker source by a three-way merge into the installed bytes, published only on a conflict-free result that equals the reviewed hash; runtime behaviour is unchanged until such an install is separately approved. The summary-build process is installed, switched to and rolled back from a reviewed plan that is derived again before anything changes, and the one new runtime source it needs is added without overwriting or restarting anything. The acceptance-list refresh recognises the receipt of a completed new-source creation. A write-gate pause line states whether the declaration or the forced readiness audit was missing and records the audit error, with the decision unchanged. The client work-floor display loop issues one fresh read per visible cycle once a verified quote is shown; the fast read remains only for an empty display. The pause line also records the readiness reader's own refusal code and stage as fixed labels, observation only. A forced write-gate read repeats its whole readiness sweep at most once, only after the reader refuses for a readiness epoch change; every probe and fence runs again in full on the repeat.",
+      "disposition": "compatible",
+      "reason": "The reference controls mount only within Browser. The ID registration and management flows, AMO books, credit issuance, bond actions and Pay invoice flows use their existing standalone and embedded routes, readers, admission and accounting.",
       "evidence": [
-        "deploy/amo-expanded-liquidity-replay/qualification-segments.mjs",
-        "deploy/amo-expanded-liquidity-replay/publication-input.mjs",
-        "deploy/amo-expanded-liquidity-replay/segmented-lineage.test.mjs",
-        "server/work-amo-expanded-liquidity.mjs",
-        "server/work-amo-v8.mjs",
-        "server/work-amo-v5-raw.mjs",
-        "scripts/backfill-proof-indexer.mjs",
-        "server/work-precision-v2-schema.mjs",
-        "scripts/check-work-precision-v2.mjs",
-        "scripts/check-work-amo-v5.mjs",
-        "scripts/check-work-amo-v6.mjs",
-        "scripts/marketplace-work-amo-v6-estimates.mjs",
-        "scripts/check-work-amo-v8.mjs",
-        "scripts/check-work-amo-v8-gates.mjs",
-        "server/work-amo-v8-metadata-readiness.test.mjs",
-        "scripts/check-amo-liquidity-live.mjs",
-        "deploy/amo-expanded-liquidity-replay/preflight.mjs",
-        "deploy/amo-expanded-liquidity-replay/relations.mjs",
-        "deploy/amo-expanded-liquidity-replay/preflight.test.mjs",
-        "deploy/amo-expanded-liquidity-replay/records.mjs",
-        "deploy/amo-expanded-liquidity-replay/publish.mjs",
-        "deploy/amo-expanded-liquidity-replay/fixtures/native-projection.mjs",
-        "deploy/amo-expanded-liquidity-replay/storage-fixture.test.mjs",
-        "scripts/check-amo-standby-policy.test.mjs",
-        "scripts/check-amo-expanded-liquidity-replay.test.mjs",
-        "scripts/check-postgres-query-health.py",
-        "deploy/amo-expanded-liquidity-replay/publish-cli.test.mjs",
-        "deploy/amo-expanded-liquidity-replay/prefix-continuation.test.mjs",
-        "deploy/amo-expanded-liquidity-replay/prefix-closing-frame.test.mjs",
-        "deploy/amo-expanded-liquidity-replay/prefix-source-bridge.test.mjs",
-        "deploy/amo-expanded-liquidity-replay/offlock/detached-cli-plan.test.mjs",
-        "deploy/amo-expanded-liquidity-replay/offlock/custody.test.mjs",
-        "deploy/amo-expanded-liquidity-replay/offlock/session-adoption.test.mjs",
-        "deploy/amo-expanded-liquidity-replay/offlock/amo-offlock-physical-admission.test.mjs",
-        "deploy/publish/check-build-capacity.test.py",
-        "deploy/amo-expanded-liquidity-replay/resource-policy.mjs",
-        "deploy/amo-expanded-liquidity-replay/replay_policy.py",
-        "deploy/amo-expanded-liquidity-replay/continuation-windows.test.mjs",
-        "deploy/amo-expanded-liquidity-replay/capacity-probe.mjs",
-        "deploy/amo-expanded-liquidity-replay/sizing.mjs",
-        "deploy/amo-expanded-liquidity-replay/sizing-session.mjs",
-        "deploy/amo-expanded-liquidity-replay/held-successor/owner/checkout_review.py",
-        "deploy/amo-expanded-liquidity-replay/native-preparation.mjs",
-        "deploy/amo-expanded-liquidity-replay/native-preparation.test.mjs",
-        "deploy/amo-expanded-liquidity-replay/sizing-native.mjs",
-        "deploy/amo-expanded-liquidity-replay/held-successor/native-provider/replay.mjs",
-        "deploy/amo-expanded-liquidity-replay/held-successor/native-provider/replay.test.mjs",
-        "deploy/amo-expanded-liquidity-replay/held-successor/native-provider/sessions.mjs",
-        "deploy/amo-expanded-liquidity-replay/held-successor/native-provider/render.py",
-        "deploy/amo-expanded-liquidity-replay/held-successor/native-hot/render.py",
-        "deploy/amo-expanded-liquidity-replay/held-successor/native-cold/render.py",
-        "deploy/amo-expanded-liquidity-replay/held-successor/owner/native_render.py",
-        "deploy/amo-expanded-liquidity-replay/held-successor/owner/phases.py",
-        "deploy/amo-expanded-liquidity-replay/held-successor/owner/test_phases.py",
-        "deploy/amo-expanded-liquidity-replay/held-successor/owner/held_child.py",
-        "deploy/amo-expanded-liquidity-replay/held-successor/owner/test_held_child.py",
-        "deploy/amo-expanded-liquidity-replay/physical-generation.mjs",
-        "deploy/amo-expanded-liquidity-replay/physical-generation.pg.test.mjs",
-        "deploy/amo-expanded-liquidity-replay/held-successor/native-admission/chunk_census.py",
-        "deploy/amo-expanded-liquidity-replay/held-successor/activation/cycle.py",
-        "deploy/amo-expanded-liquidity-replay/held-successor/activation/owner_render.py",
-        "deploy/amo-expanded-liquidity-replay/held-successor/activation/children.py",
-        "deploy/amo-expanded-liquidity-replay/held-successor/activation/runtime.py",
-        "deploy/amo-expanded-liquidity-replay/held-successor/activation/contracts.mjs",
-        "deploy/amo-expanded-liquidity-replay/held-successor/activation/contracts.test.mjs",
-        "deploy/amo-expanded-liquidity-replay/held-successor/activation/authority.mjs",
-        "deploy/amo-expanded-liquidity-replay/held-successor/native-admission/production_bundle.py",
-        "deploy/amo-expanded-liquidity-replay/held-successor/native-admission/test_production_binding.py",
-        "deploy/amo-expanded-liquidity-replay/held-successor/activation/test_runtime_filesystem.py",
-        "deploy/amo-expanded-liquidity-replay/held-successor/activation/prepared_stage.py",
-        "deploy/amo-expanded-liquidity-replay/held-successor/activation/test_prepared_stage_filesystem.py",
-        "deploy/amo-expanded-liquidity-replay/held-successor/activation/rehearsal.py",
-        "deploy/amo-expanded-liquidity-replay/held-successor/activation/test_rehearsal.py",
-        "deploy/amo-expanded-liquidity-replay/held-successor/activation/rehearsal_stage_render.py",
-        "deploy/amo-expanded-liquidity-replay/held-successor/activation/no-commit.mjs",
-        "deploy/amo-expanded-liquidity-replay/held-successor/activation/test_effects.py",
-        "deploy/amo-expanded-liquidity-replay/held-successor/activation/runtime_ports.py",
-        "deploy/amo-expanded-liquidity-replay/held-successor/activation/size_witness_render.py",
-        "deploy/amo-expanded-liquidity-replay/held-successor/activation/test_size_witness.py",
-        "deploy/amo-expanded-liquidity-replay/held-successor/activation/rehearsal_child_render.py",
-        "deploy/amo-expanded-liquidity-replay/held-successor/native-admission/bundle.py",
-        "deploy/amo-expanded-liquidity-replay/held-successor/native-admission/render.py",
-        "deploy/amo-expanded-liquidity-replay/held-successor/native-admission/drain_control.py",
-        "deploy/amo-expanded-liquidity-replay/held-successor/native-admission/test_drain_control.py",
-        "deploy/amo-expanded-liquidity-replay/held-successor/native-cold/held_tail_readback.py",
-        "deploy/amo-expanded-liquidity-replay/held-successor/native-cold/production_tail.py",
-        "deploy/amo-expanded-liquidity-replay/held-successor/native-cold/rehearsal_tail_render.py",
-        "deploy/amo-expanded-liquidity-replay/held-successor/native-cold/test_production_tail.py",
-        "deploy/amo-expanded-liquidity-replay/held-successor/native-cold/test_rehearsal_tail.py",
-        "deploy/amo-expanded-liquidity-replay/held-successor/native-admission/calibration.py",
-        "deploy/amo-expanded-liquidity-replay/held-successor/owner/test_native_loader.py",
-        "deploy/amo-expanded-liquidity-replay/candidate-generation.pg.test.mjs",
-        "deploy/amo-expanded-liquidity-replay/preparation-timing.mjs",
-        "deploy/amo-expanded-liquidity-replay/preparation-timing.test.mjs",
-        "deploy/audit30/ui-storage.py",
-        "deploy/audit30/ui-release-policy.py",
-        "deploy/ui-retention/lifecycle_remote.py",
-        "deploy/ui-retention/install_lifecycle.py",
-        "deploy/ui-retention/retirement_receipt.py",
-        "deploy/ui-retention/check-monthly-log-rotation.test.py",
-        "deploy/ui-retention/check-monthly-lineage.test.py",
-        "scripts/check-ui-monthly-rotation.test.mjs",
-        "deploy/amo-expanded-liquidity-replay/held-successor/owner/local_review.py",
-        "deploy/amo-expanded-liquidity-replay/held-successor/owner/test_checkout.py",
-        "deploy/ui-retention/check-scratch-successor.test.py",
-        "deploy/publish/check-amo-stage-installer.test.py",
-        "deploy/amo-expanded-liquidity-replay/sizing-session.test.mjs",
-        "deploy/amo-expanded-liquidity-replay/held-successor/native-admission/test_chunk_entry.py",
-        "deploy/amo-expanded-liquidity-replay/held-successor/restoration/test_render.py",
-        "deploy/ui-retention/check-boot-attestation-storage.test.py",
-        "deploy/ui-retention/check-boot-completion-bridge.test.py",
-        "deploy/ui-retention/check-boot-completion-lineage.test.py",
-        "scripts/check-ui-boot-completion.test.mjs",
-        "scripts/build-work-amo-expanded-liquidity-declaration.test.mjs",
-        "deploy/amo-forward-activation/check-release.test.py",
-        "deploy/amo-forward-activation/check-settings-node.test.py",
-        "deploy/amo-forward-activation/check-helper-update-node.test.py",
-        "deploy/ui-retention/check-failed-prepare-repair.test.py",
-        "deploy/ui-retention/check-failed-prepare-review.test.py",
-        "deploy/ui-retention/check-failed-prepare-driver.test.py",
-        "deploy/ui-retention/check-failed-prepare-native.test.py",
-        "deploy/amo-forward-activation/check-schema-node.test.py",
-        "server/summary-build-api-base.mjs",
-        "server/summary-build-api-base.test.mjs",
-        "scripts/check-hardening-contract.mjs",
-        "server/work-amo-v8-rejection-log.test.mjs",
-        "server/db/postgres.mjs",
-        "scripts/check-postgres-pool-resilience.test.mjs",
-        "deploy/node-summary-build-units.py",
-        "scripts/check-node-summary-build-units.py",
-        "src/App.tsx",
-        "scripts/check-marketplace-read-budget.test.mjs"
-      ]
-    },
-    {
-      "targets": [
-        "activity",
-        "growth",
-        "accounting"
-      ],
-      "disposition": "affected",
-      "reason": "Log and Growth use accepted protocol events to attribute a confirmed larger List's liquidity and registry fees once. The ticket remains locked principal, and the sale consideration comes from frozen terms. Growth retains the existing AMO product and activity assumptions. Monthly log reconciliation and duplicate-stage storage measurements introduce no economic event, demand, fee or value; Growth accounting and generated reports are unchanged by this infrastructure repair. The indirect boot-completion evidence repair adds no economic record, product, demand or value; Growth assumptions, reports and exactly-once accounting are unchanged. The Growth chart axis and compact value text stay bounded at any magnitude; values and arithmetic are unchanged.",
-      "evidence": [
-        "server/proof-api.mjs",
-        "server/db/proof-index-reader.mjs",
-        "src/features/growth/currentGrowthModel.mjs",
-        "scripts/generate-current-growth.mjs",
-        "scripts/check-index-recovery-behavior.mjs",
-        "scripts/check-work-batch-growth.test.mjs",
-        "scripts/check-current-growth.test.mjs",
-        "src/features/growth/growthDisplay.mjs",
-        "scripts/check-growth-display.test.mjs"
-      ]
-    },
-    {
-      "targets": [
-        "search"
-      ],
-      "disposition": "affected",
-      "reason": "Search consumes the enriched canonical event payload and the existing exact txid, position, validity and confirmation evidence for WORK listing, seal and sale records.",
-      "evidence": [
-        "server/search-projection.mjs",
-        "server/search-projection.test.mjs"
+        "tests/browser/product-interface.spec.mjs",
+        "tests/browser/computer-continuity.spec.mjs",
+        "tests/browser/amo-browse.spec.mjs",
+        "tests/browser/ledger-charts.spec.mjs",
+        "tests/browser/pay-ui.spec.mjs"
       ]
     },
     {
       "targets": [
         "boost",
-        "jobs",
-        "code",
-        "pay"
-      ],
-      "disposition": "affected",
-      "reason": "Existing WORK send and payment encodings remain valid. Consumers of pending WORK capacity reserve the signed listing face while confirmed tickets keep their exact frozen quantity. Boost, Jobs, Code and Pay keep their existing commitment and fee rules. Historical participant transfers are checked against exact scoped history and any matching wallet summary row. Private staging constructs all four product roots and checks their compatibility assets before accepting a candidate. Their shared wallet guard keeps its existing admission and only rewords a different or missing active account, naming both addresses and whether a network switch was requested.",
-      "evidence": [
-        "src/shared/work/canonicalWorkCapacity.ts",
-        "server/work-wallet-capacity.test.mjs",
-        "scripts/check-boost-tip-work-capacity.test.mjs",
-        "scripts/check-jobs-work-capacity.test.mjs",
-        "scripts/check-code-client.test.mjs",
-        "scripts/check-pay-client.test.mjs",
-        "scripts/check-marketplace-regressions.mjs",
-        "scripts/check-work-participant-regression.mjs",
-        "scripts/complete-token-history-pages.test.mjs",
-        "src/features/boost/boostWallet.ts"
-      ]
-    },
-    {
-      "targets": [
-        "landing",
-        "browser",
-        "id",
-        "dns",
-        "inception",
-        "infinity",
-        "pages",
         "publish",
-        "token"
+        "code",
+        "jobs"
       ],
-      "disposition": "affected",
-      "reason": "The homepage catalog, navigation, SEO and Computer launcher already identify AMO as one product. POWB, INCB, credit, ID and DNS tickets continue to use their own asset and authorization rules. Other workspaces retain their routes, signing scopes and history readers. The historical November 28 census found 46,578,053,120 retained bytes and 666,587,136 bytes of headroom under the then-current 48 GiB pool. The later reviewed candidate uses a finite 49 GiB pool, with the unchanged 4 GiB per-build allowance and 100 GiB free-space reserve. The forward-activation build uses a finite 52 GiB pool at the measured 49,439,309,824-byte allocation, with the same allowance and reserve. Fresh allocation and live/rollback reference checks remain required; the historical census does not admit another build today. The standard 20-minute database budget remains; separately authorized maintenance locks require a current hash-bound plan, a proved drained checkpoint and one 75-minute cap across the native write phase. The native SQL, UI behavior and fees are unchanged. The AMO successor constructs the private candidate from verified passthrough entries, incoming surfaces and prior compatibility assets. The locked release plan binds the current and rollback roots, the two archives and installed helpers. The catch-up release binds the 7.5 GiB UI scratch ceiling in the native helper and planner. The direct stage charges the outgoing root and reverse exchange, and retains the 8 GiB physical reserve, 64 MiB growth buffer, inode, backup and transport budgets. The candidate stages alongside the retained 56da and 31d private assets. The revision 341 recovery verifies the original 31d grant reversal and the complete retained retirement history. The new controller and its build-specific grant require a healthy revision 343 and the sealed 7.5 GiB capacity migration. Failed verification restores the original config and state while preserving the failure receipts. For fresh direct AMO builds, the source receiver acquires the existing deployment lock and rechecks the original staged surfaces before the dispatcher opens the Node source archive. The same-plan source and surfaces receipts remain the publisher inputs for all 23 surfaces, including Pay and the existing 25,000-proof book. The reviewed child of revision 343 authenticates the retained repair and its original seals as an ancestor, checks the exact partial 5058 stage and retains the failed source attempt, then requires the separately sealed 8 GiB migration. No existing proof, archive or staged asset is removed. A narrowly scoped tooling successor verifies the immutable sealed revision 345 and its exact reviewed revision 343 parent in both history walks. Only two verifier files may change in this tooling bridge; an unknown predecessor, missing receipt, failed status or change to retention policy remains inadmissible. Private-stage installation authenticates the candidate file map and the exact sealed link to the existing 8 GiB authority rather than extending the allowance or adopting unverified historical state. This tooling repair changes neither the AMO economic rules nor the rendered surfaces. The sealed installer accepts only the specifically named prefix/storage verifier helpers and tests; the incumbent UI handlers, config, rollback and 8 GiB bound remain unchanged. The candidate Marketplace probe requires independently attested read-only candidate identity and canonical checkpoints and runs the unchanged full regression checker; local fixtures are not qualification of mainnet. The monthly release-controller repair changes no rendered template, homepage catalog entry, navigation, metadata rule or Computer launcher. The same complete 23-surface provenance and rendered local/production checks remain required for the AMO release. The boot-completion successor changes no homepage/catalog entry, navigation, metadata, product copy, renderer or standalone/Computer surface; all 23 local and production rendered/provenance checks remain release requirements. The publication forecast admits only the exact 9b202c66062b over 2084747c3f8c rollback pair with its successor storage writer; no surface, route, copy or renderer changes. The following forecast admits only the exact 11996fcd6b07 over 9b202c66062b rollback pair with its successor storage writer; again no surface, route, copy or renderer changes. The next forecast admits only the exact c85ec47a20f8 over 11996fcd6b07 rollback pair with its successor storage writer; again no surface, route, copy or renderer changes. The publication forecast is qualified for the 5eb858da501b over c85ec47a20f8 rollback pair only. The admission reader stays within its 16,384-byte reviewed-file bound.",
+      "disposition": "compatible",
+      "reason": "Boost media, Publish articles, Code file revisions and Jobs evidence keep their distinct verified read and publication flows in standalone and Computer. Their existing Browser links can continue opening the same supported public HTML records. No reference discovery is added to those products.",
       "evidence": [
-        "src/features/landing/LandingApp.tsx",
-        "src/app/appLinks.ts",
-        "src/app/seoMetadata.mjs",
-        "src/features/computer/computerNavigation.ts",
-        "tests/browser/amo-browse.spec.mjs",
-        "scripts/check-amo-id-ownership.test.mjs",
-        "deploy/publish/build.py",
-        "deploy/publish/check-build-capacity.test.py",
-        "deploy/ui-retention/amo_341_recovery.py",
-        "deploy/ui-retention/check-amo-341-recovery.test.py",
-        "deploy/ui-retention/lifecycle_remote.py",
-        "deploy/ui-retention/retirement_receipt.py",
-        "deploy/ui-retention/check-reconcile-completed-341.test.py",
-        "deploy/ui-retention/check-recovery-exchange.test.py",
-        "deploy/ui-retention/check-scratch-successor.test.py",
-        "deploy/ui-scratch-capacity/check-successor-installer.test.py",
-        "deploy/audit30/ui-storage.py",
-        "deploy/audit30/ui-release-policy.py",
-        "deploy/publish/publication_admission.py",
-        "deploy/publish/check-preservation-admission.test.py",
-        "deploy/ui-retention/check-retirement-package-upgrade.test.py",
-        "deploy/publish/check-amo-exchange-scratch.test.py",
-        "deploy/publish/check-amo-stage-installer.test.py",
-        "scripts/check-amo-private-staging.test.mjs",
-        "deploy/publish/remote_transport.py",
-        "deploy/publish/transport_preserve.py",
-        "deploy/publish/check-ui-release.test.py",
-        "deploy/publish/check-amo-installed-staging.test.py",
-        "scripts/check-ui-release-sequence-capacity.py",
-        "deploy/ui-retention/check-fresh-completed-installer.test.py",
-        "deploy/amo-expanded-liquidity-replay/marketplace-shadow.test.py",
-        "deploy/ui-retention/amo_scratch_successor.py"
+        "tests/browser/boost-linked-media.spec.mjs",
+        "tests/browser/publish-linked.spec.mjs",
+        "tests/browser/code-ui.spec.mjs",
+        "tests/browser/jobs-ui.spec.mjs",
+        "tests/browser/computer-continuity.spec.mjs"
       ]
     },
     {
       "targets": [
-        "files",
-        "mail",
         "notifications",
         "compatibility"
       ],
       "disposition": "compatible",
-      "reason": "The complete V6 candidate keeps the embedded Files and Mail workspaces, the notification views and their existing readers. Prior hashed asset dependencies and independent passthrough files survive construction and reversal. Existing 25,000-proof contracts and signed terms retain the same interpretation. WORK batch and Mail batch history authenticate preserved relational recipient rows against the exact original and selected native parent after replay. The private receiver consumes the native three-field file read result while keeping the existing metadata and rollback checks. A replay-only descendant may reuse the exact previously sealed tooling config and state, while its fresh build and private grant bind its own commit, tree and closed archives.",
+      "reason": "Previously valid pages with embedded data media, pending HTML, verified attachments and confirmed DNS page links retain their existing read and sandbox behavior. The new controls interpret only supported explicit links and pinned images. First-party navigation preserves tab history and selects fresh reads, and it emits no on-chain activity or notification. The existing Computer workspace and Preferences state keep their normal owners.",
       "evidence": [
-        "scripts/check-amo-private-staging.test.mjs",
-        "scripts/check-amo-direct-stage-design.py",
-        "server/amo-browse-snapshot.test.mjs",
-        "src/features/marketplace/marketplaceBrowse.test.mjs",
-        "server/db/work-batch-reader.test.mjs",
-        "server/db/work-mail-batch-reader.test.mjs"
+        "tests/browser/browser-dns-pages.spec.mjs",
+        "tests/browser/pages.spec.mjs",
+        "tests/browser/computer-continuity.spec.mjs",
+        "tests/browser/notifications.spec.mjs"
       ]
     }
   ]

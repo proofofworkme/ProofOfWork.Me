@@ -555,6 +555,7 @@ Behavior:
 - Reconstruct HTML attachments through the same size and SHA-256 checks as Files/Desktop.
 - Render only HTML-like content: message bodies that look like HTML, or attachments marked `text/html`, `application/xhtml+xml`, `.html`, or `.xhtml`.
 - Sanitize both pending and confirmed pages into the same opaque static iframe: remove refresh/base/navigation URLs, neutralize forms, keep only in-memory media, and disable scripts plus external requests with CSP.
+- Show authored `pow://` transaction and `.pow` links and HTTPS destinations under **Page links**. Browser resolves a bounded set of hash-pinned raster images from confirmed Mainnet Files and passes their verified bytes to the static iframe. [Browser reference syntax](PAGES.md#browser-page-links-and-images)
 - Offer explicit Run app/Stop app for inline JavaScript and in-memory state in the existing opaque runner. Its HTTP sandbox, deny-network content policy and parent frame policy block external resources/navigation, persistent storage, nested frames, workers, popups and wallet/provider bridges. Opening content never auto-runs it; navigation, history, reload and tab/network changes stop execution.
 - Keep wallet signing outside Browser iframes. Static and running pages receive no parent or injected-provider signing lane.
 - Show proof metadata: txid, status, network, sender, proofs, protocol bytes, size, and SHA-256.

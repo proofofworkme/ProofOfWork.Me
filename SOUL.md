@@ -394,9 +394,10 @@ Future agents must preserve these unless the user explicitly asks for a migratio
 - `desktop.proofofwork.me` is the public read-only file desktop.
 - `browser.proofofwork.me` and Computer Browser share tabs, a txid/`.pow`
   address bar, back/forward, reload, expanded viewport and full screen. Source
-  and proof details remain available in collapsed inspectors. Static rendering
-  is the default; explicit Run app starts inline JavaScript in an opaque,
-  memory-only runner with no parent, wallet, network or persistent storage
+  and proof details remain available in collapsed inspectors. Browser owns page
+  link navigation and the verification of hash-pinned images from Files.
+  Static rendering is the default; explicit Run app starts inline JavaScript
+  in an opaque, memory-only runner with no parent, wallet, network or persistent storage
   authority. Navigation, tab/network changes and reload stop execution; history
   reloads verified content and never restores permission to run.
 - Pages is the HTML page/app authoring product for `pages.proofofwork.me` and
