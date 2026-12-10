@@ -32,9 +32,9 @@ REVIEWED_RETIRED_PAIRS = (
     ('9b202c66062b-20261204T223002Z', '2084747c3f8c-20261118T181547Z'),
     # Summary build split publication forecast for this predecessor pair only.
     ('11996fcd6b07-20261206T010816Z', '9b202c66062b-20261204T223002Z'),
-    # Pending-rejection logging publication forecast for this predecessor pair only.
     ('c85ec47a20f8-20261207T144725Z', '11996fcd6b07-20261206T010816Z'),
     ('5eb858da501b-20261208T004545Z', 'c85ec47a20f8-20261207T144725Z'),
+    ('d15ad994f8f7-20261208T221957Z', '5eb858da501b-20261208T004545Z'),
 )
 RETIREMENT_BASE = '/var/backups/proofofwork-ui'
 RETIREMENT_EVIDENCE = RETIREMENT_BASE + '/cleanup-evidence/older-backup-retirement-6fd05dc1e04e'

@@ -96,6 +96,95 @@ EXPIRED_BOOT_JOURNAL = {
 BOOT_EXECUTION_COMPLETION_ATTESTATION = {'basis': 'indirect-source-bound-native-completion', 'execution': {'bootId': '59af04dd-cdb3-47ed-9a82-988bd86ffc48', 'endedUs': 1796106597894256, 'invocationId': '4f9dd61f414b462ca065cc9dc1cf7ef9', 'mainStartMonotonic': '2386238981163', 'startedUs': 1796106591485644, 'unit': 'dmesg.service'}, 'logs': [{'ctimeNs': 1796106597892148871, 'dev': 2049, 'gid': 4, 'ino': 130158, 'mode': 33184, 'mtimeNs': 1796106597892148871, 'nlink': 1, 'path': '/var/log/dmesg', 'size': 6840807, 'uid': 0, 'xattrs': []}, {'ctimeNs': 1796106596542165328, 'dev': 2049, 'gid': 4, 'ino': 129900, 'mode': 33184, 'mtimeNs': 1793720373069000000, 'nlink': 1, 'path': '/var/log/dmesg.0', 'size': 61289, 'uid': 0, 'xattrs': []}, {'ctimeNs': 1796106596535165414, 'dev': 2049, 'gid': 4, 'ino': 129806, 'mode': 33184, 'mtimeNs': 1793714903762838865, 'nlink': 1, 'path': '/var/log/dmesg.1.gz', 'size': 17903, 'uid': 0, 'xattrs': []}, {'ctimeNs': 1796106596524165548, 'dev': 2049, 'gid': 4, 'ino': 141743, 'mode': 33184, 'mtimeNs': 1790146096192392537, 'nlink': 1, 'path': '/var/log/dmesg.2.gz', 'size': 688839, 'uid': 0, 'xattrs': []}], 'native': {'configSha256': '3e27170cbe33e633a710a3e2a55e2f42b3b8c9dcefcd570d5061a7e4a3cd746e', 'contextSha256': 'abc86fbb4fa32af95a156ee996a6384d0bdc3e38cd7b1d4c88854a44465f0565', 'cycle': 'release-2084747c3f8c-20261118T181547Z', 'invocationId': '79bff0c2009e4bff81c821c36dfb87d7', 'journal': [{'INVOCATION_ID': '79bff0c2009e4bff81c821c36dfb87d7', 'MESSAGE': 'Starting amo-ui-monthly-upgrade-apply-cdae91b3-20261202.service - AMO native monthly upgrade baaf05795c8e70c1bc6f8243c3080e04c9644178ad0ff93a83619155254efbc4...', 'MESSAGE_ID': '7d4958e842da4a758f6c1cdc7b36dcc5', 'UNIT': 'amo-ui-monthly-upgrade-apply-cdae91b3-20261202.service', '_BOOT_ID': '59af04ddcdb347ed9a82988bd86ffc48', '_PID': '1', '_UID': '0', '__MONOTONIC_TIMESTAMP': '2515488509948', '__REALTIME_TIMESTAMP': '1796235846080163'}, {'INVOCATION_ID': '79bff0c2009e4bff81c821c36dfb87d7', 'JOB_RESULT': 'done', 'MESSAGE': 'Started amo-ui-monthly-upgrade-apply-cdae91b3-20261202.service - AMO native monthly upgrade baaf05795c8e70c1bc6f8243c3080e04c9644178ad0ff93a83619155254efbc4.', 'MESSAGE_ID': '39f53479d3a045ac8e11786248231fbf', 'UNIT': 'amo-ui-monthly-upgrade-apply-cdae91b3-20261202.service', '_BOOT_ID': '59af04ddcdb347ed9a82988bd86ffc48', '_PID': '1', '_UID': '0', '__MONOTONIC_TIMESTAMP': '2515544267693', '__REALTIME_TIMESTAMP': '1796235901837909'}, {'INVOCATION_ID': '79bff0c2009e4bff81c821c36dfb87d7', 'MESSAGE': 'amo-ui-monthly-upgrade-apply-cdae91b3-20261202.service: Deactivated successfully.', 'MESSAGE_ID': '7ad2d189f7e94e70a38c781354912448', 'UNIT': 'amo-ui-monthly-upgrade-apply-cdae91b3-20261202.service', '_BOOT_ID': '59af04ddcdb347ed9a82988bd86ffc48', '_PID': '1', '_UID': '0', '__MONOTONIC_TIMESTAMP': '2519977367962', '__REALTIME_TIMESTAMP': '1796240334938177'}, {'INVOCATION_ID': '79bff0c2009e4bff81c821c36dfb87d7', 'JOB_RESULT': 'done', 'MESSAGE': 'Stopped amo-ui-monthly-upgrade-apply-cdae91b3-20261202.service - AMO native monthly upgrade baaf05795c8e70c1bc6f8243c3080e04c9644178ad0ff93a83619155254efbc4.', 'MESSAGE_ID': '9d1aaa27d60140bd96365438aad20286', 'UNIT': 'amo-ui-monthly-upgrade-apply-cdae91b3-20261202.service', '_BOOT_ID': '59af04ddcdb347ed9a82988bd86ffc48', '_PID': '1', '_UID': '0', '__MONOTONIC_TIMESTAMP': '2519977370524', '__REALTIME_TIMESTAMP': '1796240334940740'}, {'INVOCATION_ID': '79bff0c2009e4bff81c821c36dfb87d7', 'MESSAGE': 'amo-ui-monthly-upgrade-apply-cdae91b3-20261202.service: Consumed 33min 7.960s CPU time, 2.0G memory peak, 0B memory swap peak.', 'MESSAGE_ID': 'ae8f7b866b0347b9af31fe1c80b127c0', 'UNIT': 'amo-ui-monthly-upgrade-apply-cdae91b3-20261202.service', '_BOOT_ID': '59af04ddcdb347ed9a82988bd86ffc48', '_PID': '1', '_UID': '0', '__MONOTONIC_TIMESTAMP': '2519977370752', '__REALTIME_TIMESTAMP': '1796240334940968'}], 'mainPid': 817144, 'planSha256': '41ce19256b3688eee00cc6ec021577e9f183829e70a64f34780c246665c6c46f', 'refs': {'capture': {'bytes': 414436, 'path': '/var/backups/proofofwork-ui/cleanup-evidence/amo-ui-monthly-upgrade-plan-cdae91b3-20261202/data/upgrade-execution-observation.json', 'sha256': '56a31d645f0c3b4bfbb93724598c5565614e491cc4efdcc977259e9aa08e95fc'}, 'completed': {'bytes': 41023, 'path': '/var/backups/proofofwork-ui/cleanup-evidence/ui-lifecycle-upgrade-c037e7509f8829e87ac1bd5e479286aead109fb663ed5818783960575f082815/completed.json', 'sha256': 'b6575ccca52a7a871f9a3407dd14e798e5c4e38c3af89bd0ffb8f4e940365bd4'}, 'intent': {'bytes': 3173067, 'path': '/var/backups/proofofwork-ui/cleanup-evidence/ui-lifecycle-upgrade-c037e7509f8829e87ac1bd5e479286aead109fb663ed5818783960575f082815/intent.json', 'sha256': '1db72270e6f674acc1f181ea9c822d3e33045f59e4ebb3e1e8ab9666c5e73d63'}, 'package': {'bytes': 4277, 'path': '/var/backups/proofofwork-ui/cleanup-evidence/ui-lifecycle-tools-c037e7509f8829e87ac1bd5e479286aead109fb663ed5818783960575f082815/package.json', 'sha256': 'c037e7509f8829e87ac1bd5e479286aead109fb663ed5818783960575f082815'}, 'verified': {'bytes': 749, 'path': '/var/backups/proofofwork-ui/cleanup-evidence/ui-lifecycle-upgrade-c037e7509f8829e87ac1bd5e479286aead109fb663ed5818783960575f082815/verified.json', 'sha256': 'e979a6ae4a99bb74a3d25959a4516dbf93b03afdf9ef5920b3acb402197f3e04'}}, 'sourceCommit': 'cdae91b3fbdf4c32966fa4c5049fac549418166b', 'sourcePins': {'deploy/audit30/ui-storage.py': {'bytes': 118530, 'sha256': 'd21d1af409153790c03fe1b87a653713e4e094d2cd74e3f9dfa51bf163a70737'}, 'deploy/ui-retention/install_lifecycle.py': {'bytes': 113810, 'sha256': '0c3ec651a2bd5e406d07c3f37b0bcc7a069b22bbc5be1902476b0e95af2f7416'}, 'deploy/ui-retention/lifecycle_remote.py': {'bytes': 125397, 'sha256': 'a22c3c60afd4f87547fe19483c9d4370706f35c6e12aea1dae79a3df19d980d2'}}, 'sourceTree': '103e49fd7566efdeeade7179f3a313c28d738a23', 'stateSha256': 'd5ef680b8799ed83ec911e708ef6dd86850191211b22e27857f4a4d01b40504f', 'unit': 'amo-ui-monthly-upgrade-apply-cdae91b3-20261202.service', 'workerSha256': '586345bf06e4b6daba8318382fd5a1e0713747ae7135dde0d7b65eca1da9bbb2'}, 'rawExecStartPreRecovered': False, 'schema': 'pow-ui-boot-execution-completion-attestation-v1'}
 BOOT_EXECUTION_COMPLETION_DESCRIPTOR = {'attestationSha256': 'f2db5d1ddbd666e0efc02d5ed67cdbc3a8badf3405732669077e0c69a603d90e', 'schema': 'pow-ui-boot-execution-completion-attestation-v1'}
 
+# Exact later execution verified by the original completed d15 retention cycle.
+BOOT_REEXECUTION_PREDECESSOR = {'configSha256': 'ef413d3838faf193e049a7faefcc99d6f9ccc4209a885992f14730ba489b732e',
+ 'cycleId': 'release-d15ad994f8f7-20261208T221957Z',
+ 'packageSha256': '45bd033d5d7dbb8960d17bca93d282a49c75840061461037cc2458f724faddda',
+ 'revision': 395,
+ 'stateSha256': '853fb2f9dd090fd10f82022c9a52f0b1c907c04017129e1445767cfe08f8f433'}
+BOOT_REEXECUTION_EXECUTION = {'bootId': '59af04dd-cdb3-47ed-9a82-988bd86ffc48',
+ 'endedUs': 1796764377143768,
+ 'invocationId': 'f2568c445e5c40c697f304637dd65b18',
+ 'mainStartMonotonic': '3044017996252',
+ 'startedUs': 1796764375222711,
+ 'unit': 'dmesg.service'}
+BOOT_REEXECUTION_LOGS = [{'ctimeNs': 1796764377142161945,
+  'dev': 2049,
+  'gid': 4,
+  'ino': 130158,
+  'mode': 33184,
+  'mtimeNs': 1796764377142161945,
+  'nlink': 1,
+  'path': '/var/log/dmesg',
+  'size': 7126189,
+  'uid': 0,
+  'xattrs': []},
+ {'ctimeNs': 1796764375559182676,
+  'dev': 2049,
+  'gid': 4,
+  'ino': 128455,
+  'mode': 33184,
+  'mtimeNs': 1796451528761289948,
+  'nlink': 1,
+  'path': '/var/log/dmesg.0',
+  'size': 6314088,
+  'uid': 0,
+  'xattrs': []},
+ {'ctimeNs': 1796764375541182911,
+  'dev': 2049,
+  'gid': 4,
+  'ino': 141740,
+  'mode': 33184,
+  'mtimeNs': 1796106597892148871,
+  'nlink': 1,
+  'path': '/var/log/dmesg.1.gz',
+  'size': 741007,
+  'uid': 0,
+  'xattrs': []},
+ {'ctimeNs': 1796764375257186631,
+  'dev': 2049,
+  'gid': 4,
+  'ino': 128450,
+  'mode': 33184,
+  'mtimeNs': 1793720373069000000,
+  'nlink': 1,
+  'path': '/var/log/dmesg.2.gz',
+  'size': 17350,
+  'uid': 0,
+  'xattrs': []}]
+BOOT_REEXECUTION_NATIVE = {'completion': ('ui-lifecycle-complete-d15ad994f8f7-20261208T221957Z-completed.json',
+                4987,
+                'cdd6e5a2ee11ab36bb55da485e961187ee664888fcfb11886af540e0c268b654'),
+ 'intent': ('ui-lifecycle-complete-d15ad994f8f7-20261208T221957Z-intent.json',
+            141923,
+            '09f08f22c51c5d593a02349ce59619d1be69db59ca4b347fd548f2e7baab686a'),
+ 'upgrade': ('ui-lifecycle-upgrade-45bd033d5d7dbb8960d17bca93d282a49c75840061461037cc2458f724faddda/completed.json',
+             43566,
+             '850a24af7a4b21bd29e2596650927ea74dcff17800025be617e42626f4ddd559'),
+ 'verified': ('ui-lifecycle-upgrade-45bd033d5d7dbb8960d17bca93d282a49c75840061461037cc2458f724faddda/verified.json',
+              749,
+              'ae0881ed6cbbceccfac301b3d60fa7ec13cf905fb1a63821d4af44949bec9f92')}
+BOOT_REEXECUTION_CONTROLLER = {'files': {'deploy/audit30/ui-storage.py': {'bytes': 140285,
+                                            'sha256': '7f1ac39c340ed7cb1feb2953c74ed197adb5fa0bfd3b5e461ce70a9b904b636f'},
+           'deploy/ui-retention/lifecycle_remote.py': {'bytes': 127276,
+                                                       'sha256': '066de4306f6151a4689a7465cc51880bbd6a63ee243475a221629410ec416a6b'}},
+ 'sourceCommit': 'd15ad994f8f73ada2155f44bd82b88e9bb43477b',
+ 'sourceTree': '88c1ccd16f87b587ea8c755d9583a0ea33a658fd'}
+BOOT_REEXECUTION_JOURNAL_SHA = '4792cde7d72dc9ffeba1170e015a25cf6622519be42e202ef35ddbc767ff9cdc'
+BOOT_REEXECUTION_TERMINAL_SERVICE = {
+    'unit': 'proofofwork-ui-lifecycle-complete-d15ad994f8f7-20261208T221957Z.service',
+    'invocationId': '14ccea810a75445b8c596ab7f83e3383',
+    'journalSha256': '4de039bdf8922c8ff3d3bad3adfce3b9065a5e16472195c92288cea6ee7df77c',
+}
+BOOT_REEXECUTION_ORDINARY = {
+    'ordinaryPlan': ('ui-lifecycle-release-d15ad994f8f7-20261208T221957Z-ordinary-plan.json',
+                     11811076, '8674c8d5b033f3162a0d31fd7a5c0fec22020cb304dc32ead1bd60cb9eed504c'),
+    'ordinaryReceipt': ('audit30-future-retention-20261209T013201.665788Z-004-completed.json',
+                        26633, '79874eb7358ae83772d30f3ece5f7824b0127f2e5e94e1ad638c79357503f70a'),
+}
+BOOT_REEXECUTION_DESCRIPTOR = {'attestationSha256': 'ddecce82b8519f8b44474eb2c1e3869f959c95579898766620fe1dc843ddb18b',
+ 'schema': 'pow-ui-boot-reexecution-attestation-v1'}
+
 def utc(): return datetime.datetime.now(datetime.timezone.utc).isoformat()
 def encoded(value): return json.dumps(value, sort_keys=True, separators=(',', ':')).encode()
 def digest(value): return hashlib.sha256(encoded(value)).hexdigest()
@@ -829,7 +918,152 @@ def verify_boot_execution_completion(prefix=Path('/')):
     return boot_execution_completion_claim()
 
 
+
+def _boot_reexecution_snapshot_matches(prefix, snapshot):
+    e = BOOT_REEXECUTION_EXECUTION
+    started, ended = e['startedUs'] * 1000, e['endedUs'] * 1000
+    expected = {
+        'LoadState': 'loaded', 'FragmentPath': '/usr/lib/systemd/system/dmesg.service',
+        'DropInPaths': '', 'NeedDaemonReload': 'no', 'Result': 'success', 'ExecMainStatus': '0',
+        'ExecStartPre': '{ path=/usr/bin/savelog ; argv[]=/usr/bin/savelog -m640 -q -p -n -c 5 /var/log/dmesg ; '
+                        'ignore_errors=yes ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }',
+        'InvocationID': e['invocationId'], 'ExecMainStartTimestampMonotonic': e['mainStartMonotonic'],
+    }
+    _boot_completion_require(prefix == Path('/') and snapshot['boot'] == e['bootId'] + '\n'
+        and snapshot['settings'] == expected and snapshot['interval'] == [started, ended],
+        'Boot re-execution interval or service authority changed')
+    _boot_completion_require(snapshot['controls'] == BOOT_LOG_PINS and snapshot['logs'] == BOOT_REEXECUTION_LOGS
+        and all(started <= row['ctimeNs'] <= ended and row['mtimeNs'] <= ended for row in snapshot['logs']),
+        'Boot re-execution held files or rotation controls changed')
+
+
+def _boot_reexecution_service_journal(unit, invocation, *, message=False):
+    fields = ('MESSAGE_ID', 'JOB_RESULT', 'UNIT', '_PID', '_UID', '_BOOT_ID', 'INVOCATION_ID',
+              '__REALTIME_TIMESTAMP', '__MONOTONIC_TIMESTAMP')
+    if message:
+        fields += ('MESSAGE',)
+    boot = BOOT_REEXECUTION_EXECUTION['bootId'].replace('-', '')
+    raw = subprocess.check_output(['/usr/bin/journalctl', '--quiet', '--no-pager', '-n', '5', '-o', 'json',
+           '--output-fields=' + ','.join(fields), '_PID=1', '_UID=0', 'UNIT=' + unit,
+           '_BOOT_ID=' + boot, 'INVOCATION_ID=' + invocation], timeout=10)
+    return [{k: row[k] for k in fields if k in row}
+            for row in (json.loads(line, object_pairs_hook=unique_pairs) for line in raw.splitlines())]
+
+
+def _boot_reexecution_journal():
+    e = BOOT_REEXECUTION_EXECUTION
+    return _boot_reexecution_service_journal(e['unit'], e['invocationId'])
+
+
+def _boot_reexecution_native_evidence():
+    predecessor = BOOT_REEXECUTION_PREDECESSOR
+    root = Path('/var/backups/proofofwork-ui/cleanup-evidence')
+    pins = BOOT_REEXECUTION_NATIVE
+    documents = {}
+    for name, (relative, size, expected) in pins.items():
+        actual, raw = hash_read(root / relative, size, True)
+        _boot_completion_require(actual == expected and len(raw) == size,
+                                 'Boot re-execution native receipt differs')
+        documents[name] = json.loads(raw, object_pairs_hook=unique_pairs)
+
+    package = root / ('ui-lifecycle-tools-' + predecessor['packageSha256'])
+    manifest, _ = read_json(package / 'package.json', predecessor['packageSha256'])
+    _boot_completion_require(all(manifest[key] == BOOT_REEXECUTION_CONTROLLER[key]
+                                 for key in ('sourceCommit', 'sourceTree')),
+                             'Boot re-execution verifier source identity differs')
+    for name, pin in BOOT_REEXECUTION_CONTROLLER['files'].items():
+        actual, _ = hash_read(package / name, pin['bytes'])
+        _boot_completion_require(manifest['files'][name] == pin and actual == pin['sha256'],
+                                 'Boot re-execution original verifier differs')
+
+    upgrade, verified = documents['upgrade'], documents['verified']
+    intent, completion = documents['intent'], documents['completion']
+    config = {'path': '/etc/proofofwork-retention/ui-lifecycle.json', 'sha256': predecessor['configSha256']}
+    upgrade_binding = {'path': str(root / pins['upgrade'][0]), 'sha256': pins['upgrade'][2]}
+    intent_binding = {'path': str(root / pins['intent'][0]), 'sha256': pins['intent'][2]}
+    _boot_completion_require(upgrade['schema'] == 'pow-ui-retention-upgrade-completed-v1'
+        and verified['schema'] == 'pow-ui-retention-upgrade-status-verified-v1'
+        and upgrade['ok'] is True and upgrade['retentionComplete'] is True and verified['ok'] is True
+        and verified['config'] == upgrade['config'] == config and verified['state'] == upgrade['state']
+        and verified['upgradeReceipt'] == upgrade_binding, 'Boot re-execution installed verifier seal differs')
+
+    guard = intent['context']['guards']
+    logs_by_path = {row['path']: row for row in BOOT_REEXECUTION_LOGS}
+    held = [row for row in guard['heldCensus'] if row['path'] in logs_by_path]
+    expected_held = [dict(path=row['path'], exists=True, device=row['dev'], mode=row['mode'], uid=row['uid'], gid=row['gid'])
+                     for row in BOOT_REEXECUTION_LOGS]
+    captured = datetime.datetime.fromisoformat(intent['atUtc'])
+    ended = datetime.datetime.fromtimestamp(BOOT_REEXECUTION_EXECUTION['endedUs'] / 1_000_000, datetime.timezone.utc)
+    _boot_completion_require(intent['operation'] == 'complete-vps-cycle' and intent['configSha256'] == config['sha256']
+        and captured > ended and guard['heldIdentityModel'] == MONTHLY_ROTATING_LOG_GUARD_MODEL
+        and sorted(held, key=lambda row: row['path']) == expected_held
+        and completion['intent'] == intent_binding and completion['ok'] is True
+        and completion['retentionComplete'] is True and completion['publicationHealthy'] is True
+        and completion['cycleId'] == predecessor['cycleId'] and completion['stateRevision'] == predecessor['revision']
+        and completion['stateSha256'] == predecessor['stateSha256']
+        and completion['pair'] == intent['context']['pair'], 'Boot re-execution completed retention cycle differs')
+
+
+    service = BOOT_REEXECUTION_TERMINAL_SERVICE
+    journal = _boot_reexecution_service_journal(service['unit'], service['invocationId'], message=True)
+    _boot_completion_require(len(journal) == 4
+        and hashlib.sha256(encoded(journal) + b'\n').hexdigest() == service['journalSha256'],
+        'Boot re-execution native completion PID1 journal differs')
+
+    prior_raw = base64.b64decode(intent['priorStateBase64'], validate=True)
+    prior = json.loads(prior_raw, object_pairs_hook=unique_pairs)
+    pending = prior['pending']
+    _boot_completion_require(hashlib.sha256(prior_raw).hexdigest() == intent['priorStateSha256']
+        == intent['request']['expectedStateSha256'] and prior['revision'] + 2 == predecessor['revision']
+        and prior['activePhase'] is None and pending['stage'] == 'ordinary-complete'
+        and pending['cycleId'] == predecessor['cycleId']
+        and prior['configSha256'] == config['sha256']
+        and intent['request']['expectedPair'] == completion['pair']
+        and completion['index'] == prior['index'], 'Boot re-execution completion predecessor differs')
+    for name, (relative, size, expected) in BOOT_REEXECUTION_ORDINARY.items():
+        path = root / relative
+        actual, _ = hash_read(path, size)
+        _boot_completion_require(pending[name] == {'path': str(path), 'sha256': expected}
+            and actual == expected, 'Boot re-execution native ordinary proof differs')
+    last_completed = {key: pending[key] for key in ('cycleId', 'retentionPolicy', 'ordinaryPlan', 'ordinaryReceipt')}
+    last_completed['retainedPair'] = completion['pair']
+    reconstructed = dict(prior, revision=predecessor['revision'], status='complete',
+                         pending=None, activePhase=None, completedContext=intent['context'],
+                         lastIntent=intent_binding, lastCompleted=last_completed)
+    _boot_completion_require(hashlib.sha256(encoded(reconstructed) + b'\n').hexdigest() == predecessor['stateSha256'],
+                             'Boot re-execution reconstructed terminal state differs')
+
+
+def verify_boot_reexecution(prefix=Path('/')):
+    """Verify the exact newer execution through its sealed native completion."""
+    pin = dict(predecessor=BOOT_REEXECUTION_PREDECESSOR, execution=BOOT_REEXECUTION_EXECUTION,
+               logs=BOOT_REEXECUTION_LOGS, native=BOOT_REEXECUTION_NATIVE,
+               controller=BOOT_REEXECUTION_CONTROLLER, journalSha256=BOOT_REEXECUTION_JOURNAL_SHA,
+               ordinary=BOOT_REEXECUTION_ORDINARY, terminalService=BOOT_REEXECUTION_TERMINAL_SERVICE)
+    _boot_completion_require(digest(pin) == BOOT_REEXECUTION_DESCRIPTOR['attestationSha256'],
+                             'Boot re-execution typed descriptor differs')
+    opening = _boot_completion_execution_snapshot()
+    _boot_reexecution_snapshot_matches(prefix, opening)
+    journal = _boot_reexecution_journal()
+    _boot_completion_require(len(journal) == 3
+        and hashlib.sha256(encoded(journal) + b'\n').hexdigest() == BOOT_REEXECUTION_JOURNAL_SHA,
+        'Boot re-execution PID1 journal differs')
+    # The sealed original verifier could validate this interval only through
+    # its direct pre-command check. Its older cleared-command pins differ.
+    _boot_reexecution_native_evidence()
+    closing = _boot_completion_execution_snapshot()
+    _boot_reexecution_snapshot_matches(prefix, closing)
+    _boot_completion_require(closing == opening, 'Boot re-execution changed while verifying receipts')
+    return dict(BOOT_REEXECUTION_DESCRIPTOR, basis='sealed-native-retention-completion',
+                rawExecStartPreRecovered=False, execution=BOOT_REEXECUTION_EXECUTION,
+                predecessor=BOOT_REEXECUTION_PREDECESSOR)
+
+
 def verify_historical_boot_log(prefix, settings, cleared, started, ended):
+    later = BOOT_REEXECUTION_EXECUTION
+    if (started == later['startedUs'] * 1000 and ended == later['endedUs'] * 1000
+            and settings.get('InvocationID') == later['invocationId']):
+        return verify_boot_reexecution(prefix)
     pin = HISTORICAL_BOOT_LOG
     boot = Path('/proc/sys/kernel/random/boot_id').read_text()
     if (prefix != Path('/') or boot != pin['boot']+'\n' or started != pin['startedUs']*1000
@@ -1409,6 +1643,7 @@ REVIEWED_RETIRED_PAIRS = (
     ('c85ec47a20f8-20261207T144725Z', '11996fcd6b07-20261206T010816Z'),
     # Display read and Growth axis publication forecast for this predecessor pair only.
     ('5eb858da501b-20261208T004545Z', 'c85ec47a20f8-20261207T144725Z'),
+    ('d15ad994f8f7-20261208T221957Z', '5eb858da501b-20261208T004545Z'),
 )
 RETIREMENT_BASE = '/var/backups/proofofwork-ui'
 RETIREMENT_EVIDENCE = RETIREMENT_BASE + '/cleanup-evidence/older-backup-retirement-6fd05dc1e04e'

@@ -133,7 +133,7 @@ class FinalFences(unittest.TestCase):
   def existing(*a):events.append(('authenticate old source',state['revision']));return object()
   def verifier(*a):self.assertEqual(state['revision'],349);events.append(('bind exact349',349));return bound
   def complete(payload,package,runtime,review):self.assertIs(runtime,bound);events.append(('staged verification',state['revision']));return {'actual':'claim'}
-  ns={'payload':{},'plan':{'request':{'configSha256':'pin','bootExecutionCompletion':SIMPLE}},'prefix':Path('/'),'existing_runtime':existing,'boot_execution_completion_verifier':verifier,'completed_mode':True,'completed_package_review':complete,'package':Path('/new'),'review':{}}
+  ns={'payload':{},'plan':{'request':{'configSha256':'pin','bootExecutionCompletion':SIMPLE}},'prefix':Path('/'),'existing_runtime':existing,'boot_execution_completion_verifier':verifier,'boot_reexecution_runtime':None,'completed_mode':True,'completed_package_review':complete,'package':Path('/new'),'review':{}}
   exec(compile(ast.Module(body=[init,bind],type_ignores=[]),'<actual-pre-effect-349-binding>','exec'),ns)
   state['revision']=350
   exec(compile(ast.Module(body=[stage],type_ignores=[]),'<actual-staged-package-boundary>','exec'),ns)
@@ -147,4 +147,152 @@ class FinalFences(unittest.TestCase):
    if bad:
     with self.assertRaisesRegex(ValueError,'changed before activation'):exec(code,ns)
    else:exec(code,ns);self.assertEqual(ns['boot_proofs'],{'bootExecutionCompletion':CLAIM})
+class BootReexecutionBridge(unittest.TestCase):
+    descriptor = {'schema': 'pow-ui-boot-reexecution-attestation-v1', 'attestationSha256': 'a' * 64}
+    claim = {**descriptor, 'rawExecStartPreRecovered': False}
+    predecessor = {'configSha256': 'c' * 64, 'stateSha256': 'd' * 64, 'packageSha256': 'e' * 64,
+                   'revision': 395, 'cycleId': 'release-d15ad994f8f7-20261208T221957Z'}
+
+    class Runtime:
+        def __init__(self, config, config_sha, storage, policy, custody, *, layout, retirement):
+            self.config, self.config_sha = config, config_sha
+            self.S, self.P, self.C = storage, policy, custody
+            self.layout, self.retirement = layout, retirement
+
+    def setUp(self):
+        changed = {'deploy/audit30/ui-storage.py', 'deploy/audit30/ui-release-policy.py',
+                   'deploy/ui-retention/install_lifecycle.py'}
+        unchanged = 'deploy/ui-retention/retirement_receipt.py'
+        record = {'sha256': '1' * 64, 'bytes': 1}
+        self.installed = {'sourceCommit': '1' * 40, 'sourceTree': '2' * 40,
+                          'files': {name: record.copy() for name in changed | {unchanged}}}
+        next_files = {name: dict(row, sha256='2' * 64) if name in changed else row.copy()
+                      for name, row in self.installed['files'].items()}
+        self.payload = {'manifest': {'files': next_files}, 'config': {'retentionPolicy': I.VPS_POLICY}}
+        config = {**self.payload['config'], 'sourceCommit': '1' * 40, 'sourceTree': '2' * 40,
+                  'package': {'path': '/installed', 'sha256': self.predecessor['packageSha256']}}
+        self.state = {'configSha256': self.predecessor['configSha256'], 'revision': 395, 'status': 'complete',
+                      'lastCompleted': {'cycleId': self.predecessor['cycleId']}}
+        self.layout = types.SimpleNamespace(prefix=Path('/'))
+        self.old = self.Runtime(config, self.predecessor['configSha256'], object(),
+                                types.SimpleNamespace(retirement_module=lambda: self.retirement_module),
+                                object(), layout=self.layout, retirement=object())
+        self.old.lock_fd = 17
+        self.old.state = lambda: (self.state, self.predecessor['stateSha256'])
+        self.retirement_module = object()
+        self.policy = object()
+        self.observations = []
+        self.storage = types.SimpleNamespace(
+            BOOT_REEXECUTION_DESCRIPTOR=self.descriptor, BOOT_REEXECUTION_PREDECESSOR=self.predecessor,
+            verify_boot_reexecution=self.verify,
+        )
+
+    def verify(self, prefix):
+        self.observations.append(prefix)
+        return self.claim.copy()
+
+    def module(self, payload, name, relative, bindings=None):
+        if relative == 'deploy/audit30/ui-storage.py':
+            self.assertIsNone(bindings)
+            return self.storage
+        self.assertEqual(relative, 'deploy/audit30/ui-release-policy.py')
+        self.assertEqual(bindings, {'_BOUND_STORAGE': self.storage, '_BOUND_RETIREMENT': self.retirement_module})
+        return self.policy
+
+    def verify_candidate(self, descriptor=None):
+        with patch.object(I, 'validate_payload'), \
+             patch.object(I, 'read_bound', return_value=json.dumps(self.installed).encode()), \
+             patch.object(I, 'verifier_module', side_effect=self.module):
+            return I.boot_reexecution_verifier(self.payload, self.old,
+                                               self.descriptor if descriptor is None else descriptor)
+
+    def test_candidate_only_rebinds_storage_and_policy_on_same_retention_runtime(self):
+        runtime = self.verify_candidate()
+        self.assertIs(type(runtime), type(self.old))
+        self.assertIs(runtime.S, self.storage)
+        self.assertIs(runtime.P, self.policy)
+        for field in ('config', 'C', 'layout', 'retirement'):
+            self.assertIs(getattr(runtime, field), getattr(self.old, field))
+        self.assertEqual(runtime.lock_fd, self.old.lock_fd)
+        self.assertEqual(runtime.boot_reexecution, self.claim)
+        self.assertEqual(self.observations, [Path('/')])
+
+    def test_wrong_descriptor_exact_state_or_companion_change_refuses_before_live_attestation(self):
+        with self.assertRaisesRegex(ValueError, 'descriptor differs'):
+            self.verify_candidate(dict(self.descriptor, future=True))
+        self.state['revision'] += 1
+        with self.assertRaisesRegex(ValueError, 'exact sealed predecessor'):
+            self.verify_candidate()
+        self.state['revision'] -= 1
+        companion = 'deploy/ui-retention/retirement_receipt.py'
+        self.payload['manifest']['files'][companion]['sha256'] = '3' * 64
+        with self.assertRaisesRegex(ValueError, 'unrelated package bytes'):
+            self.verify_candidate()
+        self.assertEqual(self.observations, [])
+
+    def test_inventory_requires_matching_attestation_after_normal_completion_review(self):
+        request = {'mode': 'completed-cycle', 'configSha256': self.predecessor['configSha256'],
+                   'stateSha256': self.predecessor['stateSha256'], 'bootReexecution': self.descriptor,
+                   'verificationPayload': self.payload}
+        runtime = self.verify_candidate()
+        with patch.object(I, 'existing_runtime', return_value=self.old), \
+             patch.object(I, 'boot_reexecution_verifier', return_value=runtime) as verifier, \
+             patch.object(I, 'completed_review', return_value={'normalStatus': True}) as normal, \
+             patch.object(I, 'read_bound', return_value=b'{}'), \
+             patch.object(I, 'guard_inventory', return_value={}), \
+             patch.object(I, 'evidence_inventory', return_value={}):
+            result = I.upgrade_inventory_locked(request, Path('/no-production-surface'))
+            verifier.assert_called_once_with(self.payload, self.old, self.descriptor)
+            normal.assert_called_once_with(runtime, request)
+            self.assertEqual(result['completedReview'], {'normalStatus': True, 'bootReexecution': self.claim})
+            for extra in ('bootExecutionCompletion', 'monthlyLogRotation', 'priorStageApprovalSha256'):
+                with self.subTest(extra=extra), self.assertRaisesRegex(ValueError, 'one boot re-execution'):
+                    I.upgrade_inventory_locked(dict(request, **{extra: True}), Path('/no-production-surface'))
+            with patch.object(self.storage, 'verify_boot_reexecution', return_value=dict(self.claim, drift=True)):
+                with self.assertRaisesRegex(ValueError, 'changed during inventory'):
+                    I.upgrade_inventory_locked(request, Path('/no-production-surface'))
+
+    def test_reexecution_rebinds_before_active_state_and_rechecks_before_activation(self):
+        tree = ast.parse((ROOT / 'deploy/ui-retention/install_lifecycle.py').read_text())
+        upgrade = next(node for node in tree.body
+                       if isinstance(node, ast.FunctionDef) and node.name == 'upgrade_remote')
+        nodes = list(ast.walk(upgrade))
+        bind = next(node for node in nodes if isinstance(node, ast.If)
+                    and ast.unparse(node.test) == "'bootReexecution' in plan['request']")
+        stage = next(node for node in nodes if isinstance(node, ast.If) and ast.unparse(node.test) == 'completed_mode'
+                     and any(isinstance(item, ast.Assign) and ast.unparse(item.targets[0]) == 'completion_verification'
+                             for item in node.body))
+        events = []
+        runtime = object()
+        def existing(*_args):
+            events.append(('installed', self.state['revision']))
+            return self.old
+        def verify(*_args):
+            events.append(('verified', self.state['revision']))
+            return runtime
+        def complete(_payload, _package, old, _review):
+            self.assertIs(old, runtime)
+            events.append(('staged', self.state['revision']))
+        namespace = {'payload': self.payload, 'plan': {'request': {'configSha256': self.old.config_sha,
+                     'bootReexecution': self.descriptor}}, 'prefix': Path('/'), 'existing_runtime': existing,
+                     'boot_reexecution_verifier': verify, 'boot_completion_runtime': None, 'completed_mode': True,
+                     'completed_package_review': complete, 'package': Path('/new'), 'review': {}}
+        exec(compile(ast.Module(body=[bind], type_ignores=[]), '<boot-reexecution-bind>', 'exec'), namespace)
+        self.state['revision'] += 1
+        exec(compile(ast.Module(body=[stage], type_ignores=[]), '<boot-reexecution-stage>', 'exec'), namespace)
+        self.assertEqual(events, [('installed', 395), ('verified', 395), ('installed', 396), ('staged', 396)])
+        review = next(node for node in tree.body if isinstance(node, ast.FunctionDef)
+                      and node.name == 'completed_package_review')
+        check = next(node for node in ast.walk(review) if isinstance(node, ast.If)
+                     and ast.unparse(node.test) == "'bootReexecution' in review")
+        namespace = {'storage': self.storage, 'runtime': self.old, 'review': {'bootReexecution': self.claim},
+                     'encoded': I.encoded, 'require': I.require, 'boot_proofs': {}}
+        verify_stage = compile(ast.Module(body=[check], type_ignores=[]), '<boot-reexecution-activation-fence>', 'exec')
+        exec(verify_stage, namespace)
+        self.assertEqual(namespace['boot_proofs'], {'bootReexecution': self.claim})
+        with patch.object(self.storage, 'verify_boot_reexecution', return_value=dict(self.claim, drift=True)):
+            with self.assertRaisesRegex(ValueError, 'changed before activation'):
+                exec(verify_stage, namespace)
+
+
 if __name__=='__main__':unittest.main(verbosity=2)

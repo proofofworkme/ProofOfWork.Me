@@ -648,6 +648,37 @@ not all 1,452 rows.
 production overlay, so this fix can reach the node as a one-file update with
 the same hash fences, drained restart and automatic restore.
 
+## Browser Phase 1 publication retention repair — 2026-12-10
+
+The live UI release is `d15ad994f8f7-20261208T221957Z` with verified rollback
+`5eb858da501b-20261208T004545Z`. The successor admits only this ordered pair
+for publication. The future retirement forecast selects the 5eb858 ordinary
+archive and its checksum and provenance sidecars, plus
+`proofofwork-www-pre-d15ad994f8f7-20261208T221957Z`. The forecast and package
+installation leave those objects intact. Retirement requires the verified
+successor and separate action-time approval of these four paths.
+
+Systemd cleared the pre-command fields after the December 8 dmesg service
+execution. The earlier attestation remains intact. The new
+`pow-ui-boot-reexecution-attestation-v1` checks this one later execution
+against its typed PID 1 records, the protected identities and change times
+of the four held logs, and the unchanged rotation controls. It authenticates
+the stock verifier's successful December 9 retention completion, its PID 1
+invocation, the installed verifier package and ordinary retirement records.
+The completed revision 395 state reconstructs from its sealed native intent
+and terminal receipt with SHA-256
+`853fb2f9dd090fd10f82022c9a52f0b1c907c04017129e1445767cfe08f8f433`.
+This proves the original guarded completion while the direct pre-command
+evidence was available. It leaves the cleared fields untouched.
+
+The installer option `plan-upgrade-complete --reconcile-boot-reexecution`
+binds only the exact completed d15 state, its config and its package. It
+accepts changes to the storage verifier, policy hash allowlist and installer,
+then repeats new evidence checks before switching the package and seals the
+normal completed status. The prior package, held logs, receipts, limits and
+release pair remain in place. Missing evidence, a different invocation or a
+changed held file refuses verification.
+
 ## Publication forecast for the 5eb858da501b rollback pair — 2026-12-08
 
 The live pair is release `5eb858da501b-20261208T004545Z` over rollback

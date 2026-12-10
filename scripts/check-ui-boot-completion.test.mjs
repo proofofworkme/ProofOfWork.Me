@@ -8,6 +8,8 @@ const suites = [
   ["boot attestation storage guards", "deploy/ui-retention/check-boot-attestation-storage.test.py"],
   ["boot completion installer and controller bridge", "deploy/ui-retention/check-boot-completion-bridge.test.py"],
   ["boot completion and historical lineage", "deploy/ui-retention/check-boot-completion-lineage.test.py"],
+  ["exact later boot attestation", "deploy/ui-retention/check-boot-reexecution-storage.test.py"],
+  ["exact Browser publication forecast", "deploy/publish/check-preservation-admission.test.py"],
 ];
 
 for (const [name, path] of suites) {

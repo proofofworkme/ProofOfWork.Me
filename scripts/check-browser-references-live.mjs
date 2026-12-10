@@ -16,6 +16,7 @@ const fileHash = createHash("sha256").update(IMAGE).digest("hex");
 const fixtureHtml = `<!doctype html><html><title>Reference fixture</title><body>
   <h1>Reference fixture</h1>
   <a href="pow://${TARGET}">Next fixture page</a>
+  <a href="pow://${WELCOME}">Historical welcome page</a>
   <a href="${EXTERNAL}">External fixture link</a>
   <img alt="Verified fixture image" src="pow://${LINKER}?sha256=${fileHash}">
   <img alt="External fixture image" src="${EXTERNAL}.png">
@@ -132,6 +133,26 @@ async function browserRoute(context, host, route) {
     await browser.getByText("Next fixture page", { exact: true }).click();
     await expect(frame.locator("h1")).toHaveText("Linked fixture page");
     await assertStatic();
+
+    await browser.getByRole("button", { name: "Back", exact: true }).click();
+    await expect(frame.locator("h1")).toHaveText("Reference fixture");
+    await browser.getByText("Page links", { exact: true }).click();
+    const [welcomeResponse] = await Promise.all([
+      page.waitForResponse(response => {
+        const url = new URL(response.url());
+        return url.origin === origin && url.pathname === `/api/v1/tx/${WELCOME}` &&
+          url.searchParams.get("network") === "livenet" && response.request().method() === "GET";
+      }),
+      browser.getByText("Historical welcome page", { exact: true }).click(),
+    ]);
+    assert.ok(welcomeResponse.ok(), `${host} linked welcome transaction is unavailable`);
+    const { tx: welcome } = await welcomeResponse.json();
+    assert.equal(welcome.txid, WELCOME);
+    assert.equal(welcome.status?.confirmed, true);
+    await expect(browser.getByLabel("Transaction ID or .pow name")).toHaveValue(WELCOME);
+    await expect(preview).toHaveAttribute("title", new RegExp(` rendered from ${WELCOME}$`, "u"));
+    await assertStatic();
+
     assert.deepEqual(fileReads, ["metadata", "bytes"]);
     assert.deepEqual(externalRequests, []);
     console.log(JSON.stringify({ host, historicalTxid: WELCOME, deployedFixture: "txid-link-and-pinned-image", passed: true }));
