@@ -666,6 +666,22 @@ older. Transactions are unaffected: each one makes its own fresh admission read.
 The Mail WORK attachment, Growth and Log loops keep their intervals. No API
 route, reader fence or admission rule changes.
 
+## Publication forecast for the bffb1db58e8a rollback pair — 2026-12-10
+
+The live pair is release `bffb1db58e8a-20261210T095302Z` over rollback
+`d15ad994f8f7-20261208T221957Z`. The next publication would retire the outgoing
+rollback's archive group
+(`proofofwork-ui-release-d15ad994f8f7-20261208T221957Z.tgz` with its `.sha256`
+and `.provenance`) and the rollback root
+`proofofwork-www-pre-bffb1db58e8a-20261210T095302Z`. This candidate adds exactly
+this ordered pair to `deploy/audit30/ui-storage.py` and
+`deploy/publish/publication_admission.py`. The successor storage writer SHA-256
+is `1f7b915cc58a84ea652f47f1e0e83715a7adcf0ecdc323956dc9013e4fa256bb`;
+`deploy/audit30/ui-release-policy.py` admits it and keeps every historical
+writer hash. As before, this is not installation or deletion authority: the
+installed retention package must be upgraded first, and the retirement needs an
+owner decision at action time.
+
 ## Browser Phase 1 publication retention repair — 2026-12-10
 
 The live UI release is `d15ad994f8f7-20261208T221957Z` with verified rollback

@@ -1644,6 +1644,7 @@ REVIEWED_RETIRED_PAIRS = (
     # Display read and Growth axis publication forecast for this predecessor pair only.
     ('5eb858da501b-20261208T004545Z', 'c85ec47a20f8-20261207T144725Z'),
     ('d15ad994f8f7-20261208T221957Z', '5eb858da501b-20261208T004545Z'),
+    ('bffb1db58e8a-20261210T095302Z', 'd15ad994f8f7-20261208T221957Z'),
 )
 RETIREMENT_BASE = '/var/backups/proofofwork-ui'
 RETIREMENT_EVIDENCE = RETIREMENT_BASE + '/cleanup-evidence/older-backup-retirement-6fd05dc1e04e'

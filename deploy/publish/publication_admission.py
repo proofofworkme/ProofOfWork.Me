@@ -28,13 +28,13 @@ REVIEWED_RETIRED_PAIRS = (
     ('9f18a0ce7032-20261118T004519Z', 'a4d2d88cd0b0-20261117T045327Z'),
     # Expanded Liquidity publication forecast for this predecessor pair only.
     ('2084747c3f8c-20261118T181547Z', '9f18a0ce7032-20261118T004519Z'),
-    # Larger List row fix publication forecast for this predecessor pair only.
     ('9b202c66062b-20261204T223002Z', '2084747c3f8c-20261118T181547Z'),
     # Summary build split publication forecast for this predecessor pair only.
     ('11996fcd6b07-20261206T010816Z', '9b202c66062b-20261204T223002Z'),
     ('c85ec47a20f8-20261207T144725Z', '11996fcd6b07-20261206T010816Z'),
     ('5eb858da501b-20261208T004545Z', 'c85ec47a20f8-20261207T144725Z'),
     ('d15ad994f8f7-20261208T221957Z', '5eb858da501b-20261208T004545Z'),
+    ('bffb1db58e8a-20261210T095302Z', 'd15ad994f8f7-20261208T221957Z'),
 )
 RETIREMENT_BASE = '/var/backups/proofofwork-ui'
 RETIREMENT_EVIDENCE = RETIREMENT_BASE + '/cleanup-evidence/older-backup-retirement-6fd05dc1e04e'

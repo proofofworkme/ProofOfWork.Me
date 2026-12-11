@@ -192,7 +192,7 @@
         "compatibility"
       ],
       "disposition": "compatible",
-      "reason": "Previously valid pages with embedded data media, pending HTML, verified attachments and confirmed DNS page links retain their existing read and sandbox behavior. The new controls interpret only supported explicit links and pinned images. First-party navigation preserves tab history and selects fresh reads, and it emits no on-chain activity or notification. The existing Computer workspace and Preferences state keep their normal owners. The release's guarded installer qualifies only the later boot-log execution and the exact completed production release and rollback pair. It preserves all existing source evidence, retained files and production node overlays.",
+      "reason": "Previously valid pages with embedded data media, pending HTML, verified attachments and confirmed DNS page links retain their existing read and sandbox behavior. The new controls interpret only supported explicit links and pinned images. First-party navigation preserves tab history and selects fresh reads, and it emits no on-chain activity or notification. The existing Computer workspace and Preferences state keep their normal owners. The release's guarded installer qualifies only the later boot-log execution and the exact completed production release and rollback pair. It preserves all existing source evidence, retained files and production node overlays. The next publication forecast admits only the bffb1db58e8a release over the d15ad994f8f7 rollback.",
       "evidence": [
         "tests/browser/browser-dns-pages.spec.mjs",
         "tests/browser/pages.spec.mjs",
