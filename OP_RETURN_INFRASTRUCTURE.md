@@ -8075,6 +8075,13 @@ GET /api/v1/tx/:txid/hex?network=livenet
 GET /api/v1/tx/:txid/outspend/:vout?network=livenet
 ```
 
+A wallet-scoped `/api/v1/token` reply (`wallet=1`) carries balances,
+spendable capacities, listings and their checkpoint evidence. It omits the
+`workAmoV5`, `workAmoV6`, `workAmoV8` and `workMarketplaceV4` status fields,
+because computing them repeats the full WORK write-status check. Read that
+status from `/api/v1/work-floor`. Other WORK-scoped `/api/v1/token` replies
+still include it, and WORK broadcast admission is unchanged.
+
 Unauthenticated confirmed-address requests use only the private local
 mempool/electrs HTTP reader. They cannot trigger a full-history fallback. For
 the canonical ID registry address, an authenticated loopback verifier request

@@ -1611,12 +1611,12 @@ expectAll("server fresh token state reads fall back to valid cached snapshots", 
   /currentMemoryTokenPayloadForRead\([\s\S]*?tokenPayloadMatchesCanonicalGate\(cachedPayload, canonicalReadGate\)[\s\S]*?cachedTokenPayloadFallbackForRead\([\s\S]*?tokenPayloadMatchesCanonicalGate\(fallbackPayload, canonicalReadGate\)/,
 ]);
 
-expectAll("server token reads always expose the AMO activation envelope", server + tokenRouteSource, [
-  /async function tokenReadResponsePayload\([\s\S]*?withWorkMarketplaceV4Metadata\(payload, network\)/,
+expectAll("server token reads expose the AMO activation envelope except in wallet replies", server + tokenRouteSource, [
+  /async function tokenReadResponsePayload\([\s\S]*?options\.walletScoped === true\s*\? payload\s*: await withWorkMarketplaceV4Metadata\(payload, network\)/,
   /const responsePayload = await tokenReadResponsePayload\([\s\S]*?indexedPayload,[\s\S]*?network,[\s\S]*?tokenScope/,
   /if \(cachedPayload\) \{[\s\S]*?tokenReadResponsePayload\([\s\S]*?cachedPayload,[\s\S]*?network,[\s\S]*?tokenScope[\s\S]*?jsonResponse\([\s\S]*?responsePayload/,
   /tokenReadResponsePayload\([\s\S]*?fallbackPayload,[\s\S]*?network,[\s\S]*?tokenScope/,
-  /tokenReadResponsePayload\([\s\S]*?walletPayload,[\s\S]*?network,[\s\S]*?tokenScope/,
+  /tokenReadResponsePayload\(walletPayload, network, tokenScope, \{\s*walletScoped: true,\s*\}\)/,
   /tokenReadResponsePayload\(payload,\s*network,\s*tokenScope/,
 ]);
 

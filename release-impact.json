@@ -100,7 +100,7 @@
         "backfill-reorg"
       ],
       "disposition": "compatible",
-      "reason": "Publication, signing, relay and admission keep existing PWM HTML and powcat1 records. The indexer and checkpointed tx, DNS and powcat endpoints need no new parser, schema, activation or backfill. Browser starts powcat verification after an explicit image-load action because the fresh metadata read reconstructs the linked file before reporting its size. The existing reader verifies fresh linker and part membership and exact bytes. A missing, reorged or unverifiable dependency cannot render as a verified image. Direct txids retain pending static visibility. DNS requires a fresh confirmed name target and subsequent page verification. The canonical text comparison shared by the API, indexer, backfill and accounting now skips byte encoding unless a string contains a surrogate. Its check holds every result to the byte definition, so ordering, hashes, replay and accounting results are unchanged. The node's one-file updater now also accepts that comparison source under its existing hash fences and automatic restore. A WORK write-status check now sorts Core's confirmed-hex mempool list with the built-in string order and reuses its own snapshot instead of hashing the same list twice; every read, fence and hash is unchanged.",
+      "reason": "Publication, signing, relay and admission keep existing PWM HTML and powcat1 records. The indexer and checkpointed tx, DNS and powcat endpoints need no new parser, schema, activation or backfill. Browser starts powcat verification after an explicit image-load action because the fresh metadata read reconstructs the linked file before reporting its size. The existing reader verifies fresh linker and part membership and exact bytes. A missing, reorged or unverifiable dependency cannot render as a verified image. Direct txids retain pending static visibility. DNS requires a fresh confirmed name target and subsequent page verification. The canonical text comparison shared by the API, indexer, backfill and accounting now skips byte encoding unless a string contains a surrogate. Its check holds every result to the byte definition, so ordering, hashes, replay and accounting results are unchanged. The node's one-file updater now also accepts that comparison source under its existing hash fences and automatic restore. A WORK write-status check now sorts Core's confirmed-hex mempool list with the built-in string order and reuses its own snapshot instead of hashing the same list twice; every read, fence and hash is unchanged. A wallet-scoped WORK token reply no longer runs and attaches the WORK write-status check, whose fields no first-party wallet caller reads. Its balances, capacities, listings, closing fences and aggregate check are unchanged; public token, work-floor and summary replies keep that status, and WORK broadcast admission is unchanged.",
       "evidence": [
         "server/powcat1.test.mjs",
         "server/powcat-reader.test.mjs",
@@ -109,7 +109,9 @@
         "tests/browser/browser-dns-pages.spec.mjs",
         "scripts/check-canonical-order.mjs",
         "deploy/amo-forward-activation/check-helper-update-node.test.py",
-        "server/work-amo-v8-metadata-readiness.test.mjs"
+        "server/work-amo-v8-metadata-readiness.test.mjs",
+        "scripts/check-index-recovery-behavior.mjs",
+        "scripts/check-live-data-contract.mjs"
       ]
     },
     {

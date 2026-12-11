@@ -13460,6 +13460,8 @@ check("fresh WORK token responses bind the complete book to Core authority", asy
 
   let metadataReads = 0;
   let authorityReads = 0;
+  let policyReads = 0;
+  let aggregateReads = 0;
   const tokenReadResponsePayload = isolatedFunction(
     API_PATH,
     "tokenReadResponsePayload",
@@ -13478,7 +13480,13 @@ check("fresh WORK token responses bind the complete book to Core authority", asy
         return authorityPayload;
       },
       tokenPayloadWithCompleteWorkListingAuthority,
-      tokenPayloadWithCurrentWorkActiveListingPolicy: (payload) => payload,
+      assertCanonicalCreditAggregateResponse: () => {
+        aggregateReads += 1;
+      },
+      tokenPayloadWithCurrentWorkActiveListingPolicy: (payload) => {
+        policyReads += 1;
+        return payload;
+      },
       withWorkMarketplaceV4Metadata: async (payload) => {
         metadataReads += 1;
         return { ...payload, workAmoV8: { checked: true } };
@@ -13505,6 +13513,58 @@ check("fresh WORK token responses bind the complete book to Core authority", asy
   );
   assert.equal(nonFreshPayload.listingAuthority, undefined);
   assert.equal(authorityReads, 1);
+  assert.equal(nonFreshPayload.workAmoV8.checked, true);
+  assert.equal(metadataReads, 2);
+
+  // A wallet reply keeps its payload, listing policy and aggregate check, and
+  // omits only the write status. Anything but a literal true keeps it.
+  const walletPayload = {
+    ...summaryPayload,
+    authoritativeWallet: true,
+    canonicalWorkCapacities: [{ transferableSubatoms: "1" }],
+    walletScoped: true,
+  };
+  policyReads = 0;
+  aggregateReads = 0;
+  const walletReply = await tokenReadResponsePayload(
+    walletPayload,
+    "livenet",
+    "WORK",
+    { walletScoped: true },
+  );
+  assert.equal(
+    JSON.stringify(walletReply),
+    JSON.stringify(walletPayload),
+  );
+  assert.equal(metadataReads, 2);
+  assert.equal(policyReads, 2);
+  assert.equal(aggregateReads, 1);
+  for (const walletScoped of [undefined, false, 1, "true"]) {
+    const before = metadataReads;
+    const reply = await tokenReadResponsePayload(
+      walletPayload,
+      "livenet",
+      "WORK",
+      { walletScoped },
+    );
+    assert.equal(reply.workAmoV8.checked, true);
+    assert.equal(metadataReads, before + 1);
+  }
+  // Only the wallet branch of the route may ask for that reply.
+  const apiSource = readFileSync(API_PATH, "utf8");
+  const tokenReplies = [
+    ...apiSource.matchAll(
+      /(?<!function )tokenReadResponsePayload\(([\s\S]*?)\);/gu,
+    ),
+  ].map((match) => match[1]);
+  const statusFree = tokenReplies.filter((args) =>
+    /walletScoped/u.test(args)
+  );
+  assert.ok(tokenReplies.length >= 6);
+  assert.deepEqual(
+    statusFree.map((args) => args.replace(/\s+/gu, " ").trim()),
+    ["walletPayload, network, tokenScope, { walletScoped: true, }"],
+  );
 
   const failingTokenReadResponsePayload = isolatedFunction(
     API_PATH,

@@ -12757,7 +12757,12 @@ async function tokenReadResponsePayload(payload, network, tokenScope, options = 
   let responsePayload =
     scope === WORK_TOKEN_ID
       ? tokenPayloadWithCurrentWorkActiveListingPolicy(
-          await withWorkMarketplaceV4Metadata(payload, network),
+          // A wallet read reports balances and capacities. The WORK write
+          // status is a separate, costly Core and database check that the
+          // app reads from work-floor; a governed WORK broadcast rechecks it.
+          options.walletScoped === true
+            ? payload
+            : await withWorkMarketplaceV4Metadata(payload, network),
           network,
         )
       : payload;
@@ -84915,7 +84920,9 @@ async function handleRequest(request, response) {
               requireCurrent: freshRead,
             },
           );
-          return tokenReadResponsePayload(walletPayload, network, tokenScope);
+          return tokenReadResponsePayload(walletPayload, network, tokenScope, {
+            walletScoped: true,
+          });
         });
         jsonResponse(
           response,
