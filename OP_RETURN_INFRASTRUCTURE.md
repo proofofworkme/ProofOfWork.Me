@@ -8082,6 +8082,15 @@ because computing them repeats the full WORK write-status check. Read that
 status from `/api/v1/work-floor`. Other WORK-scoped `/api/v1/token` replies
 still include it, and WORK broadcast admission is unchanged.
 
+Any other `/api/v1/token` reply for WORK or for every credit carries the whole
+ledger, about 80 MB, so each API process serves one at a time. A request that
+arrives while one is being built or sent gets 503 `FULL_TOKEN_READ_BUSY` with
+`Retry-After: 30`, and a reply still downloading after 15 minutes is cut off.
+A non-fresh read of this kind does not start the live WORK address scan, so it
+may trail transactions the index has not recorded yet. Wallet reads and other
+single-credit reads are not limited; prefer `/api/v1/token-summary` and
+`/api/v1/token-history` for public data.
+
 Unauthenticated confirmed-address requests use only the private local
 mempool/electrs HTTP reader. They cannot trigger a full-history fallback. For
 the canonical ID registry address, an authenticated loopback verifier request

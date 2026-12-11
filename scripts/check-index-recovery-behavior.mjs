@@ -13639,6 +13639,150 @@ check("fresh WORK token responses bind the complete book to Core authority", asy
   );
 });
 
+check("full public credit reads run one at a time until sent and settled", () => {
+  const state = { active: null };
+  const timers = new Set();
+  const releaseFullTokenRead = isolatedFunction(
+    API_PATH,
+    "releaseFullTokenRead",
+    { FULL_TOKEN_READ: state, clearTimeout: (timer) => timers.delete(timer) },
+  );
+  const admit = isolatedFunction(API_PATH, "admitFullTokenRead", {
+    FULL_TOKEN_READ: state,
+    FULL_TOKEN_READ_HOLD_MS: 900_000,
+    freshDataUnavailableError: (message) => Object.assign(
+      new Error(message),
+      { statusCode: 503 },
+    ),
+    releaseFullTokenRead,
+    setTimeout: (run, ms) => {
+      const timer = { ms, run };
+      timers.add(timer);
+      return timer;
+    },
+  });
+  const settle = isolatedFunction(API_PATH, "settleFullTokenRead", {
+    FULL_TOKEN_READ: state,
+    releaseFullTokenRead,
+  });
+  const fakeResponse = () => {
+    const response = new EventEmitter();
+    response.headers = {};
+    response.setHeader = (name, value) => { response.headers[name] = value; };
+    response.destroy = () => {
+      response.destroyed = true;
+      response.emit("close");
+    };
+    return response;
+  };
+  const refused = () => {
+    const response = fakeResponse();
+    assert.throws(() => admit(response), (error) =>
+      error.statusCode === 503 &&
+      error.details?.code === "FULL_TOKEN_READ_BUSY");
+    assert.equal(response.headers["Retry-After"], "30");
+    // A refused request settling or closing must not free the running read.
+    const running = state.active;
+    settle(response);
+    response.emit("close");
+    assert.equal(state.active, running);
+    assert.notEqual(running, null);
+  };
+
+  // A slow download holds the slot after the handler has settled.
+  const slow = fakeResponse();
+  admit(slow);
+  refused();
+  settle(slow);
+  refused();
+  slow.emit("close");
+  assert.equal(state.active, null);
+  assert.equal(timers.size, 0);
+
+  // A caller who hangs up holds the slot until the work has settled.
+  const early = fakeResponse();
+  admit(early);
+  early.emit("close");
+  refused();
+  settle(early);
+  assert.equal(state.active, null);
+
+  // One already gone before admission never emits close again.
+  const gone = fakeResponse();
+  gone.destroyed = true;
+  admit(gone);
+  refused();
+  settle(gone);
+  assert.equal(state.active, null);
+
+  // A stalled download is cut off and frees the slot.
+  const stalled = fakeResponse();
+  admit(stalled);
+  settle(stalled);
+  const [timer] = timers;
+  assert.equal(timer.ms, 900_000);
+  timer.run();
+  assert.equal(stalled.destroyed, true);
+  assert.equal(state.active, null);
+  assert.equal(timers.size, 0);
+
+  // A late close from a finished read cannot free the next one.
+  const next = fakeResponse();
+  admit(next);
+  slow.emit("close");
+  settle(slow);
+  releaseFullTokenRead({ closed: true, handled: true });
+  refused();
+
+  const route = readFileSync(API_PATH, "utf8");
+  assert.match(
+    route,
+    /if \(\s*!walletScoped &&\s*\(tokenScope === "" \|\| tokenScope === WORK_TOKEN_ID\)\s*\) \{\s*admitFullTokenRead\(response\);\s*\}\s*if \(!walletScoped && recoveryAddresses\.length === 0\) \{\s*const cachedPayload = await currentExactTipTokenPayloadForRead\(/u,
+  );
+  assert.match(
+    route,
+    /\} finally \{\s*settleFullTokenRead\(response\);\s*\}\s*\}\s*const server = http\.createServer\(/u,
+  );
+  assert.match(route, /skipLiveWork: !tokenFreshRead,/u);
+  assert.equal(route.match(/skipLiveWork:/gu).length, 1);
+});
+
+check("a public credit read can skip the live WORK scan on both build paths", async () => {
+  const WORK = "d".repeat(64);
+  for (const ledger of [{ generatedAt: "now" }, null]) {
+    for (const skipLiveWork of [true, false, undefined, 1]) {
+      let scans = 0;
+      let counters = 0;
+      const read = isolatedFunction(API_PATH, "tokenPayloadForRead", {
+        WORK_TOKEN_ID: WORK,
+        attachLedgerMetadata: (payload) => payload,
+        errorSummary: String,
+        existingCanonicalLedgerPayload: async () => ledger,
+        fastTokenPayloadSnapshot: async () => ({ base: true }),
+        ledgerTokenStateForScope: () => ({ base: true }),
+        liveWorkReadWaitMs: () => 1,
+        liveWorkTokenStateWithFallbackAfterMs: async (network, payload) => {
+          scans += 1;
+          return payload;
+        },
+        normalizeTokenScope: (value) => value,
+        rejectEmptyMainnetTokenPayload: () => false,
+        tokenPayloadReadResult: async (payload) => payload,
+        tokenPayloadWithCanonicalLedgerFloor: async (network, payload) =>
+          payload,
+        workTokenStateWithMintSupplyCounters: (payload) => {
+          counters += 1;
+          return payload;
+        },
+      });
+      const payload = await read("livenet", WORK, false, { skipLiveWork });
+      assert.equal(payload.base, true);
+      assert.equal(scans, skipLiveWork === true ? 0 : 1);
+      assert.equal(counters, skipLiveWork === true ? 1 : 0);
+    }
+  }
+});
+
 check("complete WORK listing authority uses a bounded positive exact-checkpoint cache", async () => {
   const checkpointHash = "a".repeat(64);
   const payload = {

@@ -12752,6 +12752,52 @@ async function completeWorkListingAuthorityForTokenRead(payload, network) {
   }
 }
 
+// A public credit reply for WORK or for every credit carries the whole ledger,
+// tens of megabytes. One is built and sent at a time. The slot frees only when
+// the handler has settled and the response has closed, so neither a caller who
+// hangs up early nor one who downloads slowly can stack a second reply.
+const FULL_TOKEN_READ_HOLD_MS = 15 * 60_000;
+const FULL_TOKEN_READ = { active: null };
+
+function releaseFullTokenRead(slot) {
+  if (FULL_TOKEN_READ.active === slot && slot.handled && slot.closed) {
+    clearTimeout(slot.timer);
+    FULL_TOKEN_READ.active = null;
+  }
+}
+
+function admitFullTokenRead(response) {
+  if (FULL_TOKEN_READ.active) {
+    response.setHeader("Retry-After", "30");
+    const error = freshDataUnavailableError(
+      "Another full credit read is running. Try again shortly.",
+    );
+    error.details = { code: "FULL_TOKEN_READ_BUSY" };
+    throw error;
+  }
+  const slot = {
+    closed: response.destroyed === true || response.closed === true,
+    handled: false,
+    response,
+    timer: null,
+  };
+  slot.timer = setTimeout(() => response.destroy(), FULL_TOKEN_READ_HOLD_MS);
+  slot.timer.unref?.();
+  response.once("close", () => {
+    slot.closed = true;
+    releaseFullTokenRead(slot);
+  });
+  FULL_TOKEN_READ.active = slot;
+}
+
+function settleFullTokenRead(response) {
+  const slot = FULL_TOKEN_READ.active;
+  if (slot && slot.response === response) {
+    slot.handled = true;
+    releaseFullTokenRead(slot);
+  }
+}
+
 async function tokenReadResponsePayload(payload, network, tokenScope, options = {}) {
   const scope = normalizeTokenScope(tokenScope);
   let responsePayload =
@@ -44887,12 +44933,15 @@ async function tokenPayloadForRead(
           recoveryAddresses: options.recoveryAddresses,
           recoveryTxids: options.recoveryTxids,
         };
-        payload = await liveWorkTokenStateWithFallbackAfterMs(
-          network,
-          payload,
-          liveWorkReadWaitMs(options),
-          liveOptions,
-        );
+        // The scan outlives its wait, so a public read does not start one.
+        payload = options.skipLiveWork === true
+          ? workTokenStateWithMintSupplyCounters(payload)
+          : await liveWorkTokenStateWithFallbackAfterMs(
+              network,
+              payload,
+              liveWorkReadWaitMs(options),
+              liveOptions,
+            );
       }
       if (
         indexedFreshFloor &&
@@ -44923,12 +44972,14 @@ async function tokenPayloadForRead(
       recoveryAddresses: options.recoveryAddresses,
       recoveryTxids: options.recoveryTxids,
     };
-    payload = await liveWorkTokenStateWithFallbackAfterMs(
-      network,
-      payload,
-      liveWorkReadWaitMs(options),
-      liveOptions,
-    );
+    payload = options.skipLiveWork === true
+      ? workTokenStateWithMintSupplyCounters(payload)
+      : await liveWorkTokenStateWithFallbackAfterMs(
+          network,
+          payload,
+          liveWorkReadWaitMs(options),
+          liveOptions,
+        );
   }
   if (network === "livenet") {
     payload = await tokenPayloadWithCanonicalLedgerFloor(
@@ -84772,6 +84823,12 @@ async function handleRequest(request, response) {
         );
         return;
       }
+      if (
+        !walletScoped &&
+        (tokenScope === "" || tokenScope === WORK_TOKEN_ID)
+      ) {
+        admitFullTokenRead(response);
+      }
       if (!walletScoped && recoveryAddresses.length === 0) {
         const cachedPayload = await currentExactTipTokenPayloadForRead(
           network,
@@ -84945,6 +85002,7 @@ async function handleRequest(request, response) {
             ? TOKEN_ADDRESS_HINT_LIVE_WAIT_MS
             : undefined,
         recoverWorkSalesOnly: walletScoped && tokenScope === WORK_TOKEN_ID,
+        skipLiveWork: !tokenFreshRead,
       });
       jsonResponse(
         response,
@@ -85804,6 +85862,8 @@ async function handleRequest(request, response) {
       error instanceof Error ? error.message : "Unexpected server error.",
       error && typeof error === "object" ? error.details : undefined,
     );
+  } finally {
+    settleFullTokenRead(response);
   }
 }
 
