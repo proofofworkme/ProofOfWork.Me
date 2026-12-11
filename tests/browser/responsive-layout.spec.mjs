@@ -789,7 +789,25 @@ async function installApiFixtures(
         token: fixtureTokenState,
       };
     } else if (pathname === "/api/v1/work-floor") {
-      json = WORK_FLOOR;
+      if (url.searchParams.get("view") === "display") {
+        const { actualValue, workAmoV5, workAmoV6, workAmoV8, ...floor } = WORK_FLOOR;
+        const { workAmoV8: valueReadiness, ...displayValue } = actualValue;
+        json = {
+          ...floor,
+          actualValue: displayValue,
+          view: "display",
+          provenance: {
+            contract: "proof-of-work-canonical-summary-v1",
+            coherent: true,
+            served: "exact-tip",
+            indexedThroughBlock: floor.indexedThroughBlock,
+            indexedThroughBlockHash: floor.indexedThroughBlockHash,
+            snapshotId: floor.snapshotId,
+          },
+        };
+      } else {
+        json = WORK_FLOOR;
+      }
     } else if (pathname === "/api/v1/token-history") {
       const kind = url.searchParams.get("kind");
       if (kind === "listings" && tokenListingHistoryGate) {

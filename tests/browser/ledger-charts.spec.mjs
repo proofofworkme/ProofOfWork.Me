@@ -154,7 +154,21 @@ async function fixtures(page, options = {}) {
     const url = new URL(route.request().url());
     const path = url.pathname.replace(/^\/test-api/u, "");
     let payload;
-    if (path === "/api/v1/work-floor") payload = floor;
+    if (path === "/api/v1/work-floor") {
+      if (url.searchParams.get("view") !== "display") return route.fulfill({ status: 503 });
+      payload = {
+        ...floor,
+        view: "display",
+        provenance: {
+          contract: "proof-of-work-canonical-summary-v1",
+          coherent: true,
+          served: "exact-tip",
+          indexedThroughBlock: floor.indexedThroughBlock,
+          indexedThroughBlockHash: floor.indexedThroughBlockHash,
+          snapshotId: floor.snapshotId,
+        },
+      };
+    }
     else if (path === "/api/v1/work-summary") payload = { floor, token: state, indexedAt: NOW, network: "livenet" };
     else if (path === "/api/v1/infinity-summary") payload = bondSummary(POWB, state, options);
     else if (path === "/api/v1/inception-summary") payload = bondSummary(INCB, state, options);
@@ -251,7 +265,12 @@ for (const surface of surfaces) {
 
 test("WORK Auto discloses log scale and an explicit linear choice changes the geometry", async ({ page }) => {
   await fixtures(page);
+  const displayRead = page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname === "/api/v1/work-floor" && url.searchParams.get("view") === "display" && response.ok();
+  });
   await page.goto("/?work=1");
+  await displayRead;
   const chart = page.locator(".ledger-chart").first();
   await expect(chart).toBeVisible({ timeout: 45000 });
   await expect(chart).toContainText(/log/iu);

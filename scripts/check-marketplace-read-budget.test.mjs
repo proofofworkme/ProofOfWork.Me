@@ -222,25 +222,116 @@ for (const standalone of [false,true]) test(`${standalone?'standalone':'Computer
   assert.equal(reads.length,1);assert.equal(reads[0][0],true);assert.equal(reads[0][1],false);assert.equal(reads[0][2],controller.signal);
 });
 
-test('the WORK floor loop reads once per cycle after a verified quote is shown',async()=>{
-  const reads=[];let cycle,interval;const waits=[];const accepted={current:undefined};
-  const context={network:'livenet',marketplaceMode:false,activeFolder:'work',walletMode:false,tokenRouteShowsWorkFloor:false,workTokenMode:false,
-    MARKETPLACE_LIVE_REFRESH_MS:60000,WORK_FLOOR_LIVE_REFRESH_MS:15000,WORK_FLOOR_DISPLAY_REFRESH_MS:60000,BACKGROUND_FRESH_REFRESH_DELAY_MS:1000,acceptedWorkFloorQuoteRef:accepted,
-    workWriteModeForQuote:quote=>quote?.mode??'paused',
-    createVisibleReadLoop:(read,ms)=>{cycle=read;interval=ms;return()=>{};},refreshMarketplaceBrowseSummary:()=>assert.fail('WORK floor used the marketplace summary'),
-    waitForDisplayRead:async ms=>{waits.push(ms);},refreshTokenBtcUsd:async fresh=>{reads.push(['price',fresh]);},
-    refreshWorkFloor:async(silent,fresh)=>{reads.push(['floor',silent,fresh]);if(fresh)accepted.current={snapshotId:'s'};}};
-  vm.runInNewContext(metricEffect(),context)();assert.equal(typeof interval,'function');assert.equal(interval(),15000,'no quote yet keeps the short interval');
+function workFloorDisplayEffect({ read, route = {} }) {
+  let cycle, interval, display;
+  const prices = [];
+  const fallbackPrices = [];
+  class ProofApiRequestError extends Error {
+    constructor(code) {
+      super(code);
+      this.code = code;
+    }
+  }
+  const context = {
+    network: 'livenet', marketplaceMode: false, activeFolder: 'work',
+    walletMode: false, tokenRouteShowsWorkFloor: false, workTokenMode: false, ...route,
+    MARKETPLACE_LIVE_REFRESH_MS: 60_000, WORK_FLOOR_LIVE_REFRESH_MS: 15_000,
+    WORK_FLOOR_DISPLAY_REFRESH_MS: 60_000, ProofApiRequestError,
+    isTransientProofApiReadError: error => error instanceof ProofApiRequestError,
+    createVisibleReadLoop: (read, delay) => { cycle = read; interval = delay; return () => {}; },
+    refreshMarketplaceBrowseSummary: () => assert.fail('WORK floor used the AMO summary'),
+    refreshWorkFloor: () => assert.fail('display requested WORK write readiness'),
+    fetchWorkFloorDisplayQuote: read,
+    setWorkFloorDisplayRead: value => { display = typeof value === 'function' ? value(display) : value; },
+    setTokenBtcUsd: value => prices.push(value),
+    refreshTokenBtcUsd: async fresh => { fallbackPrices.push(fresh); },
+  };
+  vm.runInNewContext(metricEffect(), context)();
+  return { cycle, interval, prices, fallbackPrices, display: () => display, ProofApiRequestError };
+}
+
+for (const [surface, route] of [
+  ['standalone WORK', { activeFolder: 'inbox', workTokenMode: true }],
+  ['Computer WORK', { activeFolder: 'work' }],
+  ['standalone Wallet', { activeFolder: 'inbox', walletMode: true }],
+  ['Computer Wallet', { activeFolder: 'wallet' }],
+  ['WORK credit detail', { activeFolder: 'token', tokenRouteShowsWorkFloor: true }],
+]) test(`${surface} reads only the display quote each visible cycle`, async () => {
+  const reads = [];
+  const display = { quote: { snapshotId: 'verified', btcUsd: 82_000 }, lastGood: false };
+  const f = workFloorDisplayEffect({ route, read: async signal => { reads.push(signal); return display; } });
+  assert.equal(f.interval(), 15_000);
   const controller=new AbortController();
-  await cycle(controller.signal);
-  assert.deepEqual(reads,[['price',false],['floor',true,false],['price',true],['floor',true,true]]);assert.deepEqual(waits,[1000]);
-  reads.length=0;waits.length=0;await cycle(controller.signal);await cycle(controller.signal);
-  assert.deepEqual(reads,[['price',true],['floor',true,true],['price',true],['floor',true,true]]);assert.deepEqual(waits,[]);
-  accepted.current=undefined;reads.length=0;await cycle(controller.signal);
-  assert.equal(reads.filter(read=>read[0]==='floor').length,2);
-  accepted.current={mode:'native-q16'};assert.equal(interval(),60000,'a ready quote refreshes once a minute');
-  accepted.current={mode:'legacy-q8'};assert.equal(interval(),60000);
-  accepted.current={mode:'paused'};assert.equal(interval(),15000,'a paused quote must recover quickly');
+  await f.cycle(controller.signal);
+  await f.cycle(controller.signal);
+  assert.deepEqual(reads, [controller.signal, controller.signal]);
+  assert.equal(f.display(), display);
+  assert.equal(f.interval(), 60_000);
+  assert.deepEqual(f.prices, [82_000, 82_000]);
+  assert.deepEqual(f.fallbackPrices, []);
+});
+
+test('WORK floor retains a labeled quote on a transient error and clears an unverified checkpoint', async () => {
+  let error;
+  const prior = { quote: { snapshotId: 'verified', btcUsd: 82_000 }, lastGood: false };
+  const f = workFloorDisplayEffect({ read: async () => { if (error) throw error; return prior; } });
+  const { signal } = new AbortController();
+  await f.cycle(signal);
+  error = new f.ProofApiRequestError('CANONICAL_SUMMARY_UNAVAILABLE');
+  await f.cycle(signal);
+  assert.equal(f.display().quote, prior.quote);
+  assert.equal(f.display().lastGood, true);
+  assert.equal(f.interval(), 15_000);
+  error = new f.ProofApiRequestError('CANONICAL_SUMMARY_CHECKPOINT_MISMATCH');
+  await f.cycle(signal);
+  assert.equal(f.display(), null);
+  error = undefined;
+  await f.cycle(signal);
+  error = new f.ProofApiRequestError('CANONICAL_WORK_FLOOR_DISPLAY_STALE');
+  await f.cycle(signal);
+  assert.equal(f.display(), null);
+  assert.deepEqual(f.fallbackPrices, [false, false, false]);
+});
+
+test('an aborted display read cannot change WORK floor or price state', async () => {
+  const controller = new AbortController();
+  const f = workFloorDisplayEffect({ read: async () => {
+    controller.abort();
+    return { quote: { btcUsd: 82_000 }, lastGood: false };
+  } });
+  await f.cycle(controller.signal);
+  assert.equal(f.display(), undefined);
+  assert.deepEqual(f.prices, []);
+  assert.deepEqual(f.fallbackPrices, []);
+});
+
+test('the display reader requires one matched checkpoint and refuses readiness fields', async () => {
+  const hash = 'a'.repeat(64);
+  const verified = {
+    view: 'display', snapshotId: 'verified', indexedThroughBlock: 100, indexedThroughBlockHash: hash,
+    provenance: {
+      contract: 'proof-of-work-canonical-summary-v1', coherent: true, served: 'exact-tip',
+      snapshotId: 'verified', indexedThroughBlock: 100, indexedThroughBlockHash: hash,
+    },
+  };
+  const { signal } = new AbortController();
+  let response = verified;
+  const run = vm.runInNewContext(declaration('fetchWorkFloorDisplayQuote')+'\nfetchWorkFloorDisplayQuote', {
+    fetchProofApiJson: async (path, network, options) => {
+      assert.equal(path, '/api/v1/work-floor?view=display');
+      assert.equal(network, 'livenet');
+      assert.equal(options.signal, signal);
+      return response;
+    },
+    normalizeWorkFloorQuote: payload => payload,
+  });
+  assert.equal((await run(signal)).quote, verified);
+  response = { ...verified, view: undefined };
+  await assert.rejects(run(signal), /could not be verified/);
+  response = { ...verified, indexedThroughBlockHash: 'b'.repeat(64) };
+  await assert.rejects(run(signal), /conflicting evidence/);
+  response = { ...verified, workAmoV8: { ready: true } };
+  await assert.rejects(run(signal), /conflicting evidence/);
 });
 test('a visible read loop asks for its delay after every cycle and still accepts a number',async()=>{
   const source=ts.transpileModule(loopSource,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;

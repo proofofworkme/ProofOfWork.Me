@@ -2205,8 +2205,8 @@ expect(
     ),
 );
 expect(
-  "Wallet preserves owner-only V3 WORK relic recovery before V8 and hides it after activation",
-  /normalizedWalletAddress &&\s*!workV8DeclarationBoundaryObserved\(workFloorQuote\)\s*\?\s*closedListings/.test(
+  "Wallet preserves owner-only V3 WORK relic recovery with pre-V8 readiness and hides it after activation",
+  /normalizedWalletAddress &&\s*workFloorQuote &&\s*!workV8DeclarationBoundaryObserved\(workFloorQuote\)\s*\?\s*closedListings/.test(
     walletRecoverableV3WorkRelicsSource,
   ) &&
     /item\.relic === true[\s\S]*item\.confirmed === true[\s\S]*!closedListingIdsWithCloseTransaction\.has\([\s\S]*tokenListingStateKey\(item\)[\s\S]*item\.sellerAddress\.trim\(\)\.toLowerCase\(\) ===\s*normalizedWalletAddress[\s\S]*isWorkToken\(item\)[\s\S]*item\.saleAuthorization\.version ===\s*TOKEN_SALE_AUTH_WORK_MARKET_V2_VERSION/.test(
@@ -3233,9 +3233,10 @@ expect(
     /function workFloorLastGoodStatusText[\s\S]*WORK exact-tip refresh did not produce a newer verified summary[\s\S]*Showing verified last-good[\s\S]*Pending mints, bonds, and transfers do not affect the confirmed WORK floor/.test(
       app,
     ) &&
-    /catch \(error\)[\s\S]*fresh && lastGoodQuote[\s\S]*proofApiLastGoodReadStatus\([\s\S]*setWorkFloorLastGoodStatus\([\s\S]*structuredStatus \|\| workFloorLastGoodStatusText\(lastGoodQuote\)/.test(
+    /catch \(error\)[\s\S]*fresh && lastGoodQuote[\s\S]*showLastGoodReadWarning\([\s\S]*workFloorLastGoodStatusText\(lastGoodQuote\)/.test(
       refreshWorkFloorBlock,
     ) &&
+    /const displayedWorkFloorQuote = workFloorDisplayRead\?\.quote;/.test(app) &&
     /let tokenUsedIndexedFallback = false;[\s\S]*let floorUsedIndexedFallback = false;[\s\S]*const usedIndexedFallback =[\s\S]*tokenUsedIndexedFallback \|\| floorUsedIndexedFallback/.test(
       app,
     ) &&
@@ -3618,7 +3619,7 @@ expect(
     /retainedEarlierSummaryLane &&[\s\S]*workFloorTransition\.incomingBoundaryObserved[\s\S]*workV8DeclarationBoundaryLatchRef\.current = true/.test(
       refreshMarketplaceSummaryBlock,
     ) &&
-    /if \(retainedEarlierSummaryLane\) \{[\s\S]*previousMarketplaceSnapshot\?\.workFloor \?\? previousWorkFloor[\s\S]*return undefined;[\s\S]*const acceptedRegistryState =/.test(
+    /if \(retainedEarlierSummaryLane\) \{\s*setMarketplaceSummaryReadState\(\s*previousMarketplaceSnapshot[\s\S]*return undefined;[\s\S]*const acceptedRegistryState =/.test(
       refreshMarketplaceSummaryBlock,
     ) &&
     marketplaceSummaryRetentionGateIndex >= 0 &&

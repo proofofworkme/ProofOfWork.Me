@@ -58560,6 +58560,38 @@ async function workFloorResponsePayload(network, fresh = false) {
   );
 }
 
+function workFloorWithoutWriteStatus(payload) {
+  const { workMarketplaceV4, workAmoV5, workAmoV6, workAmoV8, ...display } = payload;
+  // Stored floor snapshots can carry old readiness at the root or inside their value records.
+  for (const key of ["actualValue", "floor", "workFloor"]) {
+    if (display[key] && typeof display[key] === "object" && !Array.isArray(display[key])) {
+      display[key] = workFloorWithoutWriteStatus(display[key]);
+    }
+  }
+  return display;
+}
+
+async function workFloorDisplayResponsePayload(network) {
+  return deduplicatedSummaryRead(`work-floor:${network}:display`, async () => {
+    const quote = await summaryPayloadWithCanonicalProvenance(
+      await cachedWorkFloorPayload(network, false), network, true, "work-floor",
+    );
+    const { indexedThroughBlock, indexedThroughBlockHash, lagBlocks, snapshotId } = quote.provenance;
+    if (!Number.isSafeInteger(lagBlocks) || lagBlocks > CANONICAL_FRESH_LAST_GOOD_MAX_LAG_BLOCKS) {
+      const error = freshDataUnavailableError("Verified WORK floor display is catching up.");
+      error.details = { code: "CANONICAL_WORK_FLOOR_DISPLAY_STALE", lagBlocks };
+      throw error;
+    }
+    return {
+      ...workFloorWithoutWriteStatus(quote),
+      indexedThroughBlock,
+      indexedThroughBlockHash,
+      snapshotId,
+      view: "display",
+    };
+  });
+}
+
 async function fastLivenetWorkSummaryPayload(network, includeWorkTransferProjection = true) {
   const ledger = await existingCurrentCanonicalLedgerPayloadWithinMs(
     network,
@@ -83878,6 +83910,12 @@ async function handleRequest(request, response) {
 
     const network = networkFromSearch(url.searchParams);
     const freshRead = freshReadRequested(url.searchParams);
+    const workFloorDisplayRead = !freshRead && url.pathname === "/api/v1/work-floor" && url.searchParams.get("view") === "display";
+    if (workFloorDisplayRead && network !== "livenet") {
+      errorResponse(response, 400, "Verified WORK floor display requires livenet.");
+      return;
+    }
+    const checkpointedRead = freshRead || workFloorDisplayRead;
     const permissionInspectionRead = url.pathname === "/api/v1/permission" && url.searchParams.get("inspect") === "1";
 
     // This route is explicitly historical display data, never a canonical
@@ -83914,8 +83952,8 @@ async function handleRequest(request, response) {
         return;
       }
       serveFreshLastGood =
-        freshRead && canonicalFreshReadCanUseLastGood(url, gate);
-      if (freshRead && gate.atTip !== true && !serveFreshLastGood) {
+        checkpointedRead && canonicalFreshReadCanUseLastGood(url, gate);
+      if (checkpointedRead && gate.atTip !== true && !serveFreshLastGood) {
         errorResponse(
           response,
           503,
@@ -83925,7 +83963,7 @@ async function handleRequest(request, response) {
         return;
       }
       if (
-        freshRead &&
+        checkpointedRead &&
         canonicalSummarySnapshotReadGateApplies(url.pathname) &&
         !gate.summarySnapshotOk
       ) {
@@ -85303,8 +85341,10 @@ async function handleRequest(request, response) {
       jsonResponse(
         response,
         200,
-        await workFloorResponsePayload(network, freshRead),
-        freshRead ? FRESH_READ_CACHE_CONTROL : READ_CACHE_CONTROL,
+        workFloorDisplayRead
+          ? await workFloorDisplayResponsePayload(network)
+          : await workFloorResponsePayload(network, freshRead),
+        checkpointedRead ? FRESH_READ_CACHE_CONTROL : READ_CACHE_CONTROL,
       );
       return;
     }

@@ -1,52 +1,62 @@
 {
   "format": "pow-upgrade-impact-v1",
-  "upgrade": "browser-verified-page-references",
-  "liveCheck": "scripts/check-browser-references-live.mjs",
+  "upgrade": "checkpoint-bound-work-floor-display",
+  "liveCheck": "scripts/check-work-floor-display-live.mjs",
   "ciTests": [
     "scripts/check-upgrade-impact.test.mjs",
-    "scripts/check-dns-page-links.test.mjs",
-    "scripts/check-dns-page-links-raw.test.mjs",
-    "server/dns-page-link-discovery.test.mjs",
-    "src/shared/protocol/dnsSubdomainPages.test.mjs",
-    "server/powcat1.test.mjs",
-    "server/powcat-reader.test.mjs",
-    "src/shared/protocol/powcatMail.test.mjs",
-    "scripts/check-powcat-live.test.mjs",
-    "server/search-projection.test.mjs",
+    "server/work-floor-response.test.mjs",
+    "scripts/check-marketplace-read-budget.test.mjs",
+    "scripts/check-summary-transition-freshness.test.mjs",
     "scripts/check-current-growth.test.mjs",
-    "scripts/check-linked-growth-live.test.mjs",
-    "scripts/check-seo-metadata.test.mjs",
-    "scripts/check-ui-boot-completion.test.mjs",
-    "scripts/check-marketplace-read-budget.test.mjs"
+    "server/work-amo-v8-metadata-readiness.test.mjs"
   ],
   "reviews": [
     {
       "targets": [
-        "browser",
+        "wallet",
+        "work",
+        "token",
         "computer",
         "nft"
       ],
       "disposition": "affected",
-      "reason": "The standalone Browser and Computer Browser use the same first-party controls for txid, .pow and HTTPS links. Confirmed Mainnet HTML can display bounded raster image data from a Mainnet powcat1 linker with a pinned SHA-256. The reader selects Load referenced images to start verification before Browser passes passive data into the inert frame. A network change clears the prior page and cancels its pending reference reads. Source, permissions and Run app retain their existing behavior. The NFT compatibility bundle mirrors Computer byte for byte. The local regression exercises both entry points with deterministic records. The live gate checks the historical welcome transaction from the live API and exercises link and reader-initiated image rendering from the deployed bundles with isolated read-only fixtures.",
+      "reason": "The visible Wallet, WORK and WORK-priced credit views use a checkpoint-bound display quote in standalone products and Computer. Computer's NFT compatibility bundle supplies the same embedded workspaces. The quote carries canonical provenance and updates display values independently of WORK action readiness. Check WORK readiness requests the existing fresh gate on demand. A displayed or last-verified quote cannot establish write authority. The local tests exercise display refresh and the separate fresh action path. The release check covers rendered standalone and embedded consumers.",
       "evidence": [
-        "tests/browser/browser-dns-pages.spec.mjs",
-        "tests/browser/computer-layouts.spec.mjs",
-        "scripts/check-browser-references-live.mjs",
+        "scripts/check-marketplace-read-budget.test.mjs",
+        "scripts/check-ui-contract.mjs",
+        "tests/browser/responsive-layout.spec.mjs",
+        "scripts/check-work-floor-display-live.mjs",
         "deploy/publish/check-ui-release.test.py"
       ]
     },
     {
       "targets": [
-        "wallet",
-        "work",
-        "token"
+        "api"
       ],
       "disposition": "affected",
-      "reason": "While a Wallet, WORK or credit page is visible, its automatic WORK floor and dollar price refresh now waits 60 seconds after each read instead of 15, because each fresh floor read costs the API several seconds of CPU and holds up other requests. A missing quote or one whose WORK writes are paused keeps the 15-second wait, so disabled WORK actions recover as before. Returning to the page still reads at once. Every transaction keeps its own fresh admission read before signing and before broadcast, and the Mail WORK attachment check keeps 15 seconds. The browser reference upgrade leaves these surfaces otherwise unchanged: following a link or reusing an image adds no WORK movement, and Browser requests no wallet permission.",
+      "reason": "The existing WORK floor endpoint accepts an explicit display view that checks the snapshot and block hash and supplies display values without executing AMO write-status audits. It carries a distinct view marker and freshness provenance. Existing callers of the default and fresh admission modes keep their response contract and write-status checks. The separate display response cannot share an admission in-flight result. Tests cover the same checkpoint and fail-closed behavior when verification is unavailable.",
       "evidence": [
-        "scripts/check-marketplace-read-budget.test.mjs",
-        "tests/browser/wallet-connection.spec.mjs",
-        "tests/browser/growth.spec.mjs"
+        "server/work-floor-response.test.mjs",
+        "scripts/check-live-data-contract.mjs",
+        "scripts/check-summary-transition-freshness.test.mjs",
+        "scripts/check-work-floor-display-live.mjs"
+      ]
+    },
+    {
+      "targets": [
+        "wire",
+        "indexer",
+        "backfill-reorg",
+        "local-signing"
+      ],
+      "disposition": "compatible",
+      "reason": "An existing signed WORK transfer still prepares against fresh canonical readiness, revalidates before broadcast and enters the same node admission, index, replay and pending paths. The verified floor display reads the existing ledger checkpoint with its hash and freshness fences. Historical encodings, UTXOs, reservation rules, pending membership and confirmed accounting use the same evidence. No activation or backfill is required for the display view.",
+      "evidence": [
+        "scripts/check-ui-contract.mjs",
+        "scripts/check-index-recovery-behavior.mjs",
+        "scripts/check-summary-preview-live.mjs",
+        "server/work-amo-v8-metadata-readiness.test.mjs",
+        "scripts/check-summary-transition-freshness.test.mjs"
       ]
     },
     {
@@ -54,78 +64,11 @@
         "landing"
       ],
       "disposition": "compatible",
-      "reason": "Browser already has its homepage product card, shared Utility menu and Computer launcher item. The upgrade uses the same product, icon, title, metadata, host and navigation entry points. The rendered homepage card and product directory remain part of the release check.",
+      "reason": "The homepage catalog, names, links and metadata still discover the existing Wallet, WORK and credit surfaces. The display read adds no destination or product. The release check verifies the rendered homepage.",
       "evidence": [
         "tests/browser/seo.spec.mjs",
         "tests/browser/product-interface.spec.mjs",
-        "tests/browser/computer-layouts.spec.mjs",
-        "scripts/check-browser-references-live.mjs"
-      ]
-    },
-    {
-      "targets": [
-        "desktop",
-        "files",
-        "mail"
-      ],
-      "disposition": "compatible",
-      "reason": "The historical Browser welcome body at 8c2fd17b10a6550896035b9f725054d3c6e10c314911808d8f7aaa2955c3015b remains exact and browsable. Existing Mail review and the Files publisher produce the same authored PWM HTML, powcat1 parts and linker records. Selecting a displayed reference consumes those records without creating a new attachment, delivery or fee. Existing Mail and Files and public Desktop continue to show the original bytes and publication state.",
-      "evidence": [
-        "tests/browser/desktop-welcome-ui.spec.mjs",
-        "tests/browser/powcat-files-mail.spec.mjs",
-        "tests/browser/pages.spec.mjs",
-        "scripts/check-browser-references-live.mjs"
-      ]
-    },
-    {
-      "targets": [
-        "pages",
-        "dns"
-      ],
-      "disposition": "compatible",
-      "reason": "Standalone Pages and Computer Pages import, edit and publish exact HTML through ordinary Mail review and keep their existing preview behavior. DNS owner actions, confirmed root and one-level child resolution and their activation gates retain their existing canonical readers. Following an authored .pow name repeats existing Browser resolution and never grants authority to change the name.",
-      "evidence": [
-        "tests/browser/pages.spec.mjs",
-        "tests/browser/advanced-dns.spec.mjs",
-        "tests/browser/browser-dns-pages.spec.mjs",
-        "server/dns-page-link-discovery.test.mjs",
-        "src/shared/protocol/dnsSubdomainPages.test.mjs"
-      ]
-    },
-    {
-      "targets": [
-        "wire",
-        "indexer",
-        "api",
-        "backfill-reorg"
-      ],
-      "disposition": "compatible",
-      "reason": "Publication, signing, relay and admission keep existing PWM HTML and powcat1 records. The indexer and checkpointed tx, DNS and powcat endpoints need no new parser, schema, activation or backfill. Browser starts powcat verification after an explicit image-load action because the fresh metadata read reconstructs the linked file before reporting its size. The existing reader verifies fresh linker and part membership and exact bytes. A missing, reorged or unverifiable dependency cannot render as a verified image. Direct txids retain pending static visibility. DNS requires a fresh confirmed name target and subsequent page verification. The canonical text comparison shared by the API, indexer, backfill and accounting now skips byte encoding unless a string contains a surrogate. Its check holds every result to the byte definition, so ordering, hashes, replay and accounting results are unchanged. The node's one-file updater now also accepts that comparison source under its existing hash fences and automatic restore. A WORK write-status check now sorts Core's confirmed-hex mempool list with the built-in string order and reuses its own snapshot instead of hashing the same list twice; every read, fence and hash is unchanged. A wallet-scoped WORK token reply no longer runs and attaches the WORK write-status check, whose fields no first-party wallet caller reads. Its balances, capacities, listings, closing fences and aggregate check are unchanged; public token, work-floor and summary replies keep that status, and WORK broadcast admission is unchanged. A public full-ledger token reply, for WORK or every credit, is now built and sent one at a time, and a non-fresh one no longer starts the live WORK address scan; wallet, single-credit, summary and history reads and every write gate are unchanged.",
-      "evidence": [
-        "server/powcat1.test.mjs",
-        "server/powcat-reader.test.mjs",
-        "server/dns-page-link-discovery.test.mjs",
-        "scripts/check-dns-page-links-raw.test.mjs",
-        "tests/browser/browser-dns-pages.spec.mjs",
-        "scripts/check-canonical-order.mjs",
-        "deploy/amo-forward-activation/check-helper-update-node.test.py",
-        "server/work-amo-v8-metadata-readiness.test.mjs",
-        "scripts/check-index-recovery-behavior.mjs",
-        "scripts/check-live-data-contract.mjs"
-      ]
-    },
-    {
-      "targets": [
-        "activity",
-        "search"
-      ],
-      "disposition": "compatible",
-      "reason": "Log including the Activity alias and standalone and embedded Search continue to expose the original canonical HTML, name and linked-file evidence subject to their existing coverage rules. A view or click has no carrier or checkpoint index row. The established linked-file live checker reconciles the canonical linker and part evidence across Search and Log at one checkpoint.",
-      "evidence": [
-        "scripts/check-powcat-live.mjs",
-        "scripts/check-powcat-live.test.mjs",
-        "server/search-projection.test.mjs",
-        "tests/browser/search-ui.spec.mjs"
+        "scripts/check-work-floor-display-live.mjs"
       ]
     },
     {
@@ -134,44 +77,72 @@
         "accounting"
       ],
       "disposition": "compatible",
-      "reason": "Growth and WORK continue to count the existing HTML publication, file carriers, payments and valid attached WORK once. Following a link or reusing an image adds zero transactions, miner fees, payment, WORK movement, modeled demand and capacity. Existing product coverage, fee assumptions, blockspace allocations, and generated reports keep the same inputs. The release gate also checks the rendered Growth dashboard.",
+      "reason": "Growth and WORK derive the same live and frozen network value from the existing canonical ledger. The display view reads that floor and adds zero records, fees, WORK movement, modeled demand or capacity. Product coverage, fee assumptions, allocations and generated reports keep the same inputs. The release check compares exact live WORK values across the display, existing floor and Growth at one checkpoint and verifies the rendered Growth dashboard.",
       "evidence": [
         "scripts/check-current-growth.test.mjs",
-        "scripts/check-linked-growth-live.test.mjs",
+        "scripts/check-growth-forecast.test.mjs",
         "tests/browser/growth.spec.mjs",
-        "scripts/check-browser-references-live.mjs"
+        "scripts/check-work-floor-display-live.mjs"
       ]
     },
     {
       "targets": [
-        "permission",
-        "local-signing"
+        "activity",
+        "search"
       ],
       "disposition": "compatible",
-      "reason": "Browser does not request wallet permission, prepare transactions, read wallet state for references or expose methods through the frame. Wallet and Permission stay in their own standalone and Computer workspaces under existing local review and wallet authority.",
+      "reason": "Log with its Activity alias and Search keep their existing canonical confirmed and pending records in standalone products and Computer. Fetching a displayed floor produces no carrier or index row. A confirmed WORK transfer retains its original Search and Log projection and position.",
       "evidence": [
-        "tests/browser/browser-dns-pages.spec.mjs",
-        "tests/browser/pages.spec.mjs",
-        "tests/browser/wallet-connection.spec.mjs",
-        "tests/browser/permission-ui.spec.mjs"
+        "server/search-projection.test.mjs",
+        "server/db/log-history-transfer-display.test.mjs",
+        "scripts/check-live-data-contract.mjs"
+      ]
+    },
+    {
+      "targets": [
+        "marketplace",
+        "mail"
+      ],
+      "disposition": "compatible",
+      "reason": "AMO continues reading its verified browsing snapshot for display and uses its own fresh settlement admission at action time. Mail keeps its separate WORK attachment admission hydration and fresh checks during preparation and before broadcast. The periodic display quote cannot supply either product's write status.",
+      "evidence": [
+        "scripts/check-marketplace-read-budget.test.mjs",
+        "scripts/check-ui-contract.mjs",
+        "tests/browser/amo-browse.spec.mjs",
+        "tests/browser/mail-compose.spec.mjs"
+      ]
+    },
+    {
+      "targets": [
+        "desktop",
+        "files",
+        "notifications"
+      ],
+      "disposition": "compatible",
+      "reason": "Public Desktop and Computer Files preserve their file discovery, account scope and exact bytes. A floor read adds no Mail or Files record and has no notification state. Computer navigation and wallet scope continue to own workspace changes.",
+      "evidence": [
+        "tests/browser/desktop-welcome-ui.spec.mjs",
+        "tests/browser/powcat-files-mail.spec.mjs",
+        "tests/browser/notifications.spec.mjs",
+        "tests/browser/computer-continuity.spec.mjs"
       ]
     },
     {
       "targets": [
         "id",
-        "marketplace",
-        "infinity",
-        "inception",
-        "pay"
+        "dns",
+        "browser",
+        "pages",
+        "permission"
       ],
       "disposition": "compatible",
-      "reason": "The reference controls mount only within Browser. The ID registration and management flows, AMO books, credit issuance, bond actions and Pay invoice flows use their existing standalone and embedded routes, readers, admission and accounting.",
+      "reason": "ID and DNS keep their canonical registry and fee contracts. Browser and Pages still read and verify page records, and Permission still uses its own authority records and exact local review. The quote mode uses the existing WORK endpoint and is limited to its named display consumers.",
       "evidence": [
-        "tests/browser/product-interface.spec.mjs",
-        "tests/browser/computer-continuity.spec.mjs",
-        "tests/browser/amo-browse.spec.mjs",
-        "tests/browser/ledger-charts.spec.mjs",
-        "tests/browser/pay-ui.spec.mjs"
+        "tests/browser/advanced-dns.spec.mjs",
+        "tests/browser/browser-dns-pages.spec.mjs",
+        "tests/browser/pages.spec.mjs",
+        "tests/browser/permission-ui.spec.mjs",
+        "tests/browser/product-interface.spec.mjs"
       ]
     },
     {
@@ -179,32 +150,34 @@
         "boost",
         "publish",
         "code",
-        "jobs"
+        "jobs",
+        "pay",
+        "infinity",
+        "inception"
       ],
       "disposition": "compatible",
-      "reason": "Boost media, Publish articles, Code file revisions and Jobs evidence keep their distinct verified read and publication flows in standalone and Computer. Their existing Browser links can continue opening the same supported public HTML records. No reference discovery is added to those products.",
+      "reason": "The standalone and Computer forms for these products keep their existing exact local review, fee and payment records. WORK-dependent actions use their existing fresh token or admission reads. Neither the display marker nor its price changes the canonical settlement, issuance or frozen valuation.",
       "evidence": [
-        "tests/browser/boost-linked-media.spec.mjs",
+        "tests/browser/boost-tips.spec.mjs",
         "tests/browser/publish-linked.spec.mjs",
         "tests/browser/code-ui.spec.mjs",
         "tests/browser/jobs-ui.spec.mjs",
-        "tests/browser/computer-continuity.spec.mjs"
+        "tests/browser/pay-ui.spec.mjs",
+        "tests/browser/ledger-charts.spec.mjs",
+        "scripts/check-ui-contract.mjs"
       ]
     },
     {
       "targets": [
-        "notifications",
         "compatibility"
       ],
       "disposition": "compatible",
-      "reason": "Previously valid pages with embedded data media, pending HTML, verified attachments and confirmed DNS page links retain their existing read and sandbox behavior. The new controls interpret only supported explicit links and pinned images. First-party navigation preserves tab history and selects fresh reads, and it emits no on-chain activity or notification. The existing Computer workspace and Preferences state keep their normal owners. The release's guarded installer qualifies only the later boot-log execution and the exact completed production release and rollback pair. It preserves all existing source evidence, retained files and production node overlays. The next publication forecast admits only the bffb1db58e8a release over the d15ad994f8f7 rollback.",
+      "reason": "Existing readers still receive the original default and fresh WORK floor contracts. Consumers request the display variant explicitly, and a verified quote retains its exact checkpoint and value with independent action readiness. A missing or incompatible display response leaves existing action checks authoritative.",
       "evidence": [
-        "tests/browser/browser-dns-pages.spec.mjs",
-        "tests/browser/pages.spec.mjs",
-        "tests/browser/computer-continuity.spec.mjs",
-        "tests/browser/notifications.spec.mjs",
-        "scripts/check-ui-boot-completion.test.mjs",
-        "deploy/publish/check-preservation-admission.test.py"
+        "server/work-floor-response.test.mjs",
+        "scripts/check-marketplace-read-budget.test.mjs",
+        "scripts/check-live-data-contract.mjs",
+        "scripts/check-ui-contract.mjs"
       ]
     }
   ]

@@ -696,6 +696,57 @@ also reuses the snapshot taken from its own frozen transaction list instead of
 sorting and hashing that list again. Every Core and worker read, fence, hash
 and published value stays the same.
 
+## WORK floor display and action readiness — 2026-12-11
+
+The Wallet, WORK and credit display refreshes request
+`/api/v1/work-floor?view=display` in standalone products and Computer. The
+response identifies itself with `view: "display"` and gives the floor, its
+verified snapshot and block hash, and its canonical freshness and lag. The
+display reader applies the existing checkpoint and reorg fences. An exact-tip
+quote refreshes after 60 seconds, and a missing or last-good quote retries
+after 15 seconds. A transient failure can retain a labeled last-good quote.
+A conflicting checkpoint invalidates the displayed value.
+
+Render the quote independently of action readiness. The display read skips
+the WORK marketplace write-status audits and provides no write authority.
+When a WORK control needs readiness, **Check WORK readiness** requests the
+existing fresh status. Transaction preparation and pre-broadcast revalidation
+use the full fresh path, and node broadcast admission independently checks
+current authority. A failed check keeps the draft available and prevents
+preparation or broadcast. Marketplace book reads and Mail attachment admission
+continue to use their own verified paths.
+
+The display quote uses the same floor inputs as Growth and the existing WORK
+API. Reading it produces no transaction, fee, WORK movement, demand, or
+network value. The historical WORK batch
+`a4061d7a0b6051b0f1e44b706606951c168a80e94d3e877aadc95ee95a97d13a`
+is existing regression evidence for that separation. The summary reader's
+check verifies one 546-proof parent and 161 zero-fee recipient records at the
+same verified checkpoint. The local candidate has no indexer, replay, or
+backfill change.
+Release verification must compare the two floor responses and Growth at one
+checkpoint, then inspect the rendered homepage, Growth, and standalone and
+embedded consumers. Production publication remains pending.
+
+## Publication forecast for the dfc6a98a4de6 rollout — 2026-12-11
+
+The authorized predecessor pair is `dfc6a98a4de6-20261211T041635Z` with
+rollback `bffb1db58e8a-20261210T095302Z`. The publication guard accepts that
+exact ordering. The forecast names the existing bffb release archive, its
+`.sha256` and `.provenance` sidecars, and the rollback root
+`proofofwork-www-pre-dfc6a98a4de6-20261211T041635Z`. The installed policy
+must recognize storage writer SHA-256
+`ee7f65632663ba265158a3740ea359d2571df67b03f13b19e45368b6888b0f58`.
+The reviewed package keeps the earlier writer pins and receipts.
+
+Qualify the update with the verified completed predecessor pair and the
+native lifecycle package upgrade. Publish the WORK floor release with
+retention deferred. Verify the new rollback and every retained predecessor
+through the native publisher, then use the HTTPS verifier and release
+synchronization checks. Preserve every existing rollback file, archive,
+sidecar and receipt. Leave the retirement phase pending under the owner's
+preservation instruction.
+
 ## Publication forecast for the bffb1db58e8a rollback pair — 2026-12-10
 
 The live pair is release `bffb1db58e8a-20261210T095302Z` over rollback

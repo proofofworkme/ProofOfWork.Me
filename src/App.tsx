@@ -2647,6 +2647,23 @@ type WorkFloorApiResponse = {
   workNetworkValueAccountingModel?: string;
 };
 
+type WorkFloorDisplayRead = {
+  quote: WorkFloorQuote;
+  lastGood: boolean;
+};
+
+type WorkFloorDisplayApiResponse = WorkFloorApiResponse & {
+  view?: string;
+  provenance?: {
+    coherent?: boolean;
+    contract?: string;
+    indexedThroughBlock?: number;
+    indexedThroughBlockHash?: string;
+    served?: string;
+    snapshotId?: string;
+  };
+};
+
 type WorkSummaryApiResponse = {
   floor?: WorkFloorApiResponse;
   indexedAt?: string;
@@ -19532,6 +19549,40 @@ async function fetchWorkFloorQuote(
   return normalizeWorkFloorQuote(payload, targetNetwork);
 }
 
+async function fetchWorkFloorDisplayQuote(
+  signal: AbortSignal,
+): Promise<WorkFloorDisplayRead> {
+  const payload = await fetchProofApiJson<WorkFloorDisplayApiResponse>(
+    "/api/v1/work-floor?view=display",
+    "livenet",
+    { signal },
+  );
+  const provenance = payload.provenance;
+  if (
+    payload.view !== "display" ||
+    provenance?.contract !== "proof-of-work-canonical-summary-v1" ||
+    provenance.coherent !== true ||
+    (provenance.served !== "exact-tip" && provenance.served !== "last-good")
+  ) {
+    throw new Error("The WORK display quote could not be verified.");
+  }
+  const quote = normalizeWorkFloorQuote(payload, "livenet");
+  if (
+    !quote.snapshotId ||
+    !quote.indexedThroughBlock ||
+    !quote.indexedThroughBlockHash ||
+    quote.snapshotId !== provenance.snapshotId ||
+    quote.indexedThroughBlock !== provenance.indexedThroughBlock ||
+    quote.indexedThroughBlockHash !== provenance.indexedThroughBlockHash ||
+    quote.workAmoV5 || quote.workAmoV6 || quote.workAmoV8 ||
+    quote.workMarketplaceV4 || quote.actualValue?.workAmoV5 ||
+    quote.actualValue?.workAmoV6 || quote.actualValue?.workAmoV8
+  ) {
+    throw new Error("The WORK display quote has conflicting evidence.");
+  }
+  return { quote, lastGood: provenance.served === "last-good" };
+}
+
 async function fetchWorkSummary(
   targetNetwork: BitcoinNetwork,
   fresh = false,
@@ -22560,6 +22611,10 @@ export default function App() {
   const [workFloorQuote, setWorkFloorQuote] = useState<
     WorkFloorQuote | undefined
   >();
+  const [workFloorDisplayRead, setWorkFloorDisplayRead] = useState<
+    WorkFloorDisplayRead | null
+  >();
+  const [workFloorDisplayRefreshNonce, setWorkFloorDisplayRefreshNonce] = useState(0);
   const workAmoV8FaceMode =
     workV8DeclarationBoundaryObserved(workFloorQuote);
   useEffect(() => {
@@ -22580,7 +22635,11 @@ export default function App() {
   const [bondWorkAmount, setBondWorkAmount] = useState("0");
   const [infinityBondRecipient, setInfinityBondRecipient] = useState("");
   const [workFloorLoading, setWorkFloorLoading] = useState(false);
-  const [workFloorLastGoodStatus, setWorkFloorLastGoodStatus] = useState("");
+  const displayedWorkFloorQuote = workFloorDisplayRead?.quote;
+  const displayedWorkFloorStatus = workFloorDisplayRead?.lastGood
+    ? `Showing the last verified WORK floor from ${workFloorLastGoodReference(workFloorDisplayRead.quote)}.`
+    : "";
+  const workMintReady = workWriteModeForQuote(workFloorQuote) !== "paused";
   const [tokenPrepareMintCount, setTokenPrepareMintCount] = useState(
     TOKEN_PREPARE_DEFAULT_MINT_COUNT,
   );
@@ -22867,6 +22926,9 @@ export default function App() {
   const [replyParentTxid, setReplyParentTxid] = useState<string | undefined>();
   pagesMailStateRef.current = JSON.stringify([address, network, activeFolder, composeOpen, recipient, ccRecipient, amountSats, messageWorkAmount, feeRate, subject, memo, attachment?.sha256, replyParentTxid, socialMode]);
   const [busy, setBusy] = useState(false);
+  const onCheckWorkReadiness = network === "livenet" && address && !busy
+    ? () => { void refreshWorkFloor(false, true); }
+    : undefined;
   const [mailSendBusy, setMailSendBusy] = useState(false);
   const [mailReview, setMailReview] = useState<MailTransactionReview>();
   const [actionReview, setActionReview] = useState<ActionReview>();
@@ -25333,7 +25395,7 @@ export default function App() {
     );
   }, [dashboardTokenDefinitions, effectiveTokenDetailTarget]);
   const tokenRouteShowsWorkFloor =
-    tokenMode &&
+    (tokenMode || activeFolder === "token") &&
     (effectiveTokenDetailTarget === WORK_TOKEN_ID ||
       normalizeTokenTicker(effectiveTokenDetailTarget) === WORK_TOKEN_TICKER);
   const activeTokenStateLoaded =
@@ -27863,33 +27925,48 @@ export default function App() {
     }
 
     const useMarketplaceSummary = marketplaceMode || activeFolder === "marketplace";
+    let workFloorInterval = WORK_FLOOR_LIVE_REFRESH_MS;
     const refreshWorkFloorMetrics = async (signal: AbortSignal) => {
       if (useMarketplaceSummary) {
         await refreshMarketplaceBrowseSummary(true, false, signal);
         return;
       }
-      // The fast read only fills an empty display. Once a verified quote is
-      // shown, each cycle is the one fresh read that owns last-good status.
-      if (!acceptedWorkFloorQuoteRef.current) {
-        await Promise.all([refreshTokenBtcUsd(false), refreshWorkFloor(true, false)]);
-        await waitForDisplayRead(BACKGROUND_FRESH_REFRESH_DELAY_MS, signal);
-        signal.throwIfAborted();
+      try {
+        const displayRead = await fetchWorkFloorDisplayQuote(signal);
+        if (signal.aborted) return;
+        setWorkFloorDisplayRead(displayRead);
+        workFloorInterval = displayRead.lastGood
+          ? WORK_FLOOR_LIVE_REFRESH_MS : WORK_FLOOR_DISPLAY_REFRESH_MS;
+        if (displayRead.quote.btcUsd && displayRead.quote.btcUsd > 0) {
+          setTokenBtcUsd(displayRead.quote.btcUsd);
+          return;
+        }
+      } catch (error) {
+        if (signal.aborted) return;
+        workFloorInterval = WORK_FLOOR_LIVE_REFRESH_MS;
+        const checkpointUnverified = error instanceof ProofApiRequestError &&
+          (error.code === "CANONICAL_INDEX_UNAVAILABLE" ||
+            error.code === "CANONICAL_INDEX_CATCHING_UP" ||
+            error.code === "CANONICAL_WORK_FLOOR_DISPLAY_STALE" ||
+            error.code === "CANONICAL_SUMMARY_INCOHERENT" ||
+            error.code.startsWith("CANONICAL_SUMMARY_CHECKPOINT_") ||
+            error.code === "CANONICAL_SUMMARY_TIP_CHANGED");
+        const mayRetain = !checkpointUnverified && isTransientProofApiReadError(error);
+        setWorkFloorDisplayRead((current) =>
+          mayRetain && current ? { ...current, lastGood: true } : null,
+        );
       }
-      await Promise.all([refreshTokenBtcUsd(true), refreshWorkFloor(true, true)]);
+      if (!signal.aborted) await refreshTokenBtcUsd(false);
     };
-    // The shown quote also enables WORK actions, so a paused or missing quote
-    // keeps the short interval and recovers as quickly as before.
-    const workFloorInterval = () =>
-      workWriteModeForQuote(acceptedWorkFloorQuoteRef.current) === "paused"
-        ? WORK_FLOOR_LIVE_REFRESH_MS : WORK_FLOOR_DISPLAY_REFRESH_MS;
     return createVisibleReadLoop(refreshWorkFloorMetrics,
-      useMarketplaceSummary ? MARKETPLACE_LIVE_REFRESH_MS : workFloorInterval);
+      useMarketplaceSummary ? MARKETPLACE_LIVE_REFRESH_MS : () => workFloorInterval);
   }, [
     activeFolder,
     marketplaceMode,
     network,
     tokenRouteShowsWorkFloor,
     walletMode,
+    workFloorDisplayRefreshNonce,
     workTokenMode,
   ]);
 
@@ -30396,15 +30473,6 @@ export default function App() {
           setTokenBtcUsd(btcUsdQuote);
         }
         if (retainedEarlierSummaryLane) {
-          const retainedWorkFloor =
-            previousMarketplaceSnapshot?.workFloor ?? previousWorkFloor;
-          if (fresh && requestIsActive()) {
-            setWorkFloorLastGoodStatus(
-              retainedWorkFloor
-                ? workFloorLastGoodStatusText(retainedWorkFloor)
-                : "",
-            );
-          }
           setMarketplaceSummaryReadState(
             previousMarketplaceSnapshot
               ? {
@@ -30441,9 +30509,6 @@ export default function App() {
         const acceptedWorkFloor =
           applyWorkFloorQuote(snapshot.workFloor) ?? snapshot.workFloor;
         setTokenMarketHistoryRefreshNonce((current) => current + 1);
-        if (fresh && requestIsActive()) {
-          setWorkFloorLastGoodStatus("");
-        }
         const acceptedSnapshot = {
           ...snapshot,
           registry: acceptedRegistryState,
@@ -30489,7 +30554,6 @@ export default function App() {
       } catch (error) {
         if (!requestIsActive()) return undefined;
         const lastGoodSnapshot = acceptedMarketplaceSnapshotRef.current;
-        const lastGoodWorkFloor = lastGoodSnapshot?.workFloor;
         const lastGoodStatus = fresh && lastGoodSnapshot
           ? proofApiLastGoodReadStatus(error, {
               indexedAt: lastGoodSnapshot.indexedAt,
@@ -30517,19 +30581,6 @@ export default function App() {
                 status: "unavailable",
               },
         );
-        if (fresh && requestIsActive() && lastGoodWorkFloor) {
-          const structuredStatus = proofApiLastGoodReadStatus(error, {
-            indexedAt: lastGoodWorkFloor.indexedAt,
-            indexedThroughBlock: Number(
-              lastGoodWorkFloor.stats?.indexedThroughBlock,
-            ),
-            label: "WORK",
-            snapshotId: lastGoodWorkFloor.snapshotId,
-          });
-          setWorkFloorLastGoodStatus(
-            structuredStatus || workFloorLastGoodStatusText(lastGoodWorkFloor),
-          );
-        }
         const retainedLastGood =
           fresh &&
           Boolean(lastGoodSnapshot) &&
@@ -31055,19 +31106,12 @@ export default function App() {
         }
         const acceptedQuote = applyWorkFloorQuote(apiQuote) ?? apiQuote;
         const retainedEarlierQuote = acceptedQuote !== apiQuote;
-        if (fresh) {
-          setWorkFloorLastGoodStatus(
-            retainedEarlierQuote
-              ? workFloorLastGoodStatusText(acceptedQuote)
-              : "",
+        if (fresh && !retainedEarlierQuote) {
+          clearLastGoodReadWarning(
+            requestWorkspaceKey,
+            readSource,
+            readAttempt,
           );
-          if (!retainedEarlierQuote) {
-            clearLastGoodReadWarning(
-              requestWorkspaceKey,
-              readSource,
-              readAttempt,
-            );
-          }
         }
         if (!silent) {
           setStatusForWorkspace(requestWorkspaceKey, {
@@ -31092,13 +31136,6 @@ export default function App() {
             label: "WORK",
             snapshotId: lastGoodQuote.snapshotId,
           };
-          const structuredStatus = proofApiLastGoodReadStatus(
-            error,
-            lastGoodOptions,
-          );
-          setWorkFloorLastGoodStatus(
-            structuredStatus || workFloorLastGoodStatusText(lastGoodQuote),
-          );
           if (requestIsActive()) {
             const warningShown =
               isTransientProofApiReadError(error) &&
@@ -31163,6 +31200,9 @@ export default function App() {
       let floorUsedIndexedFallback = false;
       const useMarketplaceSummary =
         marketplaceMode || activeFolder === "marketplace";
+      if (!silent && includeWorkFloor && network === "livenet" && !useMarketplaceSummary) {
+        setWorkFloorDisplayRefreshNonce((current) => current + 1);
+      }
       if (useMarketplaceSummary) {
         const currentMarketplaceSummary = await refreshMarketplaceSummary(
           true,
@@ -38402,7 +38442,10 @@ export default function App() {
         tokenSales={tokenSales}
         transfers={tokenTransfers}
         workFloorLoading={workFloorLoading}
+        workFloorDisplayQuote={displayedWorkFloorQuote ?? null}
+        workFloorDisplayStatus={displayedWorkFloorStatus}
         workFloorQuote={workFloorQuote}
+        onCheckWorkReadiness={onCheckWorkReadiness}
       />
       </>
     );
@@ -38577,8 +38620,10 @@ export default function App() {
         walletBalances={accountWalletBalances}
         accountBalanceReady={accountCreditBalancesReady}
         workFloorLoading={workFloorLoading}
-        workFloorQuote={workFloorQuote}
-        workFloorLastGoodStatus={workFloorLastGoodStatus}
+        workFloorQuote={displayedWorkFloorQuote}
+        workFloorLastGoodStatus={displayedWorkFloorStatus}
+        workMintReady={workMintReady}
+        onCheckWorkReadiness={onCheckWorkReadiness}
         startMintAssistant={startTokenMintAssistant}
         stopMintAssistant={stopTokenMintAssistant}
         submitMint={mintToken}
@@ -39721,7 +39766,10 @@ export default function App() {
             transferring={tokenAction === "transfer"}
             transfers={tokenTransfers}
             workFloorLoading={workFloorLoading}
+            workFloorDisplayQuote={displayedWorkFloorQuote ?? null}
+            workFloorDisplayStatus={displayedWorkFloorStatus}
             workFloorQuote={workFloorQuote}
+            onCheckWorkReadiness={onCheckWorkReadiness}
           />
         ) : activeFolder === "token" || activeFolder === "work" ? (
           <TokenWorkspace
@@ -39792,15 +39840,17 @@ export default function App() {
             walletBalances={accountWalletBalances}
             accountBalanceReady={accountCreditBalancesReady}
             workFloorLoading={workFloorLoading}
-            workFloorQuote={workFloorQuote}
-            workFloorLastGoodStatus={workFloorLastGoodStatus}
+            workFloorQuote={displayedWorkFloorQuote}
+            workFloorLastGoodStatus={displayedWorkFloorStatus}
+            workMintReady={workMintReady}
+            onCheckWorkReadiness={onCheckWorkReadiness}
             startMintAssistant={startTokenMintAssistant}
             stopMintAssistant={stopTokenMintAssistant}
             workTokenOnly={activeFolder === "work"}
             onOpenTokenFactory={() => openTokenWorkspace()}
             onRefresh={() =>
               void refreshTokenMarketData({
-                includeWorkFloor: activeFolder === "work",
+                includeWorkFloor: activeFolder === "work" || tokenRouteShowsWorkFloor,
                 label:
                   activeFolder === "work" ? "WORK market data" : "credit data",
               })
@@ -41936,7 +41986,10 @@ type TokenWalletAppProps = {
   transferring: boolean;
   transfers: PowTokenTransfer[];
   workFloorLoading: boolean;
+  workFloorDisplayQuote?: WorkFloorQuote | null;
+  workFloorDisplayStatus?: string;
   workFloorQuote?: WorkFloorQuote;
+  onCheckWorkReadiness?: () => void;
 };
 
 type InfinityAppProps = {
@@ -42796,7 +42849,10 @@ function TokenWalletApp({
   transferring,
   transfers,
   workFloorLoading,
+  workFloorDisplayQuote,
+  workFloorDisplayStatus,
   workFloorQuote,
+  onCheckWorkReadiness,
 }: TokenWalletAppProps) {
   return (
     <main className="id-launch-app token-public-app token-wallet-public-app">
@@ -42890,11 +42946,28 @@ function TokenWalletApp({
         transferring={transferring}
         transfers={transfers}
         workFloorLoading={workFloorLoading}
+        workFloorDisplayQuote={workFloorDisplayQuote}
+        workFloorDisplayStatus={workFloorDisplayStatus}
         workFloorQuote={workFloorQuote}
+        onCheckWorkReadiness={onCheckWorkReadiness}
       />
 
       <SocialFooter />
     </main>
+  );
+}
+
+function WorkReadinessButton({
+  checking,
+  onCheck,
+}: {
+  checking: boolean;
+  onCheck: () => void;
+}) {
+  return (
+    <button className="secondary" disabled={checking} onClick={onCheck} type="button">
+      {checking ? "Checking WORK readiness…" : "Check WORK readiness"}
+    </button>
   );
 }
 
@@ -43064,7 +43137,10 @@ function TokenWalletWorkspace({
   transferring,
   transfers,
   workFloorLoading,
+  workFloorDisplayQuote,
+  workFloorDisplayStatus,
   workFloorQuote,
+  onCheckWorkReadiness,
   copy,
 }: Pick<
   TokenWalletAppProps,
@@ -43108,7 +43184,10 @@ function TokenWalletWorkspace({
   | "transferring"
   | "transfers"
   | "workFloorLoading"
+  | "workFloorDisplayQuote"
+  | "workFloorDisplayStatus"
   | "workFloorQuote"
+  | "onCheckWorkReadiness"
 > & {
   batchUi?: ReactNode;
   canPrepareTransferUtxos?: boolean;
@@ -43353,6 +43432,7 @@ function TokenWalletWorkspace({
   );
   const walletRecoverableV3WorkRelics =
     normalizedWalletAddress &&
+    workFloorQuote &&
     !workV8DeclarationBoundaryObserved(workFloorQuote)
     ? closedListings
         .filter(
@@ -43377,11 +43457,14 @@ function TokenWalletWorkspace({
   const walletTokenById = new Map<string, TokenReferenceSnapshot>(
     balances.map((balance) => [balance.token.tokenId, balance.token]),
   );
+  const displayedFloor = workFloorDisplayQuote === undefined
+    ? workFloorQuote
+    : workFloorDisplayQuote;
   const walletWorkFloorQ8 =
-    workFloorQuote?.liveFloorQ8 ??
-    workFloorQuote?.actualValue?.liveFloorQ8 ??
-    workFloorQuote?.floorQ8 ??
-    workFloorQuote?.actualValue?.floorQ8;
+    displayedFloor?.liveFloorQ8 ??
+    displayedFloor?.actualValue?.liveFloorQ8 ??
+    displayedFloor?.floorQ8 ??
+    displayedFloor?.actualValue?.floorQ8;
   const sortedWalletListings = sortTokenListings(
     walletListings,
     walletListingSortMode,
@@ -43522,8 +43605,8 @@ function TokenWalletWorkspace({
       ? selectedListToken.mintPriceSats / selectedListToken.mintAmount
       : 0;
   const workReferenceSats =
-    selectedListToken?.tokenId === WORK_TOKEN_ID && workFloorQuote
-      ? workFloorQuote.networkValueSats / WORK_TOKEN_MAX_SUPPLY
+    selectedListToken?.tokenId === WORK_TOKEN_ID && displayedFloor
+      ? displayedFloor.networkValueSats / WORK_TOKEN_MAX_SUPPLY
       : 0;
   const listReferenceSats =
     workReferenceSats || lowestAskSats || lastSaleSats || mintReferenceSats;
@@ -44077,6 +44160,13 @@ function TokenWalletWorkspace({
             {!canTransfer && transferDisabledReason ? (
               <p className="field-note bad">{transferDisabledReason}</p>
             ) : null}
+            {selectedListTokenIsWork && onCheckWorkReadiness &&
+            !workWriteActionCanAttemptFreshPreflight(workFloorQuote) ? (
+              <WorkReadinessButton
+                checking={workFloorLoading}
+                onCheck={onCheckWorkReadiness}
+              />
+            ) : null}
           </form>
           {batchUi}
           {transferFundingPrep}
@@ -44092,7 +44182,12 @@ function TokenWalletWorkspace({
               <p>{walletCopy.listingDescription}</p>
             </div>
           </div>
-          {selectedListTokenIsWork && !workAmoProtocolVerified ? (
+          {selectedListTokenIsWork && displayedFloor?.indexedThroughBlock ? (
+            <p className="field-note">
+              {workFloorDisplayStatus || `WORK floor verified at block ${displayedFloor.indexedThroughBlock.toLocaleString()}.`}
+            </p>
+          ) : null}
+          {!workFloorQuote ? null : selectedListTokenIsWork && !workAmoProtocolVerified ? (
             <p className="field-note bad">
               AMO V6 is not active against its confirmed declaration
               {(
@@ -44147,6 +44242,13 @@ function TokenWalletWorkspace({
             </p>
           ) : null}
           <form className="id-form" onSubmit={submitList}>
+            {selectedListTokenIsWork && onCheckWorkReadiness &&
+            (!workAmoListingEnabled || !workAmoSettlementActionEnabled) ? (
+              <WorkReadinessButton
+                checking={workFloorLoading}
+                onCheck={onCheckWorkReadiness}
+              />
+            ) : null}
             {selectedListTokenIsWork ? (
               <>
                 <fieldset className="work-amo-face-selector">
@@ -44770,6 +44872,8 @@ type TokenAppProps = {
   workFloorLoading: boolean;
   workFloorQuote?: WorkFloorQuote;
   workFloorLastGoodStatus?: string;
+  workMintReady: boolean;
+  onCheckWorkReadiness?: () => void;
   startMintAssistant: (tokenId?: string) => void;
   stopMintAssistant: () => void;
   submitMint: (
@@ -44906,6 +45010,8 @@ function TokenWorkspace({
   workFloorLoading,
   workFloorQuote,
   workFloorLastGoodStatus = "",
+  workMintReady,
+  onCheckWorkReadiness,
   workTokenOnly,
   onOpenTokenFactory,
   onRefresh,
@@ -45303,6 +45409,7 @@ function TokenWorkspace({
       network === "livenet" &&
       detailToken &&
       !detailBondDefinition &&
+      (!isWorkToken(detailToken) || workMintReady) &&
       detailToken.registryAddress &&
       !detailMintedOut &&
       !detailPendingMintOut &&
@@ -45709,7 +45816,8 @@ function TokenWorkspace({
         buildTokenMintPayload(token.tokenId, token.mintAmount, token.ticker),
       ) > MAX_DATA_CARRIER_BYTES;
     const assistantCanStart = Boolean(
-      address && !busy && !mintAssistantRunning && !assistantBlocked,
+      address && !busy && !mintAssistantRunning && !assistantBlocked &&
+        (!isWorkToken(token) || workMintReady),
     );
     const completedLabel = mintAssistantCompleted.toLocaleString();
     const remainingLabel = mintAssistantRemaining.toLocaleString();
@@ -45769,6 +45877,12 @@ function TokenWorkspace({
           </label>
         </div>
         <div className="token-assistant-actions">
+          {isWorkToken(token) && !workMintReady && onCheckWorkReadiness ? (
+            <WorkReadinessButton
+              checking={workFloorLoading}
+              onCheck={onCheckWorkReadiness}
+            />
+          ) : null}
           <button
             className="secondary"
             disabled={!assistantCanStart}
@@ -46602,7 +46716,10 @@ function TokenWorkspace({
                       floor follows live network value from confirmed events;
                       pending mints, bonds, and transfers wait for confirmation
                       and do not affect the floor. Refreshed{" "}
-                      {formatDate(workFloorQuote.indexedAt)} from confirmed
+                      {formatDate(workFloorQuote.indexedAt)}
+                      {workFloorQuote.indexedThroughBlock
+                        ? ` at verified block ${workFloorQuote.indexedThroughBlock.toLocaleString()}`
+                        : ""} from confirmed
                       Computer value across{" "}
                       {Math.round(
                         workFloorQuote.stats?.confirmedComputerActions ?? 0,
@@ -46614,11 +46731,7 @@ function TokenWorkspace({
                     </p>
                   </>
                 ) : (
-                  <p className="field-note">
-                    {workFloorLoading
-                      ? "Loading live network value..."
-                      : "Refresh to load the live WORK floor."}
-                  </p>
+                  <p className="field-note">Waiting for a verified WORK floor.</p>
                 )}
               </section>
             ) : null}

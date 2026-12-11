@@ -62514,6 +62514,97 @@ check("summary provenance rejects missing and mismatched required component IDs"
   assert.equal(accepted.provenance.componentSnapshotIds.token, "snapshot");
 });
 
+check("WORK floor display verifies the checkpoint without evaluating or exposing write readiness", async () => {
+  const floorHash = "a".repeat(64);
+  const nextHash = "b".repeat(64);
+  const writeStatus = { writeAdmission: true };
+  const snapshot = {
+    actualValue: { networkValueQ8: "123", workAmoV6: writeStatus, workAmoV8: writeStatus },
+    floor: { floorQ8: "34", workMarketplaceV4: writeStatus },
+    floorQ8: "34",
+    indexedThroughBlock: 100,
+    provenance: { indexedThroughBlockHash: floorHash },
+    snapshotId: "verified-work-floor",
+    workAmoV5: writeStatus,
+    workAmoV8: writeStatus,
+    workFloor: { floorQ8: "34", workAmoV8: writeStatus },
+    workMarketplaceV4: writeStatus,
+  };
+  const tip = (height, hash, ready) => ({
+    canonicalHash: hash, ok: true, ready, storedHash: hash, tipHeight: height,
+  });
+  let gates = [tip(100, floorHash, true)];
+  let canonicalHash = floorHash;
+  const freshDataUnavailableError = (message) => Object.assign(new Error(message), { statusCode: 503 });
+  const verify = isolatedFunction(API_PATH, "verifiedSummaryPayloadCheckpoint", {
+    canonicalBlockHashAtHeight: async (height) => {
+      assert.equal(height, 100);
+      return canonicalHash;
+    },
+    canonicalPublicReadGate: async (_network, { force }) => {
+      assert.equal(force, true);
+      return gates.length > 1 ? gates.shift() : gates[0];
+    },
+    freshDataUnavailableError,
+    payloadIndexedThroughBlockHash: isolatedFunction(API_PATH, "payloadIndexedThroughBlockHash"),
+    proofIndexPayloadIndexedThroughBlock: isolatedFunction(API_PATH, "proofIndexPayloadIndexedThroughBlock"),
+  });
+  const withProvenance = isolatedFunction(API_PATH, "summaryPayloadWithCanonicalProvenance", {
+    assertCanonicalCreditAggregateResponse: () => {},
+    freshDataUnavailableError,
+    payloadSnapshotId: isolatedFunction(API_PATH, "payloadSnapshotId"),
+    summaryPayloadRequiredComponents: isolatedFunction(API_PATH, "summaryPayloadRequiredComponents"),
+    verifiedSummaryPayloadCheckpoint: verify,
+  });
+  const loadDisplay = isolatedFunction(API_PATH, "workFloorDisplayResponsePayload", {
+    CANONICAL_FRESH_LAST_GOOD_MAX_LAG_BLOCKS: 1,
+    cachedWorkFloorPayload: async (network, fresh) => {
+      assert.equal(network, "livenet");
+      assert.equal(fresh, false);
+      return snapshot;
+    },
+    deduplicatedSummaryRead: (key, read) => {
+      assert.equal(key, "work-floor:livenet:display");
+      return read();
+    },
+    freshDataUnavailableError,
+    summaryPayloadWithCanonicalProvenance: withProvenance,
+    withWorkMarketplaceV4Metadata: () => assert.fail("display must not load readiness"),
+    workFloorWithoutWriteStatus: isolatedFunction(API_PATH, "workFloorWithoutWriteStatus"),
+  });
+  const exact = await loadDisplay("livenet");
+  assert.equal(exact.view, "display");
+  assert.equal(exact.provenance.served, "exact-tip");
+  assert.equal(exact.provenance.coherent, true);
+  assert.equal(exact.indexedThroughBlock, exact.provenance.indexedThroughBlock);
+  assert.equal(exact.indexedThroughBlockHash, floorHash);
+  assert.equal(exact.indexedThroughBlockHash, exact.provenance.indexedThroughBlockHash);
+  assert.equal(exact.snapshotId, exact.provenance.snapshotId);
+  assert.equal(exact.actualValue.networkValueQ8, "123");
+  assert.equal(exact.floorQ8, "34");
+  for (const candidate of [exact, exact.actualValue, exact.floor, exact.workFloor]) {
+    for (const key of ["workAmoV5", "workAmoV6", "workAmoV8", "workMarketplaceV4"]) {
+      assert.equal(Object.hasOwn(candidate, key), false);
+    }
+  }
+  assert.equal(snapshot.actualValue.workAmoV8, writeStatus);
+  assert.equal(snapshot.workAmoV8, writeStatus);
+
+  gates = [tip(101, nextHash, false)];
+  const lastGood = await loadDisplay("livenet");
+  assert.equal(lastGood.provenance.served, "last-good");
+  assert.equal(lastGood.provenance.lagBlocks, 1);
+  assert.equal(lastGood.indexedThroughBlockHash, floorHash);
+  gates = [tip(102, nextHash, false)];
+  await rejection(loadDisplay("livenet"), (error) => error?.details?.code === "CANONICAL_WORK_FLOOR_DISPLAY_STALE");
+  gates = [tip(101, nextHash, false)];
+  canonicalHash = nextHash;
+  await rejection(loadDisplay("livenet"), (error) => error?.details?.code === "CANONICAL_SUMMARY_CHECKPOINT_MISMATCH");
+  canonicalHash = floorHash;
+  gates = [tip(100, floorHash, true), tip(100, nextHash, true)];
+  await rejection(loadDisplay("livenet"), (error) => error?.details?.code === "CANONICAL_SUMMARY_TIP_CHANGED");
+});
+
 check("fresh summary checkpoint verification detects a same-height reorg race", async () => {
   const payloadIndexedThroughBlockHash = isolatedFunction(
     API_PATH,

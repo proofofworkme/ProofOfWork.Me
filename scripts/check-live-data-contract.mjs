@@ -1018,11 +1018,12 @@ expectAll("canonical exact-tip reads are not blocked by worker heartbeat age", s
   /const atTip =[\s\S]*?available &&[\s\S]*?indexedThroughBlock === tipHeight/,
   /const broadcastReady =[\s\S]*?atTip/,
   /const ready =[\s\S]*?broadcastReady &&[\s\S]*?workerReadiness\.ready === true/,
+  /const checkpointedRead = freshRead \|\| workFloorDisplayRead/,
   /let serveFreshLastGood = false[\s\S]*?serveFreshLastGood =[\s\S]*?canonicalFreshReadCanUseLastGood\(url, gate\)/,
-  /if \(freshRead && gate\.atTip !== true && !serveFreshLastGood\)/,
+  /if \(checkpointedRead && gate\.atTip !== true && !serveFreshLastGood\)/,
   /function canonicalGateCanUseBoundedLastGood\([\s\S]*?lagBlocks <= CANONICAL_FRESH_LAST_GOOD_MAX_LAG_BLOCKS/,
   /function walletTokenOverlayMatchesCanonicalGate\([\s\S]*?gate\?\.atTip !== true/,
-  /freshRead &&[\s\S]*?canonicalSummarySnapshotReadGateApplies\(url\.pathname\)[\s\S]*?!gate\.summarySnapshotOk/,
+  /checkpointedRead &&\s*canonicalSummarySnapshotReadGateApplies\(url\.pathname\) &&\s*!gate\.summarySnapshotOk/,
 ]);
 expectAll("backfill source execution keeps confirmed blocks ahead of mempool work", proofIndexerBackfill, [
   /const ALL_SOURCES = \[[\s\S]*?\{ blockScan: true, label: "block-scan" \}[\s\S]*?\{ label: "mempool-scan", mempoolScan: true \}/,
@@ -2157,6 +2158,11 @@ expect(
   "work-floor route must stay mediated by the checked cached payload helper",
   !/currentProofIndexSummarySnapshotPayload/.test(workFloorRouteSource),
 );
+expectAll("WORK floor display is an explicit checked read with no readiness metadata", server, [
+  /const workFloorDisplayRead = !freshRead && url\.pathname === "\/api\/v1\/work-floor" && url\.searchParams\.get\("view"\) === "display"/,
+  /workFloorDisplayRead\s*\? await workFloorDisplayResponsePayload\(network\)\s*: await workFloorResponsePayload\(network, freshRead\)/,
+  /async function workFloorDisplayResponsePayload\(network\)\s*\{[\s\S]*?summaryPayloadWithCanonicalProvenance\([\s\S]*?cachedWorkFloorPayload\(network, false\), network, true, "work-floor"[\s\S]*?workFloorWithoutWriteStatus\(quote\)[\s\S]*?view: "display"/,
+]);
 expect(
   "work-floor fallback must not use raw proof-index value summaries",
   !/async function currentProofIndexWorkFloorFallbackPayload\([\s\S]*?proofIndexValueSummaryPayload/.test(server),
