@@ -118,3 +118,67 @@ test("only the live canonical summary build opens the shared scope", () => {
   const after = build.indexOf('"canonical-summary-checkpoint-after"');
   assert.ok(before > 0 && before < shared && shared < after);
 });
+
+const captureLogs = async operation => {
+  const original = console.log;
+  const lines = [];
+  console.log = (...values) => { lines.push(values.join(" ")); };
+  try {
+    return { result: await operation(), lines };
+  } finally {
+    console.log = original;
+  }
+};
+
+test("one build logs one count-only timing line per lane", async () => {
+  const pool = {};
+  const { result, lines } = await captureLogs(() => withSharedWorkBatchEvidence(async () => {
+    await withWorkBatchEvidence(pool, "batch1", (map, timing) => {
+      timing.candidates += 3; timing.pages += 1; timing.queriedIds += 3; timing.rows += 1;
+    });
+    await withWorkBatchEvidence(pool, "batch1", () => {});
+    await withWorkBatchEvidence(pool, "mailbatch1", () => {});
+    return "built";
+  }));
+  assert.equal(result, "built");
+  assert.equal(lines.length, 1);
+  const logged = JSON.parse(lines[0]);
+  assert.equal(logged.phase, "work-batch-proof-timing");
+  assert.deepEqual(Object.keys(logged.lanes).sort(), ["batch1", "mailbatch1"]);
+  assert.deepEqual({ ...logged.lanes.batch1, waitMs: 0, readMs: 0, queryMs: 0, expandMs: 0 },
+    { reads: 2, candidates: 3, pages: 1, queriedIds: 3, rows: 1, waitMs: 0, readMs: 0, queryMs: 0, expandMs: 0 });
+  for (const lane of Object.values(logged.lanes)) {
+    assert.ok(Object.values(lane).every(value => Number.isSafeInteger(value) && value >= 0));
+  }
+});
+
+test("reads outside a build, or on another pool, log nothing and get no timing", async () => {
+  const pool = {};
+  const { lines } = await captureLogs(async () => {
+    await withWorkBatchEvidence(pool, "batch1", (map, timing) => { assert.equal(timing, undefined); });
+    await withSharedWorkBatchEvidence(async () => {
+      await withWorkBatchEvidence(pool, "batch1", () => {});
+      await withWorkBatchEvidence({}, "batch1", (map, timing) => { assert.equal(timing, undefined); });
+    });
+    await withSharedWorkBatchEvidence(async () => "no reads");
+  });
+  assert.equal(lines.length, 1);
+});
+
+test("a failing timing log never replaces the build's result or error", async () => {
+  const original = console.log;
+  console.log = () => { throw new Error("log unavailable"); };
+  try {
+    const pool = {};
+    assert.equal(await withSharedWorkBatchEvidence(async () => {
+      await withWorkBatchEvidence(pool, "batch1", () => {});
+      return "built";
+    }), "built");
+    await assert.rejects(() => withSharedWorkBatchEvidence(async () => {
+      await withWorkBatchEvidence(pool, "batch1", () => {});
+      throw new Error("build refused");
+    }), /build refused/u);
+  } finally {
+    console.log = original;
+  }
+});

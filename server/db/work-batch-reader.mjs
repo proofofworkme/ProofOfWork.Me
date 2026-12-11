@@ -386,12 +386,39 @@ const sharedBatchEvidence = new AsyncLocalStorage();
 
 export async function withSharedWorkBatchEvidence(operation) {
   if (sharedBatchEvidence.getStore()) return operation();
-  const scope = { lanes: new Map(), open: true };
+  const scope = { lanes: new Map(), open: true, timings: new Map() };
   try {
     return await sharedBatchEvidence.run(scope, operation);
   } finally {
     scope.open = false;
     scope.lanes.clear();
+    logWorkBatchProofTimings(scope.timings);
+  }
+}
+
+// Private build timing: counts and milliseconds only, never records or ids.
+// An observer failure never replaces the build's own result or error.
+function workBatchProofTiming(scope, lane) {
+  let timing = scope.timings.get(lane);
+  if (!timing) {
+    timing = { reads: 0, candidates: 0, pages: 0, queriedIds: 0, rows: 0,
+      waitMs: 0, readMs: 0, queryMs: 0, expandMs: 0 };
+    scope.timings.set(lane, timing);
+  }
+  return timing;
+}
+
+function logWorkBatchProofTimings(timings) {
+  if (!timings.size) return;
+  try {
+    const lanes = {};
+    for (const [lane, timing] of timings) {
+      lanes[lane] = Object.fromEntries(Object.entries(timing)
+        .map(([name, value]) => [name, Math.round(value)]));
+    }
+    console.log(JSON.stringify({ phase: "work-batch-proof-timing", lanes }));
+  } catch {
+    // Timing is observational only.
   }
 }
 
@@ -411,13 +438,19 @@ export async function withWorkBatchEvidence(pool, lane, qualify) {
   const previousTurn = shared.turn;
   let endTurn;
   shared.turn = new Promise(resolve => { endTurn = resolve; });
+  const timing = workBatchProofTiming(scope, lane);
+  const waitStarted = performance.now();
   await previousTurn;
+  timing.waitMs += performance.now() - waitStarted;
+  const readStarted = performance.now();
   try {
-    return await qualify(scope.open ? shared.evidence : new Map());
+    return await qualify(scope.open ? shared.evidence : new Map(), timing);
   } catch (error) {
     shared.evidence = new Map();
     throw error;
   } finally {
+    timing.reads += 1;
+    timing.readMs += performance.now() - readStarted;
     endTurn();
   }
 }
@@ -436,17 +469,19 @@ export async function verifiedWorkBatchEventIds(pool, rows, network) {
   if (candidateIds.some(id => !Number.isSafeInteger(id) || id < 1) || new Set(candidateIds).size !== candidateIds.length) {
     throw new Error("Canonical WORK batch history has no unique event identity.");
   }
-  return withWorkBatchEvidence(pool, "batch1", evidence =>
-    qualifiedWorkBatchEventIds(pool, network, candidates, candidateIds, evidence));
+  return withWorkBatchEvidence(pool, "batch1", (evidence, timing) =>
+    qualifiedWorkBatchEventIds(pool, network, candidates, candidateIds, evidence, timing));
 }
 
-async function qualifiedWorkBatchEventIds(pool, network, candidates, candidateIds, evidence) {
+async function qualifiedWorkBatchEventIds(pool, network, candidates, candidateIds, evidence, timing) {
   const verified = new Set();
+  if (timing) timing.candidates += candidates.length;
   // Complete families are qualified once per evidence map, including siblings
   // requested in later chunks. Every requested payload is still compared below.
   for (let offset = 0; offset < candidates.length; offset += 100) {
     const page = candidates.slice(offset, offset + 100);
     const ids = candidateIds.slice(offset, offset + 100).filter(id => !evidence.has(id));
+    const queryStarted = performance.now();
     const result = ids.length ? await pool.query(`
       /* canonical_work_batch_parent_evidence */
       WITH requested_parents AS MATERIALIZED (
@@ -496,7 +531,14 @@ async function qualifiedWorkBatchEventIds(pool, network, candidates, candidateId
         AND transition.complete = true AND transition.block_atomic = true
         AND transition.fee_once = true AND transition.invalid_zero = true
     `, [network, ids]) : { rows: [] };
-    for (const row of await expandedBatchFamilies(pool, network, result.rows)) {
+    const expandStarted = performance.now();
+    const families = await expandedBatchFamilies(pool, network, result.rows);
+    if (timing && ids.length) {
+      timing.pages += 1; timing.queriedIds += ids.length; timing.rows += result.rows.length;
+      timing.queryMs += expandStarted - queryStarted;
+      timing.expandMs += performance.now() - expandStarted;
+    }
+    for (const row of families) {
       const decoded = decodeCanonicalOpReturnOutput(row.carrier_output);
       const batch = decoded?.decodeValid === true ? parseWorkBatchPayload(decoded.text) : null;
       if (!batch || !Array.isArray(row.siblings) || row.siblings.length !== batch.recipientCount) {

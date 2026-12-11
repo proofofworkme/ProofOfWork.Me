@@ -1589,6 +1589,14 @@ so each reaches the node as its own one-file update with the existing hash
 fences, drained restart and automatic restore. Install the ordinary batch
 reader first: the Mail batch reader imports the shared scope from it.
 
+Each live canonical summary build logs one private
+`work-batch-proof-timing` line when it ends. For each batch lane it gives
+counts and milliseconds only: reads, candidate rows, proof pages queried,
+queried ids, evidence rows, time waiting for the other reader, time reading,
+time in the page queries and time in the family expansion queries. It holds no
+record, address or identifier, is never written outside the build's own log,
+and a logging failure cannot change the build's result or error.
+
 Private marketplace timings use the existing bounded observer: `snapshot-assembly`
 covers summary assembly, with nested `ledger-source-market-overlay`,
 `closing-core` and `confirmed-summary` timings for the indexed overlay, listing

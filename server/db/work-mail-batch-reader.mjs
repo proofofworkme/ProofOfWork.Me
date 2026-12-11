@@ -147,17 +147,19 @@ export async function verifiedWorkMailBatchEventIds(pool, rows, network = "liven
   if (candidateIds.some(id => !Number.isSafeInteger(id) || id < 1) || new Set(candidateIds).size !== candidateIds.length) {
     throw new Error("Canonical WORK Mail batch history has no unique event identity.");
   }
-  return withWorkBatchEvidence(pool, "mailbatch1", evidence =>
-    qualifiedWorkMailBatchEventIds(pool, network, candidates, candidateIds, evidence));
+  return withWorkBatchEvidence(pool, "mailbatch1", (evidence, timing) =>
+    qualifiedWorkMailBatchEventIds(pool, network, candidates, candidateIds, evidence, timing));
 }
 
-async function qualifiedWorkMailBatchEventIds(pool, network, candidates, candidateIds, qualifiedEvidenceById) {
+async function qualifiedWorkMailBatchEventIds(pool, network, candidates, candidateIds, qualifiedEvidenceById, timing) {
   const verified = new Set();
+  if (timing) timing.candidates += candidates.length;
   // One read may request a family across several chunks. Keep its complete
   // qualified evidence only in this map and compare every requested row.
   for (let offset = 0; offset < candidates.length; offset += 100) {
     const page = candidates.slice(offset, offset + 100);
     const ids = candidateIds.slice(offset, offset + 100).filter(id => !qualifiedEvidenceById.has(id));
+    const queryStarted = performance.now();
     const result = ids.length ? await pool.query(`
       /* canonical_work_mail_batch_parent_evidence */
       WITH requested_parents AS MATERIALIZED (
@@ -216,7 +218,14 @@ async function qualifiedWorkMailBatchEventIds(pool, network, candidates, candida
         AND transition.complete = true AND transition.block_atomic = true
         AND transition.fee_once = true AND transition.invalid_zero = true
     `, [network, ids]) : { rows: [] };
-    for (const row of await expandedBatchFamilies(pool, network, result.rows)) {
+    const expandStarted = performance.now();
+    const families = await expandedBatchFamilies(pool, network, result.rows);
+    if (timing && ids.length) {
+      timing.pages += 1; timing.queriedIds += ids.length; timing.rows += result.rows.length;
+      timing.queryMs += expandStarted - queryStarted;
+      timing.expandMs += performance.now() - expandStarted;
+    }
+    for (const row of families) {
       const decoded = decodeCanonicalOpReturnOutput(row.carrier_output);
       const batch = decoded?.decodeValid === true ? parseWorkMailBatchPayload(decoded.text) : null;
       if (!batch || !Array.isArray(row.siblings) || row.siblings.length !== batch.recipientCount) {

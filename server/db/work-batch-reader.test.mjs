@@ -798,3 +798,25 @@ test("a refused family is never lent: the next reader qualifies it again", async
   });
   assert.equal(queries, 2);
 });
+
+test("the ordinary reader counts each proof page it queries", async () => {
+  const f = JSON.parse(JSON.stringify(fixture(256)));
+  const pool = { query: async () => ({ rows: [structuredClone(f.evidence)] }) };
+  const original = console.log;
+  const lines = [];
+  console.log = line => { lines.push(line); };
+  try {
+    await withSharedWorkBatchEvidence(async () => {
+      await verifiedWorkBatchEventIds(pool, f.rows, "livenet");
+      await verifiedWorkBatchEventIds(pool, f.rows, "livenet");
+    });
+  } finally {
+    console.log = original;
+  }
+  const timing = JSON.parse(lines.find(line => line.includes("work-batch-proof-timing"))).lanes.batch1;
+  assert.equal(timing.reads, 2);
+  assert.equal(timing.candidates, 2 * f.rows.length);
+  assert.equal(timing.pages, 1);
+  assert.equal(timing.queriedIds, 100);
+  assert.equal(timing.rows, 1);
+});
