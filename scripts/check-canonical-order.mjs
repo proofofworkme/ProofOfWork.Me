@@ -2,6 +2,7 @@
 
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { inspect } from "node:util";
 
 import {
   CANONICAL_UNICODE_CASE_MAPPING_VERSION,
@@ -47,6 +48,60 @@ assert.doesNotThrow(() => assertCanonicalUnicodeCaseMappingVersion());
 assert.deepEqual([...corpus].sort(compareCanonicalUtf8), expected);
 assert.deepEqual([...corpus].sort(compareWorkAmoUtf8), expected);
 assert.equal(compareWorkAmoUtf8, compareCanonicalUtf8);
+
+// The comparison skips byte encoding where UTF-16 and UTF-8 order agree. Hold
+// it to the byte definition across every place where they can disagree.
+function byteOrder(left, right) {
+  return Buffer.compare(
+    Buffer.from(String(left ?? ""), "utf8"),
+    Buffer.from(String(right ?? ""), "utf8"),
+  );
+}
+function assertByteOrder(left, right) {
+  const expectedOrder = byteOrder(left, right);
+  if (compareCanonicalUtf8(left, right) === expectedOrder) return;
+  assert.fail(
+    `${inspect(left)} against ${inspect(right)} must be ${expectedOrder}.`,
+  );
+}
+// Encoded-length edges, both surrogate ranges alone and paired, U+FFFD itself
+// (what a lone surrogate encodes as), and the units that sort above surrogates.
+const orderUnits = [
+  "\u0000", "A", "a", "\u007f", "\u0080", "\u07ff", "\u0800", "\ud7ff",
+  "\ud800", "\udbff", "\udc00", "\udfff", "\ue000", "\ufffd", "\uffff",
+  "\u{10000}", "\u{10ffff}",
+];
+const orderTexts = ["", ...orderUnits];
+for (const first of orderUnits) {
+  for (const second of orderUnits) {
+    orderTexts.push(first + second);
+  }
+}
+for (const left of orderTexts) {
+  for (const right of orderTexts) {
+    assertByteOrder(left, right);
+  }
+}
+// Every UTF-16 code unit against its neighbour and the fixed edges.
+for (let unit = 0; unit <= 0xffff; unit += 1) {
+  const text = String.fromCharCode(unit);
+  assertByteOrder(text, String.fromCharCode((unit + 1) & 0xffff));
+  for (const edge of ["\ud7ff", "\ud800", "\udfff", "\ue000", "\ufffd", "\u{10000}"]) {
+    assertByteOrder(text, edge);
+    assertByteOrder(`prefix${edge}`, `prefix${text}`);
+  }
+}
+const coerced = [undefined, null, 0, -1, 10, 9n, true, false, {}, [], ["b", "a"], "null", "9"];
+for (const left of coerced) {
+  for (const right of coerced) {
+    assertByteOrder(left, right);
+  }
+}
+// Equal-comparing entries keep their input order, so whole sorts must agree.
+assert.deepEqual(
+  [...orderTexts].reverse().sort(compareCanonicalUtf8),
+  [...orderTexts].reverse().sort(byteOrder),
+);
 
 const englishOrder = Math.sign(
   new Intl.Collator("en").compare("ä", "z"),

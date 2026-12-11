@@ -666,6 +666,23 @@ older. Transactions are unaffected: each one makes its own fresh admission read.
 The Mail WORK attachment, Growth and Log loops keep their intervals. No API
 route, reader fence or admission rule changes.
 
+## Canonical comparison without byte copies — 2026-12-11
+
+Most of a `work-floor` read's CPU goes to its write-status check, not to
+loading the floor. That check reads Core's whole mempool transaction list three
+times, sorting and hashing it each time. With about 75,000 entries the sort was
+slow because `compareCanonicalUtf8` encoded both strings to bytes for every
+comparison.
+
+It now compares the strings directly and encodes bytes only when either one
+contains a UTF-16 surrogate, the only case where the two orders can differ.
+Every result is unchanged, so canonical order, hashes, and stored and public
+values stay the same. The mempool sort and hash took under half the time in a
+local test; the effect on the node is not yet measured. No check, fence or
+cache changes.
+`npm run check:canonical-order` holds the comparison to the byte definition for
+every UTF-16 code unit and for the surrogate and encoded-length edges.
+
 ## Publication forecast for the bffb1db58e8a rollback pair — 2026-12-10
 
 The live pair is release `bffb1db58e8a-20261210T095302Z` over rollback
