@@ -8,7 +8,8 @@
     "scripts/check-marketplace-read-budget.test.mjs",
     "scripts/check-summary-transition-freshness.test.mjs",
     "scripts/check-current-growth.test.mjs",
-    "server/work-amo-v8-metadata-readiness.test.mjs"
+    "server/work-amo-v8-metadata-readiness.test.mjs",
+    "scripts/check-pending-stage-closing-fence.test.mjs"
   ],
   "reviews": [
     {
@@ -50,13 +51,14 @@
         "local-signing"
       ],
       "disposition": "compatible",
-      "reason": "An existing signed WORK transfer still prepares against fresh canonical readiness, revalidates before broadcast and enters the same node admission, index, replay and pending paths. The verified floor display reads the existing ledger checkpoint with its hash and freshness fences. Historical encodings, UTXOs, reservation rules, pending membership and confirmed accounting use the same evidence. No activation or backfill is required for the display view.",
+      "reason": "An existing signed WORK transfer still prepares against fresh canonical readiness, revalidates before broadcast and enters the same node admission, index, replay and pending paths. The verified floor display reads the existing ledger checkpoint with its hash and freshness fences. Historical encodings, UTXOs, reservation rules, pending membership and confirmed accounting use the same evidence. No activation or backfill is required for the display view. The node's pending WORK verifier now loads and validates its confirmed base once per run instead of twice. The readiness epoch is still compared as the last step, so any committed change to a covered table refuses the run; decisions, commitments, stage format and every Core and mempool check are unchanged.",
       "evidence": [
         "scripts/check-ui-contract.mjs",
         "scripts/check-index-recovery-behavior.mjs",
         "scripts/check-summary-preview-live.mjs",
         "server/work-amo-v8-metadata-readiness.test.mjs",
-        "scripts/check-summary-transition-freshness.test.mjs"
+        "scripts/check-summary-transition-freshness.test.mjs",
+        "scripts/check-pending-stage-closing-fence.test.mjs"
       ]
     },
     {

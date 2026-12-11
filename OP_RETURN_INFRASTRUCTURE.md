@@ -1558,10 +1558,19 @@ cached as authority, and the next request evaluates readiness again.
 
 Pending WORK confirmed-base validation constructs its final state from the
 already detached per-record JSON copies and freshly created definition and
-holder records. It avoids copying the complete state a second time. Both
-independent base reads and validations remain, including exact positions,
-conservation, V8 and canonical payload commitments, Core/mempool checks and
-readiness epochs. The returned state shares no mutable objects with its input.
+holder records. It avoids copying the complete state a second time. The returned
+state shares no mutable objects with its input.
+
+Each pending WORK verifier run loads and validates that confirmed base once. The
+readiness epoch is sampled before the load and again as the final step, and any
+difference refuses the run. Every relational table behind the base advances the
+epoch in the transaction that changes it, so a second complete load could only
+repeat the same rows. Exact positions, conservation and the V8 and canonical
+payload commitments are still checked on that load. Core, index, mempool, absence
+and confirmed-removal evidence, the recorded transition commitment and historical
+listing scopes are still read at both ends.
+`scripts/check-pending-stage-closing-fence.test.mjs` fails if a table reached by
+the load is neither covered by the epoch triggers nor a reviewed exception.
 
 Private marketplace timings use the existing bounded observer: `snapshot-assembly`
 covers summary assembly, with nested `ledger-source-market-overlay`,

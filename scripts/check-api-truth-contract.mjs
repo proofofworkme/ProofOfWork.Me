@@ -1898,7 +1898,7 @@ expect(
     /const \[\s*initialTokenPayload,\s*initialTransitionCommitment,\s*transactions,\s*\] = await Promise\.all\([\s\S]*?pendingWorkVerifierStageConfirmedTransitionCommitment\([\s\S]*?const initialBase = await pendingWorkVerifierStageConfirmedBaseResponsive\([\s\S]*?initialTransitionCommitment/u.test(
       server,
     ) &&
-    /const \[\s*finalTokenPayload,\s*finalTransitionCommitment,\s*\] = await Promise\.all\([\s\S]*?pendingWorkVerifierStageConfirmedTransitionCommitment\([\s\S]*?const finalBase = await pendingWorkVerifierStageConfirmedBaseResponsive\([\s\S]*?finalTransitionCommitment/u.test(
+    /const finalTransitionCommitment =\s*await pendingWorkVerifierStageConfirmedTransitionCommitment\([\s\S]*?const finalReadinessEpoch =\s*await proofIndexReadinessEpochCheckpoint\(request\.network\);\s*if \(\s*!finalReadinessEpoch \|\|\s*!isDeepStrictEqual\(finalReadinessEpoch, initialReadinessEpoch\) \|\|\s*!isDeepStrictEqual\(\s*finalTransitionCommitment,\s*initialTransitionCommitment,?\s*\)/u.test(
       server,
     ),
 );

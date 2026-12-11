@@ -76642,6 +76642,19 @@ function pendingWorkVerifierStageCommitmentSha256(label, value) {
   return workAmoV5CanonicalPayloadCommitment({ label, value }).sha256;
 }
 
+function pendingWorkVerifierStageListingScopeBase(state) {
+  const identities = (listings) =>
+    (Array.isArray(listings) ? listings : []).map((listing) =>
+      Object.freeze({
+        listingId: listing?.listingId,
+        tokenId: listing?.tokenId,
+      }));
+  return Object.freeze({
+    closedListings: Object.freeze(identities(state?.closedListings)),
+    listings: Object.freeze(identities(state?.listings)),
+  });
+}
+
 async function pendingWorkVerifierStagePayload(value) {
   const request = pendingWorkVerifierStageRequest(value);
   const [initialChain, initialIndex, initialMempoolResponse, initialStatus, initialCanonical, initialReadinessEpoch] =
@@ -76736,6 +76749,11 @@ async function pendingWorkVerifierStagePayload(value) {
     initialTip,
     initialTransitionCommitment,
   );
+  // Replay receives the base state. Retain the exact confirmed listing identities
+  // now, so the closing scope proof cannot observe any replay-side mutation.
+  const confirmedListingScope = pendingWorkVerifierStageListingScopeBase(
+    initialBase.state,
+  );
   const transactionRecords = transactions.map((transaction, index) =>
     pendingWorkVerifierStageRawTransaction(
       transaction,
@@ -76792,19 +76810,15 @@ async function pendingWorkVerifierStagePayload(value) {
     );
   }
 
-  const [
-    finalTokenPayload,
-    finalTransitionCommitment,
-  ] = await Promise.all([
-    proofIndexCanonicalSummaryTokenTablePayload(request.network, {
-      exactHash: initialTip.blockHash,
-      exactHeight: initialTip.height,
-    }),
-    pendingWorkVerifierStageConfirmedTransitionCommitment(
+  // Every relational table behind the confirmed base advances the readiness
+  // epoch in its own commit. The epoch was sampled before the base was read and
+  // must be unchanged at the very end, so reloading the complete history here
+  // could only repeat the same rows. The small recorded commitment is re-read.
+  const finalTransitionCommitment =
+    await pendingWorkVerifierStageConfirmedTransitionCommitment(
       request.network,
       initialTip,
-    ),
-  ]);
+    );
   const [finalChain, finalIndex, finalMempoolResponse, finalStatus, finalCanonical] =
     await Promise.all([
       bitcoinRpc("getblockchaininfo", []),
@@ -76849,21 +76863,16 @@ async function pendingWorkVerifierStagePayload(value) {
       "Confirmed WORK departure evidence changed while the pending stage was built.",
     );
   }
-  const finalBase = await pendingWorkVerifierStageConfirmedBaseResponsive(
-    finalTokenPayload,
-    finalTip,
-    finalTransitionCommitment,
-  );
   const finalHistoricalListingScopes =
     await pendingWorkVerifierStageHistoricalListingScopes(
       transactionRecords,
-      finalBase.state,
+      confirmedListingScope,
       finalMempool,
       finalTip,
     );
   pendingWorkVerifierStageProveWorkScope(
     transactionRecords,
-    finalBase.state,
+    confirmedListingScope,
     finalMempool,
     finalHistoricalListingScopes,
   );
@@ -76872,7 +76881,10 @@ async function pendingWorkVerifierStagePayload(value) {
   if (
     !finalReadinessEpoch ||
     !isDeepStrictEqual(finalReadinessEpoch, initialReadinessEpoch) ||
-    !isDeepStrictEqual(finalBase.commitment, initialBase.commitment) ||
+    !isDeepStrictEqual(
+      finalTransitionCommitment,
+      initialTransitionCommitment,
+    ) ||
     !isDeepStrictEqual(
       finalHistoricalListingScopes,
       initialHistoricalListingScopes,
@@ -76921,7 +76933,7 @@ async function pendingWorkVerifierStagePayload(value) {
       height: finalTip.height,
     },
     codeVersion: PENDING_WORK_VERIFIER_STAGE_CODE_VERSION,
-    confirmedBaseCommitment: finalBase.commitment,
+    confirmedBaseCommitment: initialBase.commitment,
     confirmedRemovalCount: request.confirmedRemovalTxids.length,
     confirmedRemovalSha256,
     confirmedRemovalTxids: request.confirmedRemovalTxids,
