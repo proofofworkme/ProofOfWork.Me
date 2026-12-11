@@ -211,25 +211,26 @@ function metricEffect(){
   }
   visit(ast);assert.ok(callback);return ts.transpileModule(`const effect=${callback};effect`,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
 }
-for (const standalone of [false,true]) test(`${standalone?'standalone':'Computer'} AMO uses one fresh read per visible cycle with no delayed duplicate`,async()=>{
+for (const standalone of [false,true]) test(`${standalone?'standalone':'Computer'} AMO uses one browse read per visible cycle with no delayed duplicate`,async()=>{
   const reads=[];let cycle,interval;const stopped=()=>{};
   const context={network:'livenet',marketplaceMode:standalone,activeFolder:standalone?'inbox':'marketplace',walletMode:false,tokenRouteShowsWorkFloor:false,workTokenMode:false,
     MARKETPLACE_LIVE_REFRESH_MS:60000,WORK_FLOOR_LIVE_REFRESH_MS:15000,
-    createVisibleReadLoop:(read,ms)=>{cycle=read;interval=ms;return stopped;},refreshMarketplaceSummary:async(...args)=>reads.push(args),
+    createVisibleReadLoop:(read,ms)=>{cycle=read;interval=ms;return stopped;},refreshMarketplaceBrowseSummary:async(...args)=>reads.push(args),
     waitForDisplayRead:()=>assert.fail('AMO scheduled a second read'),refreshTokenBtcUsd:()=>assert.fail('AMO bypassed summary'),refreshWorkFloor:()=>assert.fail('AMO bypassed summary')};
   assert.equal(vm.runInNewContext(metricEffect(),context)(),stopped);assert.equal(interval,60000);
   const controller=new AbortController();await cycle(controller.signal);
-  assert.equal(reads.length,1);assert.equal(reads[0][0],true);assert.equal(reads[0][1],true);assert.equal(reads[0][2],controller.signal);
+  assert.equal(reads.length,1);assert.equal(reads[0][0],true);assert.equal(reads[0][1],false);assert.equal(reads[0][2],controller.signal);
 });
 
 test('the WORK floor loop reads once per cycle after a verified quote is shown',async()=>{
   const reads=[];let cycle,interval;const waits=[];const accepted={current:undefined};
   const context={network:'livenet',marketplaceMode:false,activeFolder:'work',walletMode:false,tokenRouteShowsWorkFloor:false,workTokenMode:false,
-    MARKETPLACE_LIVE_REFRESH_MS:60000,WORK_FLOOR_LIVE_REFRESH_MS:15000,BACKGROUND_FRESH_REFRESH_DELAY_MS:1000,acceptedWorkFloorQuoteRef:accepted,
+    MARKETPLACE_LIVE_REFRESH_MS:60000,WORK_FLOOR_LIVE_REFRESH_MS:15000,WORK_FLOOR_DISPLAY_REFRESH_MS:60000,BACKGROUND_FRESH_REFRESH_DELAY_MS:1000,acceptedWorkFloorQuoteRef:accepted,
+    workWriteModeForQuote:quote=>quote?.mode??'paused',
     createVisibleReadLoop:(read,ms)=>{cycle=read;interval=ms;return()=>{};},refreshMarketplaceBrowseSummary:()=>assert.fail('WORK floor used the marketplace summary'),
     waitForDisplayRead:async ms=>{waits.push(ms);},refreshTokenBtcUsd:async fresh=>{reads.push(['price',fresh]);},
     refreshWorkFloor:async(silent,fresh)=>{reads.push(['floor',silent,fresh]);if(fresh)accepted.current={snapshotId:'s'};}};
-  vm.runInNewContext(metricEffect(),context)();assert.equal(interval,15000);
+  vm.runInNewContext(metricEffect(),context)();assert.equal(typeof interval,'function');assert.equal(interval(),15000,'no quote yet keeps the short interval');
   const controller=new AbortController();
   await cycle(controller.signal);
   assert.deepEqual(reads,[['price',false],['floor',true,false],['price',true],['floor',true,true]]);assert.deepEqual(waits,[1000]);
@@ -237,6 +238,23 @@ test('the WORK floor loop reads once per cycle after a verified quote is shown',
   assert.deepEqual(reads,[['price',true],['floor',true,true],['price',true],['floor',true,true]]);assert.deepEqual(waits,[]);
   accepted.current=undefined;reads.length=0;await cycle(controller.signal);
   assert.equal(reads.filter(read=>read[0]==='floor').length,2);
+  accepted.current={mode:'native-q16'};assert.equal(interval(),60000,'a ready quote refreshes once a minute');
+  accepted.current={mode:'legacy-q8'};assert.equal(interval(),60000);
+  accepted.current={mode:'paused'};assert.equal(interval(),15000,'a paused quote must recover quickly');
+});
+test('a visible read loop asks for its delay after every cycle and still accepts a number',async()=>{
+  const source=ts.transpileModule(loopSource,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
+  const run=async interval=>{
+    const delays=[];let tick;const exports={};
+    const target={addEventListener(){},removeEventListener(){}};
+    vm.runInNewContext(source,{exports,AbortController,DOMException,Date,Promise,window:target,document:{...target,visibilityState:'visible'},
+      setTimeout:(fn,ms)=>{tick=fn;delays.push(ms);return 1;},clearTimeout(){}});
+    const stop=exports.createVisibleReadLoop(async()=>{},interval);
+    for(let i=0;i<3;i+=1){await new Promise(resolve=>setImmediate(resolve));if(i<2)tick();}
+    stop();return delays;
+  };
+  const next=[15000,60000,15000];assert.deepEqual(await run(()=>next.shift()),[15000,60000,15000]);
+  assert.deepEqual(await run(60000),[60000,60000,60000]);
 });
 
 function bondContext(fetchBook){

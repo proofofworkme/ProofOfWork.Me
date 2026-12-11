@@ -1,7 +1,7 @@
 /** Own automatic display reads. Transaction preflights do not use this loop. */
 export function createVisibleReadLoop(
   read: (signal: AbortSignal) => Promise<unknown>,
-  intervalMs?: number,
+  intervalMs?: number | (() => number),
 ) {
   let stopped = false;
   let active: AbortController | undefined;
@@ -35,7 +35,10 @@ export function createVisibleReadLoop(
       active = undefined;
       if (stopped || !visible()) return;
       if (resumePending) run();
-      else if (intervalMs !== undefined) timer = setTimeout(run, intervalMs);
+      else if (intervalMs !== undefined) {
+        // A function is asked after each cycle, so the delay can follow its result.
+        timer = setTimeout(run, typeof intervalMs === "function" ? intervalMs() : intervalMs);
+      }
     });
   };
   const visibilityChanged = () => {

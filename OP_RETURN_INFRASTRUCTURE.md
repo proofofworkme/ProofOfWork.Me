@@ -648,6 +648,24 @@ not all 1,452 rows.
 production overlay, so this fix can reach the node as a one-file update with
 the same hash fences, drained restart and automatic restore.
 
+## WORK floor refresh interval — 2026-12-10
+
+A trace on 2026-12-10 found the API's main thread blocked for more than 0.15
+seconds at a time for about 22% of a five-minute sample. The largest single
+cause was `GET /api/v1/work-floor?fresh=1` from visible Wallet pages: about 170
+requests an hour, each rereading the listing book, running the readiness audit
+and using about 3.5 seconds of main-thread CPU. The page waited 15 seconds
+after each answer and asked again.
+
+The Wallet, WORK and credit pages now wait 60 seconds after each answer
+(`WORK_FLOOR_DISPLAY_REFRESH_MS`). The shown quote also enables WORK actions,
+so while there is no quote, or the quote's WORK writes are paused, the wait
+stays at 15 seconds (`WORK_FLOOR_LIVE_REFRESH_MS`). Returning to the page still
+reads at once. The shown floor and dollar price can be up to about a minute
+older. Transactions are unaffected: each one makes its own fresh admission read.
+The Mail WORK attachment, Growth and Log loops keep their intervals. No API
+route, reader fence or admission rule changes.
+
 ## Browser Phase 1 publication retention repair — 2026-12-10
 
 The live UI release is `d15ad994f8f7-20261208T221957Z` with verified rollback

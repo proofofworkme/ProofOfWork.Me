@@ -1977,6 +1977,9 @@ const ACTIVITY_FEED_PAGE_SIZE = 50;
 const GROWTH_EVENT_PAGE_SIZE = 12;
 const GROWTH_AUTO_REFRESH_MS = 5 * 60_000;
 const WORK_FLOOR_LIVE_REFRESH_MS = 15_000;
+// A shown, unpaused WORK floor. Each fresh read costs the API several seconds of
+// CPU, and every transaction makes its own fresh admission read.
+const WORK_FLOOR_DISPLAY_REFRESH_MS = 60_000;
 const MARKETPLACE_LIVE_REFRESH_MS = 60_000;
 const LOG_LIVE_REFRESH_MS = 15_000;
 const BACKGROUND_FRESH_REFRESH_DELAY_MS = 1_000;
@@ -27874,8 +27877,13 @@ export default function App() {
       }
       await Promise.all([refreshTokenBtcUsd(true), refreshWorkFloor(true, true)]);
     };
+    // The shown quote also enables WORK actions, so a paused or missing quote
+    // keeps the short interval and recovers as quickly as before.
+    const workFloorInterval = () =>
+      workWriteModeForQuote(acceptedWorkFloorQuoteRef.current) === "paused"
+        ? WORK_FLOOR_LIVE_REFRESH_MS : WORK_FLOOR_DISPLAY_REFRESH_MS;
     return createVisibleReadLoop(refreshWorkFloorMetrics,
-      useMarketplaceSummary ? MARKETPLACE_LIVE_REFRESH_MS : WORK_FLOOR_LIVE_REFRESH_MS);
+      useMarketplaceSummary ? MARKETPLACE_LIVE_REFRESH_MS : workFloorInterval);
   }, [
     activeFolder,
     marketplaceMode,

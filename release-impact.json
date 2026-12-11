@@ -16,7 +16,8 @@
     "scripts/check-current-growth.test.mjs",
     "scripts/check-linked-growth-live.test.mjs",
     "scripts/check-seo-metadata.test.mjs",
-    "scripts/check-ui-boot-completion.test.mjs"
+    "scripts/check-ui-boot-completion.test.mjs",
+    "scripts/check-marketplace-read-budget.test.mjs"
   ],
   "reviews": [
     {
@@ -32,6 +33,20 @@
         "tests/browser/computer-layouts.spec.mjs",
         "scripts/check-browser-references-live.mjs",
         "deploy/publish/check-ui-release.test.py"
+      ]
+    },
+    {
+      "targets": [
+        "wallet",
+        "work",
+        "token"
+      ],
+      "disposition": "affected",
+      "reason": "While a Wallet, WORK or credit page is visible, its automatic WORK floor and dollar price refresh now waits 60 seconds after each read instead of 15, because each fresh floor read costs the API several seconds of CPU and holds up other requests. A missing quote or one whose WORK writes are paused keeps the 15-second wait, so disabled WORK actions recover as before. Returning to the page still reads at once. Every transaction keeps its own fresh admission read before signing and before broadcast, and the Mail WORK attachment check keeps 15 seconds. The browser reference upgrade leaves these surfaces otherwise unchanged: following a link or reusing an image adds no WORK movement, and Browser requests no wallet permission.",
+      "evidence": [
+        "scripts/check-marketplace-read-budget.test.mjs",
+        "tests/browser/wallet-connection.spec.mjs",
+        "tests/browser/growth.spec.mjs"
       ]
     },
     {
@@ -111,7 +126,6 @@
     {
       "targets": [
         "growth",
-        "work",
         "accounting"
       ],
       "disposition": "compatible",
@@ -125,7 +139,6 @@
     },
     {
       "targets": [
-        "wallet",
         "permission",
         "local-signing"
       ],
@@ -142,7 +155,6 @@
       "targets": [
         "id",
         "marketplace",
-        "token",
         "infinity",
         "inception",
         "pay"
