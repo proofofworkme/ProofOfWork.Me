@@ -23,7 +23,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 NAME = 'server/work-amo-expanded-liquidity.mjs'
-NAMES = (NAME, 'server/work-amo-v5-raw.mjs', 'server/amo-browse-snapshot.mjs', 'server/db/postgres.mjs')
+NAMES = (NAME, 'server/work-amo-v5-raw.mjs', 'server/amo-browse-snapshot.mjs', 'server/db/postgres.mjs',
+    'server/canonical-order.mjs')
 PEER = 'server/proof-api.mjs'
 OVERLAY_NAMES = (PEER, 'scripts/backfill-proof-indexer.mjs')
 NEW_NAMES = ('server/summary-build-api-base.mjs',)

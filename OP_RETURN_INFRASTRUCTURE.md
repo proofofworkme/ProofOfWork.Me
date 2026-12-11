@@ -683,6 +683,10 @@ cache changes.
 `npm run check:canonical-order` holds the comparison to the byte definition for
 every UTF-16 code unit and for the surrogate and encoded-length edges.
 
+`deploy/amo-forward-activation/helper-update-node.py` now also accepts
+`server/canonical-order.mjs`, so the change reaches the node with the existing
+hash fences, drained restart and automatic restore.
+
 ## Publication forecast for the bffb1db58e8a rollback pair — 2026-12-10
 
 The live pair is release `bffb1db58e8a-20261210T095302Z` over rollback

@@ -113,6 +113,16 @@ class HelperUpdateTests(unittest.TestCase):
         self.assertEqual(self.kept, [b'// pool old\n'])
         self.assertEqual(self.host.calls, ['check postgres.mjs', 'drain', 'restore'])
 
+    def test_named_canonical_order_source_is_the_only_file_replaced(self):
+        name = 'server/canonical-order.mjs'
+        order = self.runtime/name; order.write_bytes(b'// order old\n'); os.chmod(order, 0o644)
+        (self.checkout/name).write_bytes(b'// order new\n')
+        receipt = self.run_update(path=name, beforeSha256=U.sha(b'// order old\n'), afterSha256=U.sha(b'// order new\n'))
+        self.assertEqual((receipt['path'], receipt['complete']), (name, True))
+        self.assertEqual(order.read_bytes(), b'// order new\n'); self.assertEqual(self.target.read_bytes(), OLD)
+        self.assertEqual(self.kept, [b'// order old\n'])
+        self.assertEqual(self.host.calls, ['check canonical-order.mjs', 'drain', 'restore'])
+
     def test_unlisted_source_is_refused_before_any_read_or_drain(self):
         for name in ('server/proof-api.mjs', 'scripts/backfill-proof-indexer.mjs', '../etc/passwd', ''):
             with self.assertRaises(ValueError): self.run_update(path=name)
