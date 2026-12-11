@@ -52,7 +52,7 @@
         "local-signing"
       ],
       "disposition": "compatible",
-      "reason": "An existing signed WORK transfer still prepares against fresh canonical readiness, revalidates before broadcast and enters the same node admission, index, replay and pending paths. The verified floor display reads the existing ledger checkpoint with its hash and freshness fences. Historical encodings, UTXOs, reservation rules, pending membership and confirmed accounting use the same evidence. No activation or backfill is required for the display view. The node's pending WORK verifier now loads and validates its confirmed base once per run instead of twice. The readiness epoch is still compared as the last step, so any committed change to a covered table refuses the run; decisions, commitments, stage format and every Core and mempool check are unchanged. The live canonical summary build now qualifies each WORK batch and WORK Mail batch family once and shares it between its activity and token-table readers. Each reader still compares every record it loaded, so a changed record refuses the build; shared evidence ends with that build and is never used by replay, wallet or history reads.",
+      "reason": "An existing signed WORK transfer still prepares against fresh canonical readiness, revalidates before broadcast and enters the same node admission, index, replay and pending paths. The verified floor display reads the existing ledger checkpoint with its hash and freshness fences. Historical encodings, UTXOs, reservation rules, pending membership and confirmed accounting use the same evidence. No activation or backfill is required for the display view. The node's pending WORK verifier now loads and validates its confirmed base once per run instead of twice. The readiness epoch is still compared as the last step, so any committed change to a covered table refuses the run; decisions, commitments, stage format and every Core and mempool check are unchanged. The live canonical summary build now qualifies each WORK batch and WORK Mail batch family once and shares it between its activity and token-table readers. Each reader still compares every record it loaded, so a changed record refuses the build; shared evidence ends with that build and is never used by replay, wallet or history reads. The reviewed one-file node update also accepts the two batch reader sources.",
       "evidence": [
         "scripts/check-ui-contract.mjs",
         "scripts/check-index-recovery-behavior.mjs",
@@ -62,7 +62,8 @@
         "scripts/check-pending-stage-closing-fence.test.mjs",
         "server/db/shared-batch-evidence.test.mjs",
         "server/db/work-batch-reader.test.mjs",
-        "server/db/work-mail-batch-reader.test.mjs"
+        "server/db/work-mail-batch-reader.test.mjs",
+        "deploy/amo-forward-activation/check-helper-update-node.test.py"
       ]
     },
     {

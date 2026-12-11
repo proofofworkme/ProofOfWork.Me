@@ -1583,6 +1583,11 @@ are never offered to a different database pool such as a wallet snapshot, and
 are not used by replay builds. The build's before and after Core checkpoint
 checks are unchanged. `server/db/shared-batch-evidence.test.mjs` covers the
 scope.
+`deploy/amo-forward-activation/helper-update-node.py` also accepts
+`server/db/work-batch-reader.mjs` and `server/db/work-mail-batch-reader.mjs`,
+so each reaches the node as its own one-file update with the existing hash
+fences, drained restart and automatic restore. Install the ordinary batch
+reader first: the Mail batch reader imports the shared scope from it.
 
 Private marketplace timings use the existing bounded observer: `snapshot-assembly`
 covers summary assembly, with nested `ledger-source-market-overlay`,

@@ -123,8 +123,23 @@ class HelperUpdateTests(unittest.TestCase):
         self.assertEqual(self.kept, [b'// order old\n'])
         self.assertEqual(self.host.calls, ['check canonical-order.mjs', 'drain', 'restore'])
 
+    def test_named_batch_reader_sources_are_each_the_only_file_replaced(self):
+        for name in ('server/db/work-batch-reader.mjs', 'server/db/work-mail-batch-reader.mjs'):
+            with self.subTest(name=name):
+                self.host.calls.clear(); self.kept.clear()
+                store = self.runtime/name; store.parent.mkdir(exist_ok=True)
+                store.write_bytes(b'// batch old\n'); os.chmod(store, 0o644)
+                (self.checkout/name).parent.mkdir(exist_ok=True); (self.checkout/name).write_bytes(b'// batch new\n')
+                receipt = self.run_update(path=name, beforeSha256=U.sha(b'// batch old\n'),
+                    afterSha256=U.sha(b'// batch new\n'))
+                self.assertEqual((receipt['path'], receipt['complete']), (name, True))
+                self.assertEqual(store.read_bytes(), b'// batch new\n'); self.assertEqual(self.target.read_bytes(), OLD)
+                self.assertEqual(self.kept, [b'// batch old\n'])
+                self.assertEqual(self.host.calls, ['check '+Path(name).name, 'drain', 'restore'])
+
     def test_unlisted_source_is_refused_before_any_read_or_drain(self):
-        for name in ('server/proof-api.mjs', 'scripts/backfill-proof-indexer.mjs', '../etc/passwd', ''):
+        for name in ('server/proof-api.mjs', 'scripts/backfill-proof-indexer.mjs', '../etc/passwd', '',
+                'server/db/proof-index-reader.mjs', 'server/db/expanded-batch-parent.mjs'):
             with self.assertRaises(ValueError): self.run_update(path=name)
         self.assertEqual(self.host.calls, []); self.assertEqual(self.journal, [])
 
