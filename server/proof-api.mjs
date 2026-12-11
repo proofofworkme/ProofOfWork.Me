@@ -11438,7 +11438,9 @@ function workQ16MempoolSnapshot(txids) {
   ) {
     return null;
   }
-  const canonicalTxids = [...normalizedTxids].sort(compareCanonicalUtf8);
+  // Every entry is 64 lowercase hex digits here, so the built-in string order
+  // is the canonical byte order. This list holds Core's whole mempool.
+  const canonicalTxids = [...normalizedTxids].sort();
   return {
     count: canonicalTxids.length,
     model: "canonical-core-mempool-txid-set-v1",
@@ -11958,8 +11960,11 @@ async function workAmoV8Metadata(
       liveMempoolTxids = Array.isArray(reusableProbe.liveMempoolTxids)
         ? [...reusableProbe.liveMempoolTxids]
         : null;
+      // The snapshot was taken from these same txids. Hash them again only
+      // for a probe that did not carry it.
       liveMempoolSnapshot = liveMempoolTxids
-        ? workQ16MempoolSnapshot(liveMempoolTxids)
+        ? reusableProbe.liveMempoolSnapshot ??
+          workQ16MempoolSnapshot(liveMempoolTxids)
         : null;
       workerReadiness =
         reusableProbe.workerReadiness &&
@@ -12018,6 +12023,7 @@ async function workAmoV8Metadata(
       readinessCacheKey
     ) {
       const immutableProbe = deepFreezeWorkAmoV8StatusSnapshot({
+        liveMempoolSnapshot: { ...liveMempoolSnapshot },
         liveMempoolTxids: [...liveMempoolTxids],
         tipHash,
         tipHeight,

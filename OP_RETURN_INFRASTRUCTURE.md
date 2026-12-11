@@ -687,6 +687,15 @@ every UTF-16 code unit and for the surrogate and encoded-length edges.
 `server/canonical-order.mjs`, so the change reaches the node with the existing
 hash fences, drained restart and automatic restore.
 
+A WORK write-status check then took about 2.45 seconds of main-thread CPU on
+the node, down from 3.79. The mempool list was still the larger part, so two
+further steps follow. `workQ16MempoolSnapshot` has already confirmed that every
+entry is 64 lowercase hex digits when it sorts, so it uses the built-in string
+order, which for those entries is the same byte order. The check's inner pass
+also reuses the snapshot taken from its own frozen transaction list instead of
+sorting and hashing that list again. Every Core and worker read, fence, hash
+and published value stays the same.
+
 ## Publication forecast for the bffb1db58e8a rollback pair — 2026-12-10
 
 The live pair is release `bffb1db58e8a-20261210T095302Z` over rollback

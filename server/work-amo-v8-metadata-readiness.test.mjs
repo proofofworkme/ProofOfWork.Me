@@ -124,7 +124,7 @@ function readiness(overrides = {}) {
 
 function harness(options = {}) {
   const state = { now: NOW, ...options };
-  const calls = { reads: [], probes: 0, identities: 0, keys: 0, discovery: [], errors: [], logs: [] };
+  const calls = { reads: [], probes: 0, identities: 0, keys: 0, snapshots: 0, discovery: [], errors: [], logs: [] };
   const stableReadiness = readiness();
   // Only I/O and protocol-module boundaries are fixtures. The tested metadata,
   // final sweep, probe keys, pending membership/expiry and single-flight are real.
@@ -212,6 +212,11 @@ function harness(options = {}) {
     workAmoV8StatusCacheKey = (...args) => {
       calls.keys += 1; return actualKey(...args);
     };
+    globalThis.mempoolSnapshot = workQ16MempoolSnapshot;
+    const actualSnapshot = workQ16MempoolSnapshot;
+    workQ16MempoolSnapshot = (...args) => {
+      calls.snapshots += 1; return actualSnapshot(...args);
+    };
     globalThis.runMetadata = workAmoV8Metadata;
     globalThis.flightCount = () => workAmoV8MetadataInFlight.size;
     globalThis.readinessDiagnostic = (payload) => workAmoV8ReadinessDiagnostics.get(payload);
@@ -221,6 +226,7 @@ function harness(options = {}) {
     state,
     run: (opts = {}, network = "livenet") => context.runMetadata(network, opts),
     flights: context.flightCount,
+    mempoolSnapshot: context.mempoolSnapshot,
     diagnostic: (payload) => context.readinessDiagnostic(payload),
   };
 }
@@ -249,6 +255,65 @@ test("explicit owner bypass retains the reached latch and only performs the fina
   assert.equal(h.calls.probes, 2);
   assert.equal(h.calls.identities, 0);
   assert.equal(h.calls.keys, 0);
+});
+
+test("the mempool snapshot keeps the canonical byte order and its refusals", () => {
+  const { mempoolSnapshot } = harness();
+  const byteOrder = (a, b) => Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
+  const txids = Array.from({ length: 500 }, (_, index) => hash(`mempool-${index}`));
+  const expected = {
+    count: txids.length,
+    model: "canonical-core-mempool-txid-set-v1",
+    sha256: hash(`ProofOfWork.Me/WORK-Q16-PENDING-MEMPOOL/v1\n${
+      JSON.stringify([...txids].sort(byteOrder))
+    }`),
+  };
+  for (const input of [
+    txids,
+    [...txids].reverse(),
+    [...txids].sort(byteOrder),
+    txids.map((txid, index) => index % 2 ? ` ${txid.toUpperCase()}\n` : txid),
+  ]) {
+    const before = [...input];
+    assert.deepEqual({ ...mempoolSnapshot(input) }, expected);
+    assert.deepEqual(input, before);
+  }
+  assert.equal(mempoolSnapshot([]).sha256, mempool().sha256);
+  for (const refused of [
+    null,
+    {},
+    [...txids, txids[0]],
+    [...txids, txids[0].toUpperCase()],
+    [...txids, hex("g")],
+    [...txids, "abc"],
+    [...txids, null],
+  ]) {
+    assert.equal(mempoolSnapshot(refused), null);
+  }
+});
+
+test("the recursive owner reuses its probe's mempool snapshot instead of hashing it again", async () => {
+  const txids = ["3", "1", "2"].map(hex);
+  const live = () => probe({ liveMempoolTxids: txids, liveMempoolSnapshot: mempool(txids) });
+  const healthy = harness({ onProbe: live });
+  const result = await healthy.run();
+  assert.equal(result.ready, true);
+  assert.equal(healthy.calls.snapshots, 0);
+  assert.deepEqual({ ...result.liveMempoolSnapshot }, mempool(txids));
+
+  // With the final sweep unavailable the reported snapshot is the carried one.
+  const unavailable = harness({ onProbe: (number) => number === 1 ? live() : null });
+  const refused = await unavailable.run();
+  assert.equal(refused.ready, false);
+  assert.equal(unavailable.calls.snapshots, 0);
+  assert.deepEqual({ ...refused.liveMempoolSnapshot }, mempool(txids));
+
+  // A probe without a snapshot is still hashed from its own txids.
+  const { liveMempoolSnapshot, ...bare } = live();
+  const explicit = harness({ onProbe: () => null });
+  const computed = await explicit.run({ exactReadinessProbe: bare, singleFlightBypass: true });
+  assert.equal(explicit.calls.snapshots, 1);
+  assert.deepEqual({ ...computed.liveMempoolSnapshot }, mempool(txids));
 });
 
 test("only literal true bypasses preliminary reads and key construction", async () => {
