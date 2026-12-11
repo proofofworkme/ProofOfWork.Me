@@ -1,4 +1,5 @@
 import { expandedBatchFamilies, expandedBatchIdentityColumns } from "./expanded-batch-parent.mjs";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { workBatchDeclarationCommitment, WORK_BATCH_DECLARATION_ORDER_COMPATIBILITY, WORK_BATCH_MIN_DECLARATION_BLOCK_HEIGHT, WORK_BATCH_ACTIVATION_META_KEY, validateWorkBatchActivationMarker, normalizeWorkBatchDeclarationPins } from "../work-batch-declaration.mjs";
 import { isDeepStrictEqual } from "node:util";
@@ -376,6 +377,51 @@ export function assertCanonicalWorkBatchChild(payload, evidence) {
     prepareCanonicalWorkBatchFamily(evidence, decoded, batch));
 }
 
+// One canonical summary build reads the WORK batch families twice: for the
+// activity log and for the token tables. Inside this scope the second reader
+// waits for the first and reuses its qualified families. Each reader still
+// compares every row it requested. The scope ends with the build, so no
+// evidence reaches another build, request or block.
+const sharedBatchEvidence = new AsyncLocalStorage();
+
+export async function withSharedWorkBatchEvidence(operation) {
+  if (sharedBatchEvidence.getStore()) return operation();
+  const scope = { lanes: new Map(), open: true };
+  try {
+    return await sharedBatchEvidence.run(scope, operation);
+  } finally {
+    scope.open = false;
+    scope.lanes.clear();
+  }
+}
+
+// `qualify` receives the map it fills with qualified families. Outside an open
+// scope, or for a different pool (a wallet snapshot transaction), that map is
+// private to the call. A failure discards everything gathered so far, so the
+// next reader qualifies from the database as if it ran alone.
+export async function withWorkBatchEvidence(pool, lane, qualify) {
+  const scope = sharedBatchEvidence.getStore();
+  if (!scope?.open) return qualify(new Map());
+  let shared = scope.lanes.get(lane);
+  if (!shared) {
+    shared = { evidence: new Map(), pool, turn: Promise.resolve() };
+    scope.lanes.set(lane, shared);
+  }
+  if (shared.pool !== pool) return qualify(new Map());
+  const previousTurn = shared.turn;
+  let endTurn;
+  shared.turn = new Promise(resolve => { endTurn = resolve; });
+  await previousTurn;
+  try {
+    return await qualify(scope.open ? shared.evidence : new Map());
+  } catch (error) {
+    shared.evidence = new Map();
+    throw error;
+  } finally {
+    endTurn();
+  }
+}
+
 // This read qualifies derived rows against their unique accepted parent from
 // the same canonical sealed block. A batch-looking transfer cannot authorize
 // itself merely by declaring a transferVersion or copying a child descriptor.
@@ -384,16 +430,20 @@ export async function verifiedWorkBatchEventIds(pool, rows, network) {
     const value = row?.payload;
     return value?.kind === "token-transfer-batch" || value?.transferVersion === "batch1" || value?.amountVersion === "batch1" || value?.batchRecipientIndex !== undefined;
   });
-  const verified = new Set();
-  if (!candidates.length) return verified;
+  if (!candidates.length) return new Set();
   if (network !== "livenet") throw new Error("Canonical WORK batch history is mainnet only.");
   const candidateIds = candidates.map(row => Number(row.event_id));
   if (candidateIds.some(id => !Number.isSafeInteger(id) || id < 1) || new Set(candidateIds).size !== candidateIds.length) {
     throw new Error("Canonical WORK batch history has no unique event identity.");
   }
-  // Complete families are qualified once per invocation, including siblings
+  return withWorkBatchEvidence(pool, "batch1", evidence =>
+    qualifiedWorkBatchEventIds(pool, network, candidates, candidateIds, evidence));
+}
+
+async function qualifiedWorkBatchEventIds(pool, network, candidates, candidateIds, evidence) {
+  const verified = new Set();
+  // Complete families are qualified once per evidence map, including siblings
   // requested in later chunks. Every requested payload is still compared below.
-  const evidence = new Map();
   for (let offset = 0; offset < candidates.length; offset += 100) {
     const page = candidates.slice(offset, offset + 100);
     const ids = candidateIds.slice(offset, offset + 100).filter(id => !evidence.has(id));

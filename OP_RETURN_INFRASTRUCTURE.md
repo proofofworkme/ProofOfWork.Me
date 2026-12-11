@@ -1572,6 +1572,18 @@ listing scopes are still read at both ends.
 `scripts/check-pending-stage-closing-fence.test.mjs` fails if a table reached by
 the load is neither covered by the epoch triggers nor a reviewed exception.
 
+One live canonical summary build qualifies each WORK batch and WORK Mail batch
+family once. The activity log and the token tables both need those families;
+whichever reads one first verifies it, and the other waits for that work and
+reuses it. Each reader still compares every record it loaded with the verified
+family, so a record that changed between the two reads refuses the build. A
+failed read discards everything shared so far. The shared families exist only
+during that one build: they are never kept for another build, request or block,
+are never offered to a different database pool such as a wallet snapshot, and
+are not used by replay builds. The build's before and after Core checkpoint
+checks are unchanged. `server/db/shared-batch-evidence.test.mjs` covers the
+scope.
+
 Private marketplace timings use the existing bounded observer: `snapshot-assembly`
 covers summary assembly, with nested `ledger-source-market-overlay`,
 `closing-core` and `confirmed-summary` timings for the indexed overlay, listing

@@ -8,7 +8,7 @@ import vm from "node:vm";
 import { payments, script } from "bitcoinjs-lib";
 import { buildWorkBatchPayload, parseWorkBatchPayload, WORK_BATCH_TOKEN_ID } from "../../src/shared/protocol/workBatch.mjs";
 import { workBatchDeclarationCommitment, WORK_BATCH_DECLARATION_ORDER_COMPATIBILITY, WORK_BATCH_MIN_DECLARATION_BLOCK_HEIGHT, normalizeWorkBatchDeclarationPins, WORK_BATCH_DECLARATION_COMMITMENT_MODEL, workBatchActivationMarkerFromTransition } from "../work-batch-declaration.mjs";
-import { readWorkBatchDiscoveryCheckpoint, assertCanonicalWorkBatchChild, verifiedWorkBatchEventIds, readWorkBatchDeclarationCandidates, readWorkBatchActivationMarker, assertNoSealedWorkBatchAuthority } from "./work-batch-reader.mjs";
+import { readWorkBatchDiscoveryCheckpoint, assertCanonicalWorkBatchChild, verifiedWorkBatchEventIds, withSharedWorkBatchEvidence, readWorkBatchDeclarationCandidates, readWorkBatchActivationMarker, assertNoSealedWorkBatchAuthority } from "./work-batch-reader.mjs";
 import { rowsWithCanonicalTransferFees } from "./proof-index-reader.mjs";
 
 function fixture(recipientCount = 2) {
@@ -728,4 +728,73 @@ test("PostgreSQL reader qualifies partial and historical prefixes and rejects mi
 test("expanded native generations bind one complete immutable batch family", async () => {
   const { evidence, rows } = indexedBatchFixture();
   await checkExpandedBatchFamily(verifiedWorkBatchEventIds, evidence, rows);
+});
+
+test("one canonical summary build reads each family once for both of its readers", async () => {
+  const f = JSON.parse(JSON.stringify(fixture(256)));
+  const activity = [{ event_id: 10, payload: f.parent }, ...f.rows];
+  const transfers = structuredClone(activity).reverse();
+  let queries = 0;
+  const pool = { query: async () => { queries++; return { rows: [structuredClone(f.evidence)] }; } };
+  const alone = [await verifiedWorkBatchEventIds(pool, activity, "livenet"),
+    await verifiedWorkBatchEventIds(pool, transfers, "livenet")];
+  assert.equal(queries, 2);
+  const build = () => withSharedWorkBatchEvidence(() => Promise.all([
+    verifiedWorkBatchEventIds(pool, activity, "livenet"), verifiedWorkBatchEventIds(pool, transfers, "livenet")]));
+  queries = 0;
+  assert.deepEqual(await build(), alone);
+  assert.equal(queries, 1);
+  assert.deepEqual(await build(), alone);
+  assert.equal(queries, 2, "the next build reads every family again");
+});
+
+test("a shared family still refuses any record the second reader saw differently", async () => {
+  const f = JSON.parse(JSON.stringify(fixture(256)));
+  for (const index of [0, 150, 255]) {
+    for (const mutate of [
+      rows => { rows[index].payload.amountSubatoms = "999"; },
+      rows => { rows[index].payload.recipientAddress = f.rows[(index + 1) % 256].payload.recipientAddress; },
+      rows => { rows[index].payload.unexpected = true; },
+    ]) {
+      const changed = structuredClone(f.rows); mutate(changed);
+      const pool = { query: async () => ({ rows: [structuredClone(f.evidence)] }) };
+      await withSharedWorkBatchEvidence(async () => {
+        await verifiedWorkBatchEventIds(pool, f.rows, "livenet");
+        await assert.rejects(() => verifiedWorkBatchEventIds(pool, changed, "livenet"), /read differs from its accepted parent/u);
+      });
+    }
+  }
+});
+
+test("a family that grows, vanishes or fails between the two readers is refused", async () => {
+  const f = JSON.parse(JSON.stringify(fixture()));
+  const extra = { event_id: 99, payload: { ...structuredClone(f.children[0]), batchRecipientIndex: 2 } };
+  for (const second of [
+    () => ({ rows: [{ ...structuredClone(f.evidence), siblings: [...f.evidence.siblings, { event_id: "99", payload: extra.payload, position: extra.payload.position }] }] }),
+    () => ({ rows: [structuredClone(f.evidence)] }),
+    () => ({ rows: [] }),
+    () => { throw new Error("evidence read failed"); },
+  ]) {
+    let queries = 0;
+    const pool = { query: async () => ++queries === 1 ? { rows: [structuredClone(f.evidence)] } : second() };
+    await withSharedWorkBatchEvidence(async () => {
+      await verifiedWorkBatchEventIds(pool, f.rows, "livenet");
+      await assert.rejects(() => verifiedWorkBatchEventIds(pool, [...f.rows, extra], "livenet"));
+    });
+    assert.equal(queries, 2);
+  }
+});
+
+test("a refused family is never lent: the next reader qualifies it again", async () => {
+  const f = JSON.parse(JSON.stringify(fixture()));
+  const broken = structuredClone(f.evidence); broken.siblings[1].payload.amountSubatoms = "999";
+  let queries = 0;
+  const pool = { query: async () => ({ rows: [++queries === 1 ? broken : structuredClone(f.evidence)] }) };
+  await withSharedWorkBatchEvidence(async () => {
+    const [first, second] = await Promise.allSettled([
+      verifiedWorkBatchEventIds(pool, f.rows, "livenet"), verifiedWorkBatchEventIds(pool, f.rows, "livenet")]);
+    assert.equal(first.status, "rejected");
+    assert.deepEqual([...second.value], [11, 12]);
+  });
+  assert.equal(queries, 2);
 });

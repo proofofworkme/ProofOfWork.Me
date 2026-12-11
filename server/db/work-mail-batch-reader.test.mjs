@@ -9,6 +9,7 @@ import { validateWorkMailBatchV1RawTransaction } from "../work-mail-batch-transa
 import { workAmoV5CanonicalPayloadCommitment } from "../work-amo-v5.mjs";
 import { WORK_MAIL_BATCH_DECLARATION_COMMITMENT_MODEL } from "../work-mail-batch-declaration.mjs";
 import { assertCanonicalWorkMailBatchChild, validateWorkMailBatchProjectionEvents, verifiedWorkMailBatchEventIds } from "./work-mail-batch-reader.mjs";
+import { verifiedWorkBatchEventIds, withSharedWorkBatchEvidence } from "./work-batch-reader.mjs";
 
 function fixture(count = 2) {
   const tx = transaction({ vector: recipients(count) }), vout = batchVout(tx);
@@ -201,4 +202,37 @@ test("address Mail reader qualifies a retained parent even when every child row 
 test("expanded native generations bind one complete immutable batch family", async () => {
   const { evidence, requested } = readerFixture();
   await checkExpandedBatchFamily(verifiedWorkMailBatchEventIds, evidence, requested);
+});
+
+test("one canonical summary build reads each Mail family once and still compares both readers' rows", async () => {
+  const { evidence, requested } = readerFixture(3);
+  let queries = 0;
+  const pool = { query: async () => { queries++; return { rows: [structuredClone(evidence)] }; } };
+  const [first, second] = await withSharedWorkBatchEvidence(() => Promise.all([
+    verifiedWorkMailBatchEventIds(pool, requested), verifiedWorkMailBatchEventIds(pool, structuredClone(requested).reverse())]));
+  assert.equal(queries, 1);
+  assert.deepEqual([...first].sort(), [...second].sort());
+  assert.equal(first.size, requested.length);
+  const changed = structuredClone(requested); changed[2].payload.amountSubatoms = "999";
+  await withSharedWorkBatchEvidence(async () => {
+    await verifiedWorkMailBatchEventIds(pool, requested);
+    await assert.rejects(() => verifiedWorkMailBatchEventIds(pool, changed), /read differs from its accepted parent/u);
+  });
+});
+
+test("ordinary and Mail batch evidence never mix, even when event ids coincide", async () => {
+  const { evidence, requested } = readerFixture(2);
+  const ordinary = structuredClone(requested).map(row => ({ ...row, payload: { ...row.payload, transferVersion: "batch1", amountVersion: "batch1" } }));
+  let queries = 0;
+  const pool = { query: async sql => {
+    queries++;
+    if (/canonical_work_mail_batch_parent_evidence/u.test(sql)) return { rows: [structuredClone(evidence)] };
+    throw new Error("ordinary evidence unavailable");
+  } };
+  await withSharedWorkBatchEvidence(async () => {
+    await assert.rejects(() => verifiedWorkBatchEventIds(pool, ordinary, "livenet"), /ordinary evidence unavailable/u);
+    assert.equal((await verifiedWorkMailBatchEventIds(pool, requested)).size, requested.length);
+    await assert.rejects(() => verifiedWorkBatchEventIds(pool, ordinary, "livenet"), /ordinary evidence unavailable/u);
+  });
+  assert.equal(queries, 3);
 });

@@ -12,7 +12,7 @@ import { WORK_MAIL_BATCH_MIN_DECLARATION_BLOCK_HEIGHT } from "../server/work-mai
 import { buildWorkBatchPayload, parseWorkBatchPayload, WORK_BATCH_PROTOCOL_PREFIX } from "../src/shared/protocol/workBatch.mjs";
 import { buildWorkMailBatchPayload, parseWorkMailBatchPayload, workMailBatchEnvelopeMatches, WORK_MAIL_BATCH_PROTOCOL_PREFIX } from "../src/shared/protocol/workMailBatch.mjs";
 import { verifiedWorkMailBatchEventIds } from "../server/db/work-mail-batch-reader.mjs";
-import { verifiedWorkBatchEventIds } from "../server/db/work-batch-reader.mjs";
+import { verifiedWorkBatchEventIds, withSharedWorkBatchEvidence } from "../server/db/work-batch-reader.mjs";
 import { notificationAddressKey } from "../server/notification-query.mjs";
 import { measurePrivatePhase as measureMarketplaceReadPhase, measurePrivatePhase, measurePrivateRegistryPhase, withPrivatePhaseTimings } from "../server/wallet-read-observation.mjs";
 import { JOBS_ACTIVATION_HEIGHT } from "../src/shared/protocol/jobs.mjs";
@@ -1643,6 +1643,7 @@ function isolatedFunction(path, name, globals = {}) {
     POST_V5_INCB_ISSUANCE_REPAIR_TARGETS, validatePostV5IncbRepairProjection,
     SCOPED_INCB_ORACLE_PIN, scopedIncbOracleProjectionRows, storedScopedIncbOracle, canonicalSummarySnapshotIdOutsideScopedOracle,
     proofIndexScopedIncbIssuanceOraclePayload: async () => null,
+    withSharedWorkBatchEvidence,
     ...globals,
   });
   const dependencyGraph = path.href === API_PATH.href

@@ -1,4 +1,5 @@
 import { expandedBatchFamilies, expandedBatchIdentityColumns } from "./expanded-batch-parent.mjs";
+import { withWorkBatchEvidence } from "./work-batch-reader.mjs";
 import { isDeepStrictEqual } from "node:util";
 import { decodeCanonicalOpReturnOutput, canonicalRawProtocolRecordSetFromTransaction } from "../canonical-op-return.mjs";
 import { parseWorkMailBatchPayload, WORK_MAIL_BATCH_TOKEN_ID } from "../../src/shared/protocol/workMailBatch.mjs";
@@ -140,16 +141,20 @@ export async function verifiedWorkMailBatchEventIds(pool, rows, network = "liven
     const value = row?.payload;
     return value?.transferVersion === "mailbatch1" || value?.amountVersion === "mailbatch1" || String(value?.payload ?? "").startsWith("pwt1:mailbatch1:");
   });
-  const verified = new Set();
-  if (!candidates.length) return verified;
+  if (!candidates.length) return new Set();
   if (network !== "livenet") throw new Error("Canonical WORK Mail batch history is mainnet only.");
   const candidateIds = candidates.map(row => Number(row.event_id));
   if (candidateIds.some(id => !Number.isSafeInteger(id) || id < 1) || new Set(candidateIds).size !== candidateIds.length) {
     throw new Error("Canonical WORK Mail batch history has no unique event identity.");
   }
+  return withWorkBatchEvidence(pool, "mailbatch1", evidence =>
+    qualifiedWorkMailBatchEventIds(pool, network, candidates, candidateIds, evidence));
+}
+
+async function qualifiedWorkMailBatchEventIds(pool, network, candidates, candidateIds, qualifiedEvidenceById) {
+  const verified = new Set();
   // One read may request a family across several chunks. Keep its complete
-  // qualified evidence only for this invocation and compare every requested row.
-  const qualifiedEvidenceById = new Map();
+  // qualified evidence only in this map and compare every requested row.
   for (let offset = 0; offset < candidates.length; offset += 100) {
     const page = candidates.slice(offset, offset + 100);
     const ids = candidateIds.slice(offset, offset + 100).filter(id => !qualifiedEvidenceById.has(id));

@@ -400,6 +400,7 @@ import { LINKED_PUBLISH_SEARCH_MODEL } from "./search-linked-publish.mjs";
 import { SEARCH_INDEX_VERSION } from "./search-projection.mjs";
 import { CODE_SNAPSHOT_MODEL, qualifyCodeLogPayload } from "./code-repositories.mjs";
 import { codeLinkedSourceFromCore, codeReferenceSourceFromCore } from "./db/code-reader.mjs";
+import { withSharedWorkBatchEvidence } from "./db/work-batch-reader.mjs";
 import { JOBS_SNAPSHOT_MODEL, jobsLogPayloadHasCandidates, qualifyJobsLogPayload } from "./jobs.mjs";
 import { PAY_SNAPSHOT_MODEL, payLogPayloadHasCandidates, qualifyPayLogPayload, payReferenceFromCore, payAdmission,
   assertPayBroadcastAllowed, paySearchPayloadHasCandidates, qualifyPaySearchPayload } from "./pay.mjs";
@@ -55015,7 +55016,7 @@ async function internalCanonicalSummaryPayloadObserved(network, options = {}) {
       before.tipHash !== options.checkpointHash)) {
     throw freshDataUnavailableError("The requested pending Log checkpoint is no longer at the live tip.");
   }
-  const ledger = await measurePrivatePhase("canonical-summary-ledger", () => buildIndexedCanonicalLedgerPayload(
+  const buildLedger = () => buildIndexedCanonicalLedgerPayload(
     network,
     "internal canonical summary",
     {
@@ -55023,7 +55024,11 @@ async function internalCanonicalSummaryPayloadObserved(network, options = {}) {
       exactHeight: before.indexedThroughBlock,
       replayVerifierBinding: options.replayVerifierBinding,
     },
-  ));
+  );
+  // The activity log and the token tables qualify the same WORK batch
+  // families. A replay build keeps separate evidence for each of them.
+  const ledger = await measurePrivatePhase("canonical-summary-ledger", () =>
+    options.replayVerifierBinding ? buildLedger() : withSharedWorkBatchEvidence(buildLedger));
   if (
     !ledger ||
     ledger?.consistency?.ok !== true ||
