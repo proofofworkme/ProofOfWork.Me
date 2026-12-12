@@ -1651,6 +1651,12 @@ line and aborts the unfinished body, so the API process keeps running instead
 of exiting on `ERR_HTTP_HEADERS_SENT`. The helper above also accepts
 `server/http/responses.mjs` as a one-file update; the runtime copy must equal a
 committed version, because it is replaced with checkout bytes, not merged.
+Retry-After goes through the same writer's `setRetryAfter`, which sets the
+header only on a response that has not started. The API's error catch and the
+full credit read busy check both use it, so a 429 raised after a response began
+logs the same one line instead of throwing; a 429 that has not started still
+carries its Retry-After value. Install `server/http/responses.mjs` before the
+API merge that imports `setRetryAfter`.
 
 The summary token read starts its WORK Q16 readiness call before its
 current-table reads, so the readiness full audit (about 3 s) runs beside them

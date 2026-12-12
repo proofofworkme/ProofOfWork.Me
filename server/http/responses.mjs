@@ -47,6 +47,13 @@ export function writeJsonBody(
   response.end(body);
 }
 
+// Retry-After belongs to a reply that has not started. Once headers are sent,
+// setHeader throws, so skip it; writeJsonBody then logs the reply it drops.
+export function setRetryAfter(response, seconds) {
+  if (response.headersSent || response.writableEnded || response.destroyed) return;
+  response.setHeader("Retry-After", String(seconds));
+}
+
 export function errorResponse(response, statusCode, message, details) {
   jsonResponse(response, statusCode, {
     details,

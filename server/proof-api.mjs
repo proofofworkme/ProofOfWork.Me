@@ -384,6 +384,7 @@ import {
   errorResponse,
   jsonResponse,
   optionsResponse,
+  setRetryAfter,
   writeJsonBody,
 } from "./http/responses.mjs";
 import {
@@ -12773,7 +12774,7 @@ function releaseFullTokenRead(slot) {
 
 function admitFullTokenRead(response) {
   if (FULL_TOKEN_READ.active) {
-    response.setHeader("Retry-After", "30");
+    setRetryAfter(response, 30);
     const error = freshDataUnavailableError(
       "Another full credit read is running. Try again shortly.",
     );
@@ -85912,9 +85913,9 @@ async function handleRequest(request, response) {
         ? error.statusCode
         : 500;
     if (statusCode === 429) {
-      response.setHeader(
-        "Retry-After",
-        String(Math.max(1, Math.ceil(BROADCAST_RATE_WINDOW_MS / 1000))),
+      setRetryAfter(
+        response,
+        Math.max(1, Math.ceil(BROADCAST_RATE_WINDOW_MS / 1000)),
       );
     }
     if (statusCode >= 500) {
