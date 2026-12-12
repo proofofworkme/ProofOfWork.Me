@@ -1637,6 +1637,11 @@ The token summary read reports `token-current-tables`, `token-checkpoint-state`,
 `token-amo-v5` and `token-lifecycle-positions`. These step timers record only
 inside an existing timing scope, so ordinary public reads log nothing new, and
 they never change a result or a failure.
+`deploy/amo-forward-activation/helper-update-node.py` also accepts
+`server/wallet-read-observation.mjs` as its own one-file update with the
+existing hash fences, drained restart and automatic restore; the runtime copy
+carries no production overlay. Install it before the index reader, which
+imports `measurePrivateStep` from it.
 
 The fast livenet marketplace summary uses its complete, request-local Core
 listing selection directly after the unchanged before/after tip fences and

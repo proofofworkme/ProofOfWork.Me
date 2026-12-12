@@ -137,6 +137,22 @@ class HelperUpdateTests(unittest.TestCase):
                 self.assertEqual(self.kept, [b'// batch old\n'])
                 self.assertEqual(self.host.calls, ['check '+Path(name).name, 'drain', 'restore'])
 
+    def test_named_observer_source_is_the_only_file_replaced(self):
+        name = 'server/wallet-read-observation.mjs'
+        observer = self.runtime/name; observer.write_bytes(b'// observer old\n'); os.chmod(observer, 0o644)
+        (self.checkout/name).write_bytes(b'// observer new\n')
+        receipt = self.run_update(path=name, beforeSha256=U.sha(b'// observer old\n'),
+            afterSha256=U.sha(b'// observer new\n'))
+        self.assertEqual((receipt['path'], receipt['complete']), (name, True))
+        self.assertEqual(observer.read_bytes(), b'// observer new\n'); self.assertEqual(self.target.read_bytes(), OLD)
+        self.assertEqual(self.kept, [b'// observer old\n'])
+        self.assertEqual(self.host.calls, ['check wallet-read-observation.mjs', 'drain', 'restore'])
+
+    def test_observer_source_is_not_an_overlay_merge(self):
+        with self.assertRaises(ValueError):
+            self.run_update(path='server/wallet-read-observation.mjs', baseCommit='0'*40, targetCommit='1'*40)
+        self.assertEqual(self.host.calls, []); self.assertEqual(self.journal, [])
+
     def test_unlisted_source_is_refused_before_any_read_or_drain(self):
         for name in ('server/proof-api.mjs', 'scripts/backfill-proof-indexer.mjs', '../etc/passwd', '',
                 'server/db/proof-index-reader.mjs', 'server/db/expanded-batch-parent.mjs'):
