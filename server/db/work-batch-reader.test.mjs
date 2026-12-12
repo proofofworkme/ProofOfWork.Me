@@ -8,8 +8,48 @@ import vm from "node:vm";
 import { payments, script } from "bitcoinjs-lib";
 import { buildWorkBatchPayload, parseWorkBatchPayload, WORK_BATCH_TOKEN_ID } from "../../src/shared/protocol/workBatch.mjs";
 import { workBatchDeclarationCommitment, WORK_BATCH_DECLARATION_ORDER_COMPATIBILITY, WORK_BATCH_MIN_DECLARATION_BLOCK_HEIGHT, normalizeWorkBatchDeclarationPins, WORK_BATCH_DECLARATION_COMMITMENT_MODEL, workBatchActivationMarkerFromTransition } from "../work-batch-declaration.mjs";
-import { readWorkBatchDiscoveryCheckpoint, assertCanonicalWorkBatchChild, verifiedWorkBatchEventIds, withSharedWorkBatchEvidence, readWorkBatchDeclarationCandidates, readWorkBatchActivationMarker, assertNoSealedWorkBatchAuthority } from "./work-batch-reader.mjs";
-import { rowsWithCanonicalTransferFees } from "./proof-index-reader.mjs";
+import { readWorkBatchDiscoveryCheckpoint, assertCanonicalWorkBatchChild, verifiedWorkBatchEventIds as verifiedWorkBatchEventIdsUnkeyed, withSharedWorkBatchEvidence, readWorkBatchDeclarationCandidates, readWorkBatchActivationMarker, assertNoSealedWorkBatchAuthority } from "./work-batch-reader.mjs";
+import { rowsWithCanonicalTransferFees as rowsWithCanonicalTransferFeesUnkeyed } from "./proof-index-reader.mjs";
+
+// The readers name each requested family with one indexed key read before
+// reading its evidence. These fakes answer that read from the rows the test
+// passes in, keyed by the family position each row's payload declares, and
+// forward every other query unchanged to the same fake database object.
+const familyKeyPools = new WeakMap();
+const familyKeyed = (pool, rows) => {
+  if (!pool || typeof pool.query !== "function") return pool;
+  let entry = familyKeyPools.get(pool);
+  if (!entry) {
+    const keys = new Map(), query = pool.query;
+    entry = { keys };
+    pool.query = async (sql, args) => /_family_keys \*\//u.test(sql)
+      ? { rows: args[1].filter(id => keys.has(Number(id))).sort((a, b) => Number(a) - Number(b))
+        .map(id => ({ event_id: id, ...keys.get(Number(id)) })) }
+      : query.call(pool, sql, args);
+    familyKeyPools.set(pool, entry);
+  }
+  // A parent row declares no position of its own; it takes the one container
+  // its children name in the same transaction, when that container is unique.
+  const list = Array.isArray(rows) ? rows : [];
+  const keyOf = row => {
+    const value = row?.payload ?? {}, position = value.containerPosition ?? value.position;
+    return position && { txid: value.txid ?? row?.txid, block_height: position.blockHeight,
+      block_index: position.blockTransactionIndex, op_return_vout: position.protocolVout };
+  };
+  const containers = new Map();
+  for (const row of list) {
+    const key = keyOf(row);
+    if (key) containers.set(key.txid, [...new Set([...(containers.get(key.txid) ?? []), JSON.stringify(key)])]);
+  }
+  for (const row of list) {
+    const txid = row?.payload?.txid ?? row?.txid, named = containers.get(txid);
+    const key = keyOf(row) ?? (named?.length === 1 ? JSON.parse(named[0]) : { txid });
+    entry.keys.set(Number(row?.event_id), key);
+  }
+  return pool;
+};
+const verifiedWorkBatchEventIds = (pool, rows, ...rest) => verifiedWorkBatchEventIdsUnkeyed(familyKeyed(pool, rows), rows, ...rest);
+const rowsWithCanonicalTransferFees = (pool, rows, ...rest) => rowsWithCanonicalTransferFeesUnkeyed(familyKeyed(pool, rows), rows, ...rest);
 
 function fixture(recipientCount = 2) {
   const receiver = n => {
@@ -86,7 +126,7 @@ test("transfer-fee caller qualifies exact indexed batch parent and children befo
     const pool = { query: async (sql, args) => {
       calls++;
       assert.match(sql, /canonical_work_batch_parent_evidence/u);
-      assert.deepEqual(args, ["livenet", rows.map(row => row.event_id)]);
+      assert.deepEqual(args, ["livenet", [Math.min(...rows.map(row => row.event_id))]], "one id names the whole family");
       return { rows: [f.evidence] };
     } };
     const result = await rowsWithCanonicalTransferFees(pool, rows, "livenet");
@@ -155,7 +195,7 @@ test("indexed batch qualification preserves generic transfer fee recovery in the
   const calls = [];
   const pool = { query: async (sql, args) => {
     if (sql.includes("canonical_work_batch_parent_evidence")) {
-      calls.push("batch"); assert.deepEqual(args, ["livenet", [10, 11, 12]]);
+      calls.push("batch"); assert.deepEqual(args, ["livenet", [10]]);
       return { rows: [f.evidence] };
     }
     assert.match(sql, /canonical_transfer_registry_attribution/u);
@@ -223,10 +263,10 @@ test("256-recipient read qualifies one complete family across chunks without mut
   const pool = { query: async (sql, parameters) => {
     queries++;
     assert.match(sql, /canonical_work_batch_parent_evidence/u);
-    assert.deepEqual(parameters, ["livenet", rows.slice(0, 100).map(row => row.event_id)]);
+    assert.deepEqual(parameters, ["livenet", [rows[0].event_id]]);
     return { rows: [f.evidence] };
   } };
-  assert.deepEqual([...await measured.verifiedWorkBatchEventIds(pool, rows, "livenet")], rows.map(row => row.event_id));
+  assert.deepEqual([...await measured.verifiedWorkBatchEventIds(familyKeyed(pool, rows), rows, "livenet")], rows.map(row => row.event_id));
   assert.equal(queries, 1);
   assert.equal(measured.batchParseCount(), 1, "the complete carrier is decoded and parsed once per qualified family");
   assert.equal(JSON.stringify({ rows, evidence: f.evidence }), before);
@@ -816,7 +856,38 @@ test("the ordinary reader counts each proof page it queries", async () => {
   const timing = JSON.parse(lines.find(line => line.includes("work-batch-proof-timing"))).lanes.batch1;
   assert.equal(timing.reads, 2);
   assert.equal(timing.candidates, 2 * f.rows.length);
+  assert.equal(timing.keyQueries, 1);
+  assert.equal(timing.families, 1);
   assert.equal(timing.pages, 1);
-  assert.equal(timing.queriedIds, 100);
+  assert.equal(timing.queriedIds, 1);
   assert.equal(timing.rows, 1);
+});
+
+test("a requested row whose family the key read does not name is refused, not skipped", async () => {
+  const f = JSON.parse(JSON.stringify(fixture(4)));
+  let evidenceReads = 0;
+  const pool = { query: async sql => {
+    if (/_family_keys \*\//u.test(sql)) return { rows: [] };
+    evidenceReads++;
+    return { rows: [structuredClone(f.evidence)] };
+  } };
+  await assert.rejects(() => verifiedWorkBatchEventIdsUnkeyed(pool, f.rows, "livenet"), /read differs from its accepted parent/u);
+  assert.equal(evidenceReads, 0);
+});
+
+test("the family key read selects exactly the rows the evidence read names, in id order", async () => {
+  const f = JSON.parse(JSON.stringify(fixture()));
+  const sql = {};
+  const pool = familyKeyed({ query: async text => {
+    sql.evidence = text;
+    return { rows: [structuredClone(f.evidence)] };
+  } }, f.rows);
+  const keyed = pool.query;
+  pool.query = async (text, args) => { if (/_family_keys \*\//u.test(text)) sql.key = text; return keyed(text, args); };
+  await verifiedWorkBatchEventIdsUnkeyed(pool, f.rows, "livenet");
+  const squash = text => text.replace(/\s+/gu, " ").trim();
+  const keyWhere = sql.key.match(/WHERE ([\s\S]*?)ORDER BY/u)[1];
+  const parents = sql.evidence.match(/requested_parents AS MATERIALIZED \(([\s\S]*?)\n      \)/u)[1];
+  assert.equal(squash(keyWhere), squash(parents.match(/WHERE ([\s\S]*)$/u)[1]));
+  assert.match(sql.key, /ORDER BY child\.event_id\s*$/u);
 });

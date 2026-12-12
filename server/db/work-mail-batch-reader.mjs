@@ -1,5 +1,5 @@
 import { expandedBatchFamilies, expandedBatchIdentityColumns } from "./expanded-batch-parent.mjs";
-import { withWorkBatchEvidence } from "./work-batch-reader.mjs";
+import { readBatchFamilyGroups, withWorkBatchEvidence } from "./work-batch-reader.mjs";
 import { isDeepStrictEqual } from "node:util";
 import { decodeCanonicalOpReturnOutput, canonicalRawProtocolRecordSetFromTransaction } from "../canonical-op-return.mjs";
 import { parseWorkMailBatchPayload, WORK_MAIL_BATCH_TOKEN_ID } from "../../src/shared/protocol/workMailBatch.mjs";
@@ -151,16 +151,26 @@ export async function verifiedWorkMailBatchEventIds(pool, rows, network = "liven
     qualifiedWorkMailBatchEventIds(pool, network, candidates, candidateIds, evidence, timing));
 }
 
+const WORK_MAIL_BATCH_FAMILY_KEY_SQL = `
+  /* canonical_work_mail_batch_family_keys */
+  SELECT child.event_id, child.txid, child.block_height, child.block_index, child.op_return_vout
+  FROM proof_indexer.events child
+  WHERE child.network = $1 AND child.event_id = ANY($2::bigint[])
+    AND child.status = 'confirmed' AND child.valid = true
+    AND child.kind IN ('token-transfer', 'token-transfer-batch') AND child.protocol = 'pwt1'
+    AND child.payload->>'transferVersion' = 'mailbatch1'
+  ORDER BY child.event_id
+`;
+
 async function qualifiedWorkMailBatchEventIds(pool, network, candidates, candidateIds, qualifiedEvidenceById, timing) {
   const verified = new Set();
   if (timing) timing.candidates += candidates.length;
-  // One read may request a family across several chunks. Keep its complete
-  // qualified evidence only in this map and compare every requested row.
-  for (let offset = 0; offset < candidates.length; offset += 100) {
-    const page = candidates.slice(offset, offset + 100);
-    const ids = candidateIds.slice(offset, offset + 100).filter(id => !qualifiedEvidenceById.has(id));
+  // Each family is read once. Keep its complete qualified evidence only in
+  // this map and compare every requested row.
+  const familyGroups = await readBatchFamilyGroups(pool, network,
+    candidateIds.filter(id => !qualifiedEvidenceById.has(id)), WORK_MAIL_BATCH_FAMILY_KEY_SQL, async ids => {
     const queryStarted = performance.now();
-    const result = ids.length ? await pool.query(`
+    const result = await pool.query(`
       /* canonical_work_mail_batch_parent_evidence */
       WITH requested_parents AS MATERIALIZED (
         SELECT DISTINCT child.network, child.txid, child.block_height, child.block_index, child.op_return_vout
@@ -217,14 +227,17 @@ async function qualifiedWorkMailBatchEventIds(pool, network, candidates, candida
         AND transition.previous_block_hash = block.previous_block_hash
         AND transition.complete = true AND transition.block_atomic = true
         AND transition.fee_once = true AND transition.invalid_zero = true
-    `, [network, ids]) : { rows: [] };
+    `, [network, ids]);
     const expandStarted = performance.now();
     const families = await expandedBatchFamilies(pool, network, result.rows);
-    if (timing && ids.length) {
-      timing.pages += 1; timing.queriedIds += ids.length; timing.rows += result.rows.length;
+    if (timing) {
+      timing.pages += 1; timing.rows += result.rows.length;
       timing.queryMs += expandStarted - queryStarted;
       timing.expandMs += performance.now() - expandStarted;
     }
+    return families;
+  }, timing);
+  for (const families of familyGroups) {
     for (const row of families) {
       const decoded = decodeCanonicalOpReturnOutput(row.carrier_output);
       const batch = decoded?.decodeValid === true ? parseWorkMailBatchPayload(decoded.text) : null;
@@ -257,13 +270,13 @@ async function qualifiedWorkMailBatchEventIds(pool, network, candidates, candida
         qualifiedEvidenceById.set(id, sibling.payload);
       }
     }
-    for (const row of page) {
-      const id = Number(row.event_id);
-      if (!isDeepStrictEqual(row.payload, qualifiedEvidenceById.get(id))) {
-        throw new Error("Canonical WORK Mail batch recipient read differs from its accepted parent.");
-      }
-      verified.add(id);
+  }
+  for (const row of candidates) {
+    const id = Number(row.event_id);
+    if (!isDeepStrictEqual(row.payload, qualifiedEvidenceById.get(id))) {
+      throw new Error("Canonical WORK Mail batch recipient read differs from its accepted parent.");
     }
+    verified.add(id);
   }
   return verified;
 }

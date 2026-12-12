@@ -1597,6 +1597,17 @@ time in the page queries and time in the family expansion queries. It holds no
 record, address or identifier, is never written outside the build's own log,
 and a logging failure cannot change the build's result or error.
 
+The batch readers fetch proof by family, not by pages of requested ids. One
+indexed read names the family of every requested row, using the same row filter
+as the evidence read. Each family is then read once, eight to a query, with at
+most three queries in flight when the reader holds a connection pool; a single
+client, such as the worker's transaction or a wallet snapshot, reads one group at
+a time. Results are applied in a fixed order after every
+started query settles; after a failure no new query starts and the first failure
+in that order is raised. Every requested row is still compared in full with its
+verified family, and a row whose family is not named or not returned is refused.
+The timing line adds `keyQueries`, `families`, `keyMs` and `fetchMs`.
+
 Private marketplace timings use the existing bounded observer: `snapshot-assembly`
 covers summary assembly, with nested `ledger-source-market-overlay`,
 `closing-core` and `confirmed-summary` timings for the indexed overlay, listing

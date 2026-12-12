@@ -486,7 +486,9 @@ for (const [count, self] of [[1, false], [78, false], [256, false], [1, true], [
       canonical_position_required: true, canonical_miner_fee_covered: true, canonical_miner_fee_sats: String(FEE) }));
     const originalRows = JSON.stringify(rows);
     assert.throws(() => feeReader.eventRowPayload(rows[1], "livenet"), /qualified parent evidence/u);
-    const qualifiedRows = await feeReader.rowsWithCanonicalTransferFees({ query: async sql => {
+    const qualifiedRows = await feeReader.rowsWithCanonicalTransferFees({ query: async (sql, args) => {
+      // The relational family key read names the one family these rows share.
+      if (/_family_keys \*\//u.test(sql)) return { rows: args[1].map(id => ({ event_id: id, ...rows.find(row => row.event_id === Number(id)) })) };
       assert.match(sql, /canonical_work_mail_batch_parent_evidence/u); return { rows: [evidence] };
     } }, rows, "livenet");
     const activity = qualifiedRows.map(row => plain(feeReader.eventRowPayload(row, "livenet")));

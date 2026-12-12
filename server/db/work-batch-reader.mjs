@@ -401,11 +401,67 @@ export async function withSharedWorkBatchEvidence(operation) {
 function workBatchProofTiming(scope, lane) {
   let timing = scope.timings.get(lane);
   if (!timing) {
-    timing = { reads: 0, candidates: 0, pages: 0, queriedIds: 0, rows: 0,
-      waitMs: 0, readMs: 0, queryMs: 0, expandMs: 0 };
+    timing = { reads: 0, candidates: 0, keyQueries: 0, families: 0, pages: 0, queriedIds: 0, rows: 0,
+      waitMs: 0, readMs: 0, keyMs: 0, fetchMs: 0, queryMs: 0, expandMs: 0 };
     scope.timings.set(lane, timing);
   }
   return timing;
+}
+
+const BATCH_FAMILY_GROUP = 8;
+const BATCH_FAMILY_READS_IN_FLIGHT = 3;
+const BATCH_FAMILY_KEY_PAGE = 5000;
+
+// Reads each requested batch family once: one indexed key read names the
+// families, then small groups of them are read with a few reads in flight
+// when the reader holds a pool.
+// Results come back in group order, and no read outlives this call: after a
+// failure nothing new starts, every started read settles, and the first
+// failure in group order is thrown.
+export async function readBatchFamilyGroups(pool, network, ids, familyKeySql, readGroup, timing) {
+  if (!ids.length) return [];
+  const keyStarted = performance.now();
+  const representatives = new Map();
+  for (let offset = 0; offset < ids.length; offset += BATCH_FAMILY_KEY_PAGE) {
+    const { rows } = await pool.query(familyKeySql, [network, ids.slice(offset, offset + BATCH_FAMILY_KEY_PAGE)]);
+    for (const row of rows) {
+      const key = JSON.stringify([row.txid, row.block_height, row.block_index, row.op_return_vout]);
+      if (!representatives.has(key)) representatives.set(key, Number(row.event_id));
+    }
+    if (timing) timing.keyQueries += 1;
+  }
+  const familyIds = [...representatives.values()];
+  const groups = [];
+  for (let offset = 0; offset < familyIds.length; offset += BATCH_FAMILY_GROUP) {
+    groups.push(familyIds.slice(offset, offset + BATCH_FAMILY_GROUP));
+  }
+  const fetchStarted = performance.now();
+  if (timing) {
+    timing.families += familyIds.length;
+    timing.queriedIds += familyIds.length;
+    timing.keyMs += fetchStarted - keyStarted;
+  }
+  const settled = new Array(groups.length);
+  let next = 0, failed = false;
+  const reader = async () => {
+    while (!failed && next < groups.length) {
+      const index = next++;
+      try {
+        settled[index] = { value: await readGroup(groups[index]) };
+      } catch (error) {
+        failed = true;
+        settled[index] = { error };
+      }
+    }
+  };
+  // Only a pool can run reads side by side. A single client, such as the
+  // worker's transaction or a wallet snapshot, reads one group at a time.
+  const inFlight = Number.isSafeInteger(pool?.totalCount) ? BATCH_FAMILY_READS_IN_FLIGHT : 1;
+  await Promise.all(Array.from({ length: Math.min(inFlight, groups.length) }, reader));
+  if (timing) timing.fetchMs += performance.now() - fetchStarted;
+  const failure = settled.find(result => result && "error" in result);
+  if (failure) throw failure.error;
+  return settled.map(result => result.value);
 }
 
 function logWorkBatchProofTimings(timings) {
@@ -473,16 +529,25 @@ export async function verifiedWorkBatchEventIds(pool, rows, network) {
     qualifiedWorkBatchEventIds(pool, network, candidates, candidateIds, evidence, timing));
 }
 
+const WORK_BATCH_FAMILY_KEY_SQL = `
+  /* canonical_work_batch_family_keys */
+  SELECT child.event_id, child.txid, child.block_height, child.block_index, child.op_return_vout
+  FROM proof_indexer.events child
+  WHERE child.network = $1 AND child.event_id = ANY($2::bigint[])
+    AND child.status = 'confirmed' AND child.valid = true
+    AND child.kind IN ('token-transfer', 'token-transfer-batch') AND child.protocol = 'pwt1'
+  ORDER BY child.event_id
+`;
+
 async function qualifiedWorkBatchEventIds(pool, network, candidates, candidateIds, evidence, timing) {
   const verified = new Set();
   if (timing) timing.candidates += candidates.length;
-  // Complete families are qualified once per evidence map, including siblings
-  // requested in later chunks. Every requested payload is still compared below.
-  for (let offset = 0; offset < candidates.length; offset += 100) {
-    const page = candidates.slice(offset, offset + 100);
-    const ids = candidateIds.slice(offset, offset + 100).filter(id => !evidence.has(id));
+  // Complete families are qualified once per evidence map; families already in
+  // it are not read again. Every requested payload is still compared below.
+  const familyGroups = await readBatchFamilyGroups(pool, network,
+    candidateIds.filter(id => !evidence.has(id)), WORK_BATCH_FAMILY_KEY_SQL, async ids => {
     const queryStarted = performance.now();
-    const result = ids.length ? await pool.query(`
+    const result = await pool.query(`
       /* canonical_work_batch_parent_evidence */
       WITH requested_parents AS MATERIALIZED (
         SELECT DISTINCT child.network, child.txid, child.block_height, child.block_index, child.op_return_vout
@@ -530,14 +595,17 @@ async function qualifiedWorkBatchEventIds(pool, network, candidates, candidateId
         AND transition.previous_block_hash = block.previous_block_hash
         AND transition.complete = true AND transition.block_atomic = true
         AND transition.fee_once = true AND transition.invalid_zero = true
-    `, [network, ids]) : { rows: [] };
+    `, [network, ids]);
     const expandStarted = performance.now();
     const families = await expandedBatchFamilies(pool, network, result.rows);
-    if (timing && ids.length) {
-      timing.pages += 1; timing.queriedIds += ids.length; timing.rows += result.rows.length;
+    if (timing) {
+      timing.pages += 1; timing.rows += result.rows.length;
       timing.queryMs += expandStarted - queryStarted;
       timing.expandMs += performance.now() - expandStarted;
     }
+    return families;
+  }, timing);
+  for (const families of familyGroups) {
     for (const row of families) {
       const decoded = decodeCanonicalOpReturnOutput(row.carrier_output);
       const batch = decoded?.decodeValid === true ? parseWorkBatchPayload(decoded.text) : null;
@@ -562,13 +630,13 @@ async function qualifiedWorkBatchEventIds(pool, network, candidates, candidateId
         evidence.set(id, sibling.payload);
       }
     }
-    for (const row of page) {
-      const id = Number(row.event_id);
-      if (!isDeepStrictEqual(row.payload, evidence.get(id))) {
-        throw new Error("Canonical WORK batch recipient read differs from its accepted parent.");
-      }
-      verified.add(id);
+  }
+  for (const row of candidates) {
+    const id = Number(row.event_id);
+    if (!isDeepStrictEqual(row.payload, evidence.get(id))) {
+      throw new Error("Canonical WORK batch recipient read differs from its accepted parent.");
     }
+    verified.add(id);
   }
   return verified;
 }

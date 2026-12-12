@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { withSharedWorkBatchEvidence, withWorkBatchEvidence } from "./work-batch-reader.mjs";
+import { readBatchFamilyGroups, withSharedWorkBatchEvidence, withWorkBatchEvidence } from "./work-batch-reader.mjs";
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const deferred = () => {
@@ -145,8 +145,9 @@ test("one build logs one count-only timing line per lane", async () => {
   const logged = JSON.parse(lines[0]);
   assert.equal(logged.phase, "work-batch-proof-timing");
   assert.deepEqual(Object.keys(logged.lanes).sort(), ["batch1", "mailbatch1"]);
-  assert.deepEqual({ ...logged.lanes.batch1, waitMs: 0, readMs: 0, queryMs: 0, expandMs: 0 },
-    { reads: 2, candidates: 3, pages: 1, queriedIds: 3, rows: 1, waitMs: 0, readMs: 0, queryMs: 0, expandMs: 0 });
+  const ms = { waitMs: 0, readMs: 0, keyMs: 0, fetchMs: 0, queryMs: 0, expandMs: 0 };
+  assert.deepEqual({ ...logged.lanes.batch1, ...ms },
+    { reads: 2, candidates: 3, keyQueries: 0, families: 0, pages: 1, queriedIds: 3, rows: 1, ...ms });
   for (const lane of Object.values(logged.lanes)) {
     assert.ok(Object.values(lane).every(value => Number.isSafeInteger(value) && value >= 0));
   }
@@ -181,4 +182,77 @@ test("a failing timing log never replaces the build's result or error", async ()
   } finally {
     console.log = original;
   }
+});
+
+// ids 1..n; every `per` consecutive ids share one family.
+const keyPool = (per, seen = []) => ({ totalCount: 0, query: async (sql, args) => {
+  assert.match(sql, /_family_keys/u);
+  seen.push(args[1].length);
+  return { rows: args[1].map(Number).sort((a, b) => a - b)
+    .map(id => ({ event_id: String(id), txid: `t${Math.ceil(id / per)}`, block_height: 1, block_index: 0, op_return_vout: 0 })) };
+} });
+
+test("each family is read once, eight to a group, at most three reads at a time", async () => {
+  const requested = [], inFlight = [];
+  let open = 0;
+  const timing = { keyQueries: 0, families: 0, queriedIds: 0, keyMs: 0, fetchMs: 0 };
+  const ids = Array.from({ length: 200 }, (_, index) => 200 - index);
+  const groups = await readBatchFamilyGroups(keyPool(10), "livenet", ids, "/* x_family_keys */", async group => {
+    requested.push(...group); inFlight.push(++open);
+    await tick(); await tick();
+    open--;
+    return group.map(id => `family-of-${id}`);
+  }, timing);
+  assert.equal(groups.length, 3);
+  assert.deepEqual(groups.map(group => group.length), [8, 8, 4]);
+  assert.deepEqual(groups.flat(), Array.from({ length: 20 }, (_, index) => `family-of-${index * 10 + 1}`),
+    "results keep group order whatever order the reads finish in");
+  assert.deepEqual(requested.sort((a, b) => a - b), Array.from({ length: 20 }, (_, index) => index * 10 + 1),
+    "the lowest requested id names each family exactly once");
+  assert.ok(Math.max(...inFlight) <= 3 && Math.max(...inFlight) >= 2);
+  assert.deepEqual([timing.keyQueries, timing.families, timing.queriedIds], [1, 20, 20]);
+});
+
+test("family keys are read in bounded pages and an empty request reads nothing", async () => {
+  const seen = [];
+  const ids = Array.from({ length: 12001 }, (_, index) => index + 1);
+  const groups = await readBatchFamilyGroups(keyPool(1000, seen), "livenet", ids, "/* x_family_keys */", async group => group);
+  assert.deepEqual(seen, [5000, 5000, 2001]);
+  assert.equal(groups.flat().length, 13);
+  assert.deepEqual(await readBatchFamilyGroups({ query: () => assert.fail("no read") }, "livenet", [], "", () => assert.fail("no read")), []);
+});
+
+test("a failed group stops new reads, lets started reads settle and reports the first failure in group order", async () => {
+  const started = [], settled = [];
+  const gates = new Map();
+  const read = readBatchFamilyGroups(keyPool(1), "livenet", Array.from({ length: 80 }, (_, index) => index + 1),
+    "/* x_family_keys */", group => {
+      const index = (group[0] - 1) / 8;
+      started.push(index);
+      const gate = deferred(); gates.set(index, gate);
+      return gate.promise.finally(() => settled.push(index));
+    });
+  while (started.length < 3) await tick();
+  gates.get(2).reject(new Error("group 2 failed"));
+  await tick(); await tick();
+  gates.get(1).reject(new Error("group 1 failed"));
+  await tick(); await tick();
+  gates.get(0).resolve(["ok"]);
+  for (const [index, gate] of gates) if (index > 2) gate.resolve(["late"]);
+  await assert.rejects(read, /group 1 failed/u);
+  assert.ok(started.length < 10, "no read starts after a failure is seen");
+  assert.deepEqual([...settled].sort((a, b) => a - b), [...started].sort((a, b) => a - b), "every started read settled first");
+});
+
+test("a single client reads one family group at a time", async () => {
+  const { totalCount: _pool, ...client } = keyPool(10);
+  let open = 0, most = 0;
+  await readBatchFamilyGroups(client, "livenet", Array.from({ length: 200 }, (_, index) => index + 1),
+    "/* x_family_keys */", async group => {
+      most = Math.max(most, ++open);
+      await tick(); await tick();
+      open--;
+      return group;
+    });
+  assert.equal(most, 1);
 });
