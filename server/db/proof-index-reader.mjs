@@ -33911,6 +33911,30 @@ async function tokenStatePayloadAtCanonicalCheckpoint(
   };
 }
 
+// The summary token read needs the Q16 readiness proof only at its precision
+// step, after the current-table reads. Starting that same readiness call here
+// lets its audit run beside those reads. The precision step still makes its
+// own unchanged call: it can only join this one while it is in flight or reuse
+// its positive result under the existing fingerprint and expiry gates, and it
+// still requires the proof's tip to equal the exact checkpoint. Failures are
+// left to that call. On a refused read the started call settles on its own.
+async function startCanonicalSummaryPrecisionReadiness(network, checkpointHeight) {
+  try {
+    const configuredPins = configuredWorkPrecisionV2ReaderPins();
+    const latch = await proofIndexWorkAmoV8ActivationLatch(
+      network,
+      configuredPins,
+    ).catch(() => null);
+    const pins = configuredPins ?? latch?.pins ?? null;
+    if (!pins || (latch?.reached !== true && checkpointHeight < pins.activationHeight)) {
+      return;
+    }
+    await proofIndexWorkPrecisionV2MigrationReadiness(network, pins, {
+      allowCanonicalSummaryBootstrap: true,
+    });
+  } catch { /* The precision step makes its own readiness call. */ }
+}
+
 export async function proofIndexCanonicalSummaryTokenTablePayload(
   network,
   { exactHash = "", exactHeight = 0 } = {},
@@ -33927,6 +33951,7 @@ export async function proofIndexCanonicalSummaryTokenTablePayload(
   ) {
     return null;
   }
+  startCanonicalSummaryPrecisionReadiness(network, checkpointHeight);
   const relationalPayload = await measurePrivateStep("token-current-tables",
     () => proofIndexTokenPayloadFromCurrentTables(pool, network, "all"));
   const checkpointRelationalPayload = await measurePrivateStep("token-checkpoint-state",

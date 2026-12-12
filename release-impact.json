@@ -56,7 +56,7 @@
         "local-signing"
       ],
       "disposition": "compatible",
-      "reason": "WORK transfers use fresh readiness before local signing and repeat forced checks at broadcast. Admission, recorded events, pending verification, confirmation and replay use the existing rules and data. The wallet query preserves the position, transaction status and block hash checks, so alternate-branch and historical records retain their existing treatment. Summary builds now also time the steps inside the activity and token summary reads, using the existing private phase observer; ordinary reads log nothing new and no result or failure changes. The reviewed one-file node update also accepts the observer source.",
+      "reason": "WORK transfers use fresh readiness before local signing and repeat forced checks at broadcast. Admission, recorded events, pending verification, confirmation and replay use the existing rules and data. The wallet query preserves the position, transaction status and block hash checks, so alternate-branch and historical records retain their existing treatment. Summary builds now also time the steps inside the activity and token summary reads, using the existing private phase observer; ordinary reads log nothing new and no result or failure changes. The reviewed one-file node update also accepts the observer source. The summary token read now starts its Q16 readiness call before its table reads so the audit overlaps them; the precision step's own call, its fingerprint, expiry and exact-checkpoint fences, and every result and refusal are unchanged.",
       "evidence": [
         "scripts/check-wallet-display-query.test.mjs",
         "scripts/check-ui-contract.mjs",
@@ -65,7 +65,8 @@
         "scripts/check-index-recovery-behavior.mjs",
         "scripts/check-wallet-read-snapshot.test.mjs",
         "scripts/check-canonical-performance-observation.test.mjs",
-        "deploy/amo-forward-activation/check-helper-update-node.test.py"
+        "deploy/amo-forward-activation/check-helper-update-node.test.py",
+        "scripts/check-summary-precision-readiness-overlap.test.mjs"
       ]
     },
     {

@@ -1643,6 +1643,15 @@ existing hash fences, drained restart and automatic restore; the runtime copy
 carries no production overlay. Install it before the index reader, which
 imports `measurePrivateStep` from it.
 
+The summary token read starts its WORK Q16 readiness call before its
+current-table reads, so the readiness full audit (about 3 s) runs beside them
+instead of after them. The precision step still makes its own unchanged call:
+it joins that call while it runs, or reuses its positive result only under the
+existing compact fingerprint and 30-second expiry gates, and it still requires
+the proof's tip to equal the build's exact checkpoint. A refused early call is
+never reused. `scripts/check-summary-precision-readiness-overlap.test.mjs`
+covers the start, the join and the fences.
+
 The fast livenet marketplace summary uses its complete, request-local Core
 listing selection directly after the unchanged before/after tip fences and
 every selected anchor's script, value and confirmation checks. It does not

@@ -32785,6 +32785,7 @@ check("exact canonical summaries require current conserved token balances", asyn
     "proofIndexCanonicalSummaryTokenTablePayload",
     {
       WORK_AMO_V8_AUTH_VERSION,
+      startCanonicalSummaryPrecisionReadiness: () => undefined,
       applyWorkAmoV5CutoverToTokenState: (payload) => {
         cutoverOrder.push("v5-project");
         assert.ok(payload.workAmoV5Activation);
