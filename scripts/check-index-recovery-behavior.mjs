@@ -14,7 +14,7 @@ import { buildWorkMailBatchPayload, parseWorkMailBatchPayload, workMailBatchEnve
 import { verifiedWorkMailBatchEventIds } from "../server/db/work-mail-batch-reader.mjs";
 import { verifiedWorkBatchEventIds, withSharedWorkBatchEvidence } from "../server/db/work-batch-reader.mjs";
 import { notificationAddressKey } from "../server/notification-query.mjs";
-import { measurePrivatePhase as measureMarketplaceReadPhase, measurePrivatePhase, measurePrivateRegistryPhase, withPrivatePhaseTimings } from "../server/wallet-read-observation.mjs";
+import { measurePrivatePhase as measureMarketplaceReadPhase, measurePrivatePhase, measurePrivateRegistryPhase, measurePrivateStep, withPrivatePhaseTimings } from "../server/wallet-read-observation.mjs";
 import { JOBS_ACTIVATION_HEIGHT } from "../src/shared/protocol/jobs.mjs";
 import { PAY_ACTIVATION_HEIGHT } from "../src/shared/protocol/pay.mjs";
 import { PAY_DISCOVERY_MODEL, PAY_DISCOVERY_META_KEY, advancePayCandidateDigest, payCandidateParts } from "../server/pay.mjs";
@@ -1324,6 +1324,7 @@ function isolatedFunction(path, name, globals = {}) {
     notificationAddressKey,
     measureMarketplaceReadPhase,
     measurePrivatePhase,
+    measurePrivateStep,
     measurePrivateRegistryPhase,
     withPrivatePhaseTimings,
     // Extracted readers have no active production request or wallet snapshot.

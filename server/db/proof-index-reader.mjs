@@ -6,6 +6,7 @@ import { linkedArticleCanonicalProjectionMatches, publishLinkedCapabilityKey } f
 import { measurePrivatePhase } from "../wallet-read-observation.mjs";
 import { withReadOnlySnapshot } from "./read-only-snapshot.mjs";
 import { canonicalSealTime } from "../canonical-seal-time.mjs";
+import { measurePrivateStep } from "../wallet-read-observation.mjs";
 import { notificationDnsRelation } from "../notification-dns-relations.mjs";
 import { NOTIFICATION_QUERY_MODEL, notificationAddressKey, notificationAddressSql, notificationTransactionSql } from "../notification-query.mjs";
 import { normalizeNotificationIdScope, notificationIdMatches, notificationIdTransactionSql } from "../notification-id-scope.mjs";
@@ -33926,16 +33927,16 @@ export async function proofIndexCanonicalSummaryTokenTablePayload(
   ) {
     return null;
   }
-  const relationalPayload =
-    await proofIndexTokenPayloadFromCurrentTables(pool, network, "all");
-  const checkpointRelationalPayload =
-    await tokenStatePayloadAtCanonicalCheckpoint(
+  const relationalPayload = await measurePrivateStep("token-current-tables",
+    () => proofIndexTokenPayloadFromCurrentTables(pool, network, "all"));
+  const checkpointRelationalPayload = await measurePrivateStep("token-checkpoint-state",
+    () => tokenStatePayloadAtCanonicalCheckpoint(
       pool,
       network,
       relationalPayload,
       checkpointHeight,
       checkpointHash,
-    );
+    ));
   if (
     checkpointRelationalPayload?.source !==
       "proof-indexer-token-state-tables" ||
@@ -33947,8 +33948,8 @@ export async function proofIndexCanonicalSummaryTokenTablePayload(
   ) {
     return null;
   }
-  const precisionPayload =
-    await payloadWithCurrentWorkPrecisionReadPolicy(
+  const precisionPayload = await measurePrivateStep("token-precision-policy",
+    () => payloadWithCurrentWorkPrecisionReadPolicy(
       network,
       checkpointRelationalPayload,
       {
@@ -33957,7 +33958,7 @@ export async function proofIndexCanonicalSummaryTokenTablePayload(
         exactCheckpointHeight: checkpointHeight,
         requireExactCheckpoint: true,
       },
-    );
+    ));
   if (
     !precisionPayload ||
     precisionPayload.source !== "proof-indexer-token-state-tables" ||
@@ -33967,32 +33968,34 @@ export async function proofIndexCanonicalSummaryTokenTablePayload(
   ) {
     return null;
   }
-  const activatedPayload =
-    await payloadWithVerifiedWorkMarketV4Activation(
+  const activatedPayload = await measurePrivateStep("token-market-v4",
+    () => payloadWithVerifiedWorkMarketV4Activation(
       pool,
       network,
       precisionPayload,
-    );
-  const heightScopedListingPayload = await payloadWithCurrentWorkMarketListingReadPolicy(
-    network,
-    activatedPayload,
-  );
+    ));
+  const heightScopedListingPayload = await measurePrivateStep("token-listing-policy",
+    () => payloadWithCurrentWorkMarketListingReadPolicy(
+      network,
+      activatedPayload,
+    ));
   const legacyCutoverPayload = applyWorkMarketV2CutoverToTokenState(
     heightScopedListingPayload,
   );
   const projectedResult = workPrecisionV2ProjectCurrentPayload(
     applyWorkAmoV5CutoverToTokenState(
-      await payloadWithVerifiedWorkAmoV5Activation(
+      await measurePrivateStep("token-amo-v5", () => payloadWithVerifiedWorkAmoV5Activation(
         network,
         legacyCutoverPayload,
-      ),
+      )),
     ),
   );
-  const result = await payloadWithCanonicalWorkLifecyclePositions(
-    pool,
-    network,
-    projectedResult,
-  );
+  const result = await measurePrivateStep("token-lifecycle-positions",
+    () => payloadWithCanonicalWorkLifecyclePositions(
+      pool,
+      network,
+      projectedResult,
+    ));
   if (
     result?.source !== "proof-indexer-token-state-tables" ||
     Number(result.indexedThroughBlock) !== checkpointHeight ||
@@ -39584,7 +39587,7 @@ export async function proofIndexCanonicalActivityPayload(
         e.txid DESC,
         e.event_id DESC
     `;
-  const result = await pool.query(
+  const result = await measurePrivateStep("activity-events-query", () => pool.query(
     factorLiveFees ? `
       WITH selected_events AS NOT MATERIALIZED (
         SELECT
@@ -39842,15 +39845,17 @@ export async function proofIndexCanonicalActivityPayload(
         e.event_id DESC
     ` : originalActivitySql,
     queryParams,
-  );
+  ));
   const snapshot = replayCheckpointRequested
     ? null
     : boundSnapshot ??
       (await latestProofIndexScanMetadata(pool, network).catch(() => null));
-  const activityRows = await rowsWithCanonicalMintPayments(
-    pool, await rowsWithCanonicalTransferFees(pool, result.rows, network), network,
-  );
-  const items = normalizeHistoryEventRows(activityRows, network);
+  const feeRows = await measurePrivateStep("activity-transfer-fees",
+    () => rowsWithCanonicalTransferFees(pool, result.rows, network));
+  const activityRows = await measurePrivateStep("activity-mint-payments",
+    () => rowsWithCanonicalMintPayments(pool, feeRows, network));
+  const items = await measurePrivateStep("activity-normalize",
+    () => normalizeHistoryEventRows(activityRows, network));
   if (items.length === 0) {
     return null;
   }

@@ -1629,6 +1629,15 @@ reconciliation and canonical WORK book respectively. `confirmed-barrier` covers
 the independent final summary checkpoint. These timings contain no wallet or
 listing payloads and cannot alter successful results or rejection behavior.
 
+Inside a summary build, the same observer also times the steps of the two
+longest load-phase reads. The activity read reports `activity-events-query`,
+`activity-transfer-fees`, `activity-mint-payments` and `activity-normalize`.
+The token summary read reports `token-current-tables`, `token-checkpoint-state`,
+`token-precision-policy`, `token-market-v4`, `token-listing-policy`,
+`token-amo-v5` and `token-lifecycle-positions`. These step timers record only
+inside an existing timing scope, so ordinary public reads log nothing new, and
+they never change a result or a failure.
+
 The fast livenet marketplace summary uses its complete, request-local Core
 listing selection directly after the unchanged before/after tip fences and
 every selected anchor's script, value and confirmation checks. It does not

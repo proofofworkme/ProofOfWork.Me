@@ -24,6 +24,7 @@ async function capture(network, options) {
  const stop = new Error("capture only");
  const context = vm.createContext({
   WORK_AMO_V5_ACTIVATION_HEIGHT:959621,
+  measurePrivateStep:(name,run)=>run(),
   proofIndexPool:()=>({query:async(sql,params)=>{query={sql,params};throw stop;}}),
   PUBLIC_LOG_EVENT_KINDS:new Set(["mail","token-mint"]),
   normalizedLowerText:value=>String(value??"").trim().toLowerCase(),

@@ -142,6 +142,9 @@ const phases = new Set([
   'pending-plan', 'pending-verifier', 'pending-persistence',
   'ledger-source-activity', 'ledger-source-registry', 'ledger-source-dns',
   'ledger-source-price', 'ledger-source-token-table', 'ledger-source-market-overlay',
+  'activity-events-query', 'activity-transfer-fees', 'activity-mint-payments', 'activity-normalize',
+  'token-current-tables', 'token-checkpoint-state', 'token-precision-policy', 'token-market-v4',
+  'token-listing-policy', 'token-amo-v5', 'token-lifecycle-positions',
 ]);
 const timingScope = new AsyncLocalStorage();
 const defaultObserver = receipt => console.warn(JSON.stringify(receipt));
@@ -158,6 +161,11 @@ export async function withPrivatePhaseTimings(run, observer = defaultObserver) {
       if (observed && typeof observed.catch === 'function') observed.catch(() => {});
     } catch { /* Observation cannot alter readiness or operation results. */ }
   }
+}
+// Steps inside shared reads are timed only inside an existing timing scope,
+// such as a summary build, so ordinary public reads log nothing new.
+export function measurePrivateStep(name, run) {
+  return phases.has(name) && timingScope.getStore() ? measurePrivatePhase(name, run) : run();
 }
 export async function measurePrivatePhase(name, run) {
   if (!phases.has(name)) return run();

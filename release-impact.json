@@ -56,14 +56,15 @@
         "local-signing"
       ],
       "disposition": "compatible",
-      "reason": "WORK transfers use fresh readiness before local signing and repeat forced checks at broadcast. Admission, recorded events, pending verification, confirmation and replay use the existing rules and data. The wallet query preserves the position, transaction status and block hash checks, so alternate-branch and historical records retain their existing treatment.",
+      "reason": "WORK transfers use fresh readiness before local signing and repeat forced checks at broadcast. Admission, recorded events, pending verification, confirmation and replay use the existing rules and data. The wallet query preserves the position, transaction status and block hash checks, so alternate-branch and historical records retain their existing treatment. Summary builds now also time the steps inside the activity and token summary reads, using the existing private phase observer; ordinary reads log nothing new and no result or failure changes.",
       "evidence": [
         "scripts/check-wallet-display-query.test.mjs",
         "scripts/check-ui-contract.mjs",
         "server/work-amo-v8-metadata-readiness.test.mjs",
         "scripts/check-pending-stage-closing-fence.test.mjs",
         "scripts/check-index-recovery-behavior.mjs",
-        "scripts/check-wallet-read-snapshot.test.mjs"
+        "scripts/check-wallet-read-snapshot.test.mjs",
+        "scripts/check-canonical-performance-observation.test.mjs"
       ]
     },
     {
