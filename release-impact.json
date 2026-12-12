@@ -11,7 +11,10 @@
     "scripts/wallet-proof-readiness-failure.test.mjs",
     "scripts/wallet-request-readiness.test.mjs",
     "scripts/check-marketplace-read-budget.test.mjs",
-    "server/work-amo-v8-metadata-readiness.test.mjs"
+    "server/work-amo-v8-metadata-readiness.test.mjs",
+    "server/db/shared-batch-evidence.test.mjs",
+    "server/db/work-batch-reader.test.mjs",
+    "server/db/work-mail-batch-reader.test.mjs"
   ],
   "reviews": [
     {
@@ -192,7 +195,7 @@
         "compatibility"
       ],
       "disposition": "compatible",
-      "reason": "The existing query parameters and JSON response shape remain stable for connected and disconnected callers. The duplicate verdict, exact wallet balances and pending state depend on the same canonical transaction positions and repeatable-read snapshot. Standalone Wallet and Computer continue using the same browser poller. The separately reviewed retention transition preserves the two original rollback groups and their receipts. The inherited WORK batch timing commit remains in GitHub main and the UI build source. The node rollout leaves both installed batch readers at their existing receipt-backed hashes.",
+      "reason": "The existing query parameters and JSON response shape remain stable for connected and disconnected callers. The duplicate verdict, exact wallet balances and pending state depend on the same canonical transaction positions and repeatable-read snapshot. Standalone Wallet and Computer continue using the same browser poller. The separately reviewed retention transition preserves the two original rollback groups and their receipts. The inherited WORK batch timing commit remains in GitHub main and the UI build source. The node rollout leaves both installed batch readers at their existing receipt-backed hashes. The merge also inherits the next reviewed WORK batch reader source and regression tests from main. Both batch modules retain their existing Wallet-facing interfaces. Wallet activation verifies and preserves the independently installed batch bytes and receipts.",
       "evidence": [
         "scripts/check-wallet-display-query.test.mjs",
         "scripts/check-wallet-read-snapshot.test.mjs",
@@ -201,7 +204,10 @@
         "tests/browser/wallet-connection.spec.mjs",
         "deploy/ui-retention/check-publication-completion-bridge.test.py",
         "deploy/ui-retention/check-wallet-preservation-storage.test.py",
-        "deploy/amo-forward-activation/check-helper-update-node.test.py"
+        "deploy/amo-forward-activation/check-helper-update-node.test.py",
+        "server/db/shared-batch-evidence.test.mjs",
+        "server/db/work-batch-reader.test.mjs",
+        "server/db/work-mail-batch-reader.test.mjs"
       ]
     }
   ]

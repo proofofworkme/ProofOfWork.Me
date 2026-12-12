@@ -155,8 +155,10 @@ test("pages crossing a 256-recipient carrier still qualify every sibling and the
     const f = batchFixture(); let expanded = 0;
     const h = harness({ total: 257, offset, qualify: async ids => {
       await rowsWithCanonicalTransferFees({ query: async (sql, args) => {
+        // Every requested row belongs to the one carrier family here.
+        if (/_family_keys \*\//u.test(sql)) return { rows: [...args[1]].sort((x, y) => x - y).map(id => ({ event_id: id, txid: "f", block_height: 1, block_index: 0, op_return_vout: 0 })) };
         assert.match(sql, /canonical_work_batch_parent_evidence/u);
-        assert.deepEqual(args[1], ids); expanded += f.evidence.siblings.length;
+        assert.deepEqual(args[1], [Math.min(...ids)], "one id names the family"); expanded += f.evidence.siblings.length;
         return { rows: [f.evidence] };
       } }, ids.map(id => f.rows[id - 1]), "livenet");
     } });
@@ -169,7 +171,9 @@ test("a missing or changed off-page sibling still refuses a one-recipient page",
   for (const change of [f => f.evidence.siblings.pop(), f => { f.evidence.siblings[0].payload.amountSubatoms = "999"; }]) {
     const f = batchFixture(); change(f);
     const h = harness({ total: 257, limit: 1, qualify: ids => rowsWithCanonicalTransferFees(
-      { query: async () => ({ rows: [f.evidence] }) }, ids.map(id => f.rows[id - 1]), "livenet") });
+      { query: async (sql, args) => /_family_keys \*\//u.test(sql)
+        ? { rows: [...args[1]].sort((x, y) => x - y).map(id => ({ event_id: id, txid: "f", block_height: 1, block_index: 0, op_return_vout: 0 })) }
+        : { rows: [f.evidence] } }, ids.map(id => f.rows[id - 1]), "livenet") });
     await assert.rejects(h.run(), /incomplete|accepted parent descriptor/u);
   }
 });

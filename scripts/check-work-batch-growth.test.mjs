@@ -204,7 +204,9 @@ test("qualified activity children keep zero miner fees through indexed reconstru
   const { state, evidence, rows } = acceptedActivityFamily();
   const before = JSON.stringify(rows);
   let queries = 0;
-  const qualified = await reader.rowsWithCanonicalTransferFees({ query: async sql => {
+  const qualified = await reader.rowsWithCanonicalTransferFees({ query: async (sql, args) => {
+    // The relational family key read names the one family these rows share.
+    if (/_family_keys \*\//u.test(sql)) return { rows: args[1].map(id => ({ event_id: id, ...rows.find(row => row.event_id === Number(id)) })) };
     assert.match(sql, /canonical_work_batch_parent_evidence/u); queries++;
     return { rows: [evidence] };
   } }, rows, "livenet");

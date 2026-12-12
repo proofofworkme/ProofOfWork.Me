@@ -8,8 +8,48 @@ import { canonicalRawProtocolRecordSetFromTransaction } from "../canonical-op-re
 import { validateWorkMailBatchV1RawTransaction } from "../work-mail-batch-transaction.mjs";
 import { workAmoV5CanonicalPayloadCommitment } from "../work-amo-v5.mjs";
 import { WORK_MAIL_BATCH_DECLARATION_COMMITMENT_MODEL } from "../work-mail-batch-declaration.mjs";
-import { assertCanonicalWorkMailBatchChild, validateWorkMailBatchProjectionEvents, verifiedWorkMailBatchEventIds } from "./work-mail-batch-reader.mjs";
-import { verifiedWorkBatchEventIds, withSharedWorkBatchEvidence } from "./work-batch-reader.mjs";
+import { assertCanonicalWorkMailBatchChild, validateWorkMailBatchProjectionEvents, verifiedWorkMailBatchEventIds as verifiedWorkMailBatchEventIdsUnkeyed } from "./work-mail-batch-reader.mjs";
+import { verifiedWorkBatchEventIds as verifiedWorkBatchEventIdsUnkeyed, withSharedWorkBatchEvidence } from "./work-batch-reader.mjs";
+
+// The readers name each requested family with one indexed key read before
+// reading its evidence. These fakes answer that read from the rows the test
+// passes in, keyed by the family position each row's payload declares, and
+// forward every other query unchanged to the same fake database object.
+const familyKeyPools = new WeakMap();
+const familyKeyed = (pool, rows) => {
+  if (!pool || typeof pool.query !== "function") return pool;
+  let entry = familyKeyPools.get(pool);
+  if (!entry) {
+    const keys = new Map(), query = pool.query;
+    entry = { keys };
+    pool.query = async (sql, args) => /_family_keys \*\//u.test(sql)
+      ? { rows: args[1].filter(id => keys.has(Number(id))).sort((a, b) => Number(a) - Number(b))
+        .map(id => ({ event_id: id, ...keys.get(Number(id)) })) }
+      : query.call(pool, sql, args);
+    familyKeyPools.set(pool, entry);
+  }
+  // A parent row declares no position of its own; it takes the one container
+  // its children name in the same transaction, when that container is unique.
+  const list = Array.isArray(rows) ? rows : [];
+  const keyOf = row => {
+    const value = row?.payload ?? {}, position = value.containerPosition ?? value.position;
+    return position && { txid: value.txid ?? row?.txid, block_height: position.blockHeight,
+      block_index: position.blockTransactionIndex, op_return_vout: position.protocolVout };
+  };
+  const containers = new Map();
+  for (const row of list) {
+    const key = keyOf(row);
+    if (key) containers.set(key.txid, [...new Set([...(containers.get(key.txid) ?? []), JSON.stringify(key)])]);
+  }
+  for (const row of list) {
+    const txid = row?.payload?.txid ?? row?.txid, named = containers.get(txid);
+    const key = keyOf(row) ?? (named?.length === 1 ? JSON.parse(named[0]) : { txid });
+    entry.keys.set(Number(row?.event_id), key);
+  }
+  return pool;
+};
+const verifiedWorkMailBatchEventIds = (pool, rows, ...rest) => verifiedWorkMailBatchEventIdsUnkeyed(familyKeyed(pool, rows), rows, ...rest);
+const verifiedWorkBatchEventIds = (pool, rows, ...rest) => verifiedWorkBatchEventIdsUnkeyed(familyKeyed(pool, rows), rows, ...rest);
 
 function fixture(count = 2) {
   const tx = transaction({ vector: recipients(count) }), vout = batchVout(tx);
@@ -111,10 +151,10 @@ test("a maximum Mail batch qualifies each independent carrier envelope once acro
   const { evidence, requested } = readerFixture(256);
   const { reader, counts } = await measuredReader();
   let queries = 0;
-  const result = await reader({ query: async (_sql, params) => {
-    queries++; assert.equal(params[1].length, 100);
+  const result = await reader(familyKeyed({ query: async (_sql, params) => {
+    queries++; assert.deepEqual(params[1], [10], "one id names the whole family");
     return { rows: [evidence] };
-  } }, requested);
+  } }, requested), requested);
   assert.equal(result.size, 257);
   assert.equal(queries, 1, "complete family evidence is not reread for later requested children");
   assert.equal(counts.parses, 2, "the transaction and relational carrier envelopes are each parsed once");
@@ -235,4 +275,22 @@ test("ordinary and Mail batch evidence never mix, even when event ids coincide",
     await assert.rejects(() => verifiedWorkBatchEventIds(pool, ordinary, "livenet"), /ordinary evidence unavailable/u);
   });
   assert.equal(queries, 3);
+});
+
+test("the family key read selects exactly the rows the evidence read names, in id order", async () => {
+  const { evidence, requested } = readerFixture(2);
+  const f = { evidence, rows: requested };
+  const sql = {};
+  const pool = familyKeyed({ query: async text => {
+    sql.evidence = text;
+    return { rows: [structuredClone(f.evidence)] };
+  } }, f.rows);
+  const keyed = pool.query;
+  pool.query = async (text, args) => { if (/_family_keys \*\//u.test(text)) sql.key = text; return keyed(text, args); };
+  await verifiedWorkMailBatchEventIdsUnkeyed(pool, f.rows);
+  const squash = text => text.replace(/\s+/gu, " ").trim();
+  const keyWhere = sql.key.match(/WHERE ([\s\S]*?)ORDER BY/u)[1];
+  const parents = sql.evidence.match(/requested_parents AS MATERIALIZED \(([\s\S]*?)\n      \)/u)[1];
+  assert.equal(squash(keyWhere), squash(parents.match(/WHERE ([\s\S]*)$/u)[1]));
+  assert.match(sql.key, /ORDER BY child\.event_id\s*$/u);
 });
