@@ -143,12 +143,13 @@ class HelperUpdateTests(unittest.TestCase):
             with self.assertRaises(ValueError): self.run_update(path=name)
         self.assertEqual(self.host.calls, []); self.assertEqual(self.journal, [])
 
-    def commit_api(self, raw, message):
+    def commit_source(self, name, raw, message):
         git = lambda *args: subprocess.run(['/usr/bin/git', '-C', str(self.checkout), '-c', 'user.name=t',
             '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', *args], check=True,
             capture_output=True, env=U.GIT_ENV).stdout.decode().strip()
         if not (self.checkout/'.git').exists(): git('init', '-q')
-        (self.checkout/U.PEER).write_bytes(raw); git('add', '-A'); git('commit', '-q', '-m', message)
+        source = self.checkout/name; source.parent.mkdir(exist_ok=True)
+        source.write_bytes(raw); git('add', '-A'); git('commit', '-q', '-m', message)
         return git('rev-parse', 'HEAD')
 
     def overlay_fixture(self):
@@ -158,7 +159,7 @@ class HelperUpdateTests(unittest.TestCase):
         installed = ''.join(lines[:5] + ['// production overlay\n'] + lines[5:]).encode()
         merged = ''.join(lines[:5] + ['// production overlay\n'] + lines[5:30] + ['// committed change\n']
             + lines[30:]).encode()
-        commits = self.commit_api(base, 'base'), self.commit_api(target, 'target')
+        commits = self.commit_source(U.PEER, base, 'base'), self.commit_source(U.PEER, target, 'target')
         (self.runtime/U.PEER).write_bytes(installed)
         work = Path(self.temp.name).resolve()/'work'; work.mkdir(mode=0o700)
         return installed, merged, commits, work
@@ -173,6 +174,48 @@ class HelperUpdateTests(unittest.TestCase):
         self.assertEqual((self.runtime/U.PEER).read_bytes(), merged); self.assertIn(b'production overlay', merged)
         self.assertEqual(self.kept, [installed]); self.assertEqual(self.target.read_bytes(), OLD)
         self.assertEqual(self.host.calls, ['check candidate.mjs', 'drain', 'restore'])
+
+    def test_index_reader_merge_applies_and_reverses_without_replacing_overlay(self):
+        name = 'server/db/proof-index-reader.mjs'
+        original = b'export const overlay = "committed";\n' + b'\n' * 10 + b'export const narrow = false;\n'
+        changed = original.replace(b'narrow = false', b'narrow = true')
+        installed = original.replace(b'"committed"', b'"production"')
+        merged = changed.replace(b'"committed"', b'"production"')
+        base = self.commit_source(name, original, 'reader base')
+        target = self.commit_source(name, changed, 'Wallet display')
+        reverse = self.commit_source(name, original, 'reverse Wallet display')
+
+        reader = self.runtime/name
+        reader.parent.mkdir()
+        reader.write_bytes(installed)
+        os.chmod(reader, 0o640)
+        peer = self.runtime/U.PEER
+        os.chmod(peer, 0o640)
+        metadata = U.owner_mode(reader)
+
+        with self.assertRaisesRegex(ValueError, 'Source is not a reviewed one-file update'):
+            self.run_update(path=name, beforeSha256=U.sha(installed), afterSha256=U.sha(original))
+        self.assertEqual(reader.read_bytes(), installed)
+        self.assertEqual((self.host.calls, self.journal, self.kept), ([], [], []))
+
+        for label, older, newer, before, after in (
+                ('forward', base, target, installed, merged), ('reverse', target, reverse, merged, installed)):
+            with self.subTest(label=label):
+                work = Path(self.temp.name)/label
+                work.mkdir(mode=0o700)
+                receipt = U.apply(self.host.helper(), {'path': name, 'baseCommit': older, 'targetCommit': newer,
+                    'beforeSha256': U.sha(before), 'afterSha256': U.sha(after)},
+                    lambda value: self.journal.append(dict(value)), self.kept.append, work)
+                self.assertEqual(reader.read_bytes(), after)
+                self.assertEqual(U.owner_mode(reader), metadata)
+                self.assertEqual(self.kept[-1], before)
+                self.assertEqual((receipt['mergeBaseCommit'], receipt['mergeTargetCommit']), (older, newer))
+                self.assertTrue(receipt['complete'])
+
+        self.assertEqual(self.kept, [installed, merged])
+        self.assertEqual(peer.read_bytes(), b'// api\n')
+        self.assertEqual(self.target.read_bytes(), OLD)
+        self.assertEqual(self.host.calls, ['check candidate.mjs', 'drain', 'restore'] * 2)
 
     def test_overlay_merge_refuses_before_any_drain(self):
         installed, merged, (base, target), work = self.overlay_fixture()

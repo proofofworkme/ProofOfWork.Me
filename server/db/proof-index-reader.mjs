@@ -11758,9 +11758,52 @@ export async function proofIndexWorkAmoV5PreUnitRelicEvidence(
   );
 }
 
-async function assertCurrentAmoV5CanonicalPositionUniqueness(pool, network) {
+async function assertCurrentAmoV5CanonicalPositionUniqueness(
+  pool,
+  network,
+  { narrowPositionAudit = false } = {},
+) {
+  const eligibleEvent = `
+      event_row.network = $1
+        AND event_row.status = 'confirmed'
+        AND event_row.block_height >= $2
+        AND event_row.block_index >= 0
+        AND event_row.op_return_vout >= 0
+        AND event_row.record_ordinal >= 0
+        AND event_row.protocol = ANY(
+          ARRAY['pwm1','pwa1','pwid1','pwdns1','pwb1','pwt1','pwc1']::text[]
+        )
+  `;
+  // Only an event position with multiple eligible source rows can collide.
+  // The candidate scan and the canonical proof use one SQL snapshot.
+  const candidatePositions = narrowPositionAudit === true
+    ? `
+      WITH eligible_events AS NOT MATERIALIZED (
+        SELECT event_row.network, event_row.txid, event_row.event_id,
+               event_row.block_height, event_row.block_index,
+               event_row.op_return_vout, event_row.record_ordinal
+        FROM proof_indexer.events event_row
+        WHERE ${eligibleEvent}
+      ),
+      duplicate_positions AS MATERIALIZED (
+        SELECT block_height, block_index, op_return_vout, record_ordinal
+        FROM eligible_events
+        GROUP BY block_height, block_index, op_return_vout, record_ordinal
+        HAVING count(*) > 1
+      )
+    `
+    : "";
+  const eventRows = narrowPositionAudit === true
+    ? `eligible_events event_row
+       JOIN duplicate_positions
+         USING (block_height, block_index, op_return_vout, record_ordinal)`
+    : "proof_indexer.events event_row";
+  const canonicalAuditFilter = narrowPositionAudit === true
+    ? "EXISTS (SELECT 1 FROM duplicate_positions)"
+    : eligibleEvent;
   const result = await pool.query(
     `
+      ${candidatePositions}
       SELECT
         event_row.block_height,
         event_row.block_index,
@@ -11768,7 +11811,7 @@ async function assertCurrentAmoV5CanonicalPositionUniqueness(pool, network) {
         event_row.record_ordinal,
         min(event_row.event_id)::text AS first_event_id,
         max(event_row.event_id)::text AS second_event_id
-      FROM proof_indexer.events event_row
+      FROM ${eventRows}
       JOIN proof_indexer.transactions event_tx
         ON event_tx.network = event_row.network
        AND event_tx.txid = event_row.txid
@@ -11780,15 +11823,7 @@ async function assertCurrentAmoV5CanonicalPositionUniqueness(pool, network) {
        AND event_block.block_hash = event_tx.block_hash
        AND event_block.height = event_tx.block_height
        AND event_block.canonical = true
-      WHERE event_row.network = $1
-        AND event_row.status = 'confirmed'
-        AND event_row.block_height >= $2
-        AND event_row.block_index >= 0
-        AND event_row.op_return_vout >= 0
-        AND event_row.record_ordinal >= 0
-        AND event_row.protocol = ANY(
-          ARRAY['pwm1','pwa1','pwid1','pwdns1','pwb1','pwt1','pwc1']::text[]
-        )
+      WHERE ${canonicalAuditFilter}
       GROUP BY
         event_row.block_height,
         event_row.block_index,
@@ -22023,7 +22058,9 @@ export function workBalanceProjection(
     amountMetadata.amountStorageModel ===
       WORK_SUBATOM_PROJECTION_MODEL;
   return {
-    amount: formatWorkAmountByProjectionMeta(units, amountMetadata),
+    amount: subatomic
+      ? formatWorkSubatoms(units, { allowNegative: signed })
+      : formatWorkAtoms(units),
     amountStorageModel: amountMetadata.amountStorageModel,
     decimals: amountMetadata.decimals,
     units,
@@ -34648,7 +34685,9 @@ export async function proofIndexWalletTokenOverlayPayload(
   if (!pool || addressNeedles.length === 0) {
     return null;
   }
-  await assertCurrentAmoV5CanonicalPositionUniqueness(pool, network);
+  await assertCurrentAmoV5CanonicalPositionUniqueness(pool, network, {
+    narrowPositionAudit: options?.narrowPositionAudit === true,
+  });
 
   const scope = tokenScopeKey(tokenScope);
   const scoped = scope && scope !== "all";

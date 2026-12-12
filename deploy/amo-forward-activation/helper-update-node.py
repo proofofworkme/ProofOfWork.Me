@@ -7,8 +7,8 @@ without a path names the expanded-liquidity helper. It never changes another
 source, the database, settings or any unit. The previous bytes are kept beside
 the receipt and restored when anything fails.
 
-The API and worker sources carry production overlays, so they are never
-replaced with checkout bytes. A request that names one of them must also name
+The API, index reader, and worker sources carry production overlays, so they
+are never replaced with checkout bytes. A request for one of them must name
 two commits of this checkout; the committed change between them is merged
 three ways into the installed bytes, and the result is published only when it
 merges without conflict and equals the reviewed result hash.
@@ -26,7 +26,7 @@ NAME = 'server/work-amo-expanded-liquidity.mjs'
 NAMES = (NAME, 'server/work-amo-v5-raw.mjs', 'server/amo-browse-snapshot.mjs', 'server/db/postgres.mjs',
     'server/canonical-order.mjs', 'server/db/work-batch-reader.mjs', 'server/db/work-mail-batch-reader.mjs')
 PEER = 'server/proof-api.mjs'
-OVERLAY_NAMES = (PEER, 'scripts/backfill-proof-indexer.mjs')
+OVERLAY_NAMES = (PEER, 'server/db/proof-index-reader.mjs', 'scripts/backfill-proof-indexer.mjs')
 NEW_NAMES = ('server/summary-build-api-base.mjs',)
 COMMIT = re.compile(r'[0-9a-f]{40}\Z')
 GIT_ENV = {'PATH': '/usr/bin:/bin', 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': '/dev/null',

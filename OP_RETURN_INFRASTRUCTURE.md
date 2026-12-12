@@ -1556,6 +1556,20 @@ keep their existing fallback behavior. The response uses the existing
 last-good view and wallet actions wait for fresh proof. Refusals are never
 cached as authority, and the next request evaluates readiness again.
 
+Non-fresh connected Wallet token summaries group eligible confirmed event
+positions first. PostgreSQL joins only possible duplicate positions to the
+transaction and canonical block tables, then applies the same distinct
+event-ID check and diagnostic. The candidate scan uses the existing position,
+protocol and activation predicates in the same SQL snapshot. Wallet still
+reads exact account balances, pending membership, listings and history from its
+existing projection. Fresh summaries, full Wallet token reads and broadcast
+use their existing proof paths. The disposable PostgreSQL fixture compares the
+two audit queries across a same-height reorg and a concurrent writer commit.
+The holder projection preserves the exact decimal and integer subatom strings
+for incoming and outgoing Q16 pending deltas. The Wallet overlay fixture
+checks both signs, pending removal and a same-height hash change against the
+same checkpoint in the full and narrowed reads.
+
 Pending WORK confirmed-base validation constructs its final state from the
 already detached per-record JSON copies and freshly created definition and
 holder records. It avoids copying the complete state a second time. The returned

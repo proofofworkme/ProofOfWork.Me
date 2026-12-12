@@ -84,6 +84,7 @@ import {
   normalizeHistoryEventItem,
   rowsWithCanonicalMintPayments,
   rowsWithCanonicalTransferFees,
+  workBalanceProjection as projectWalletBalance,
   workPrecisionV2CurrentPayloadIsExact,
   workPrecisionV2ProjectCurrentPayload,
 } from "../server/db/proof-index-reader.mjs";
@@ -2367,6 +2368,38 @@ check("unscoped wallet summaries preserve global Q16 supply and normalize the en
   assert.equal(mixed.tokens[1].confirmedSupply, 123);
   assert.equal(mixed.tokens[1].holderCount, 5);
 });
+check("only non-fresh connected Wallet summaries narrow the position audit", async () => {
+  const reads = [];
+  const payload = { walletScoped: true, holders: [] };
+  const record = (route, options) => {
+    reads.push([route, options.requireCurrent === true, options.narrowPositionAudit === true]);
+    return payload;
+  };
+  const read = isolatedFunction(API_PATH, "walletScopedTokenSummaryPayload", {
+    normalizeTokenScope: (value) => String(value ?? "").toLowerCase(),
+    compactTokenSummaryPayload: (state) => state,
+    assertCanonicalCreditAggregateResponse: () => {},
+    walletScopedTokenPayload: async (_network, _scope, _addresses, options) => record("full wallet", options),
+    proofIndexWalletScopedTokenPayloadForRead: async (_network, _scope, _addresses, _label, options) => record("scoped wallet", options),
+    walletScopedPayloadWithIndexedEnrichment: async (state) => state,
+  });
+  const addresses = ["connected-wallet-fixture"];
+  for (const [scope, options] of [
+    ["", {}],
+    ["", { requireCurrent: true }],
+    ["fixture-credit", {}],
+    ["fixture-credit", { requireCurrent: true }],
+  ]) {
+    assert.equal(await read("livenet", scope, addresses, options), payload);
+  }
+  assert.deepEqual(reads, [
+    ["full wallet", false, true],
+    ["full wallet", true, false],
+    ["scoped wallet", false, true],
+    ["full wallet", true, false],
+  ]);
+});
+
 check("authoritative wallet definitions bind global WORK supply before normalization", async () => {
   // Captured production-probe-1 at the Core-verified checkpoint, Sep 8 2026.
   // Canonical-summary SHA256: be33e5d1e4a88953776c156faf430abf995babac13c414a87c6ff70c9c794eb4.
@@ -15961,7 +15994,7 @@ check("token payload regression guards compare exact Q16 WORK supply", () => {
   );
 });
 
-check("wallet index overlay binds every WORK and bond holder to a canonical definition", async () => {
+check("connected Wallet narrow position audit preserves exact Q16 balances and pending state at the same checkpoint", async () => {
   const address = "1WalletDefinitionInvariant";
   const workTokenId =
     "d4e5ebf11d104d6a63fb74e42094364b25a5f7199a09e5c0e71408972466a8b8";
@@ -16071,6 +16104,14 @@ check("wallet index overlay binds every WORK and bond holder to a canonical defi
       token_id: incbTokenId,
     },
   ];
+  let holderDefinitions = definitions;
+  const pendingAddress = "1WalletPendingOnly";
+  const confirmedWork = "12000000000000039";
+  const outgoingWork = "-9007199254740993";
+  const incomingWork = "9007199254740995";
+  let checkpointHeight = 957_926;
+  let nextCheckpointHashes = [];
+  const positionAudits = [];
   let definitionQuery = null;
   let legacySealQuery = null;
   let legacySealParserRow = null;
@@ -16114,16 +16155,16 @@ check("wallet index overlay binds every WORK and bond holder to a canonical defi
       const text = String(sql);
       if (text.includes("FROM proof_indexer.credit_balances cb")) {
         return {
-          rows: definitions.map((definition, index) => ({
-            address,
-            confirmed_balance: String([3_654_060, 225_001, 1_000][index]),
-            pending_delta: "0",
+          rows: holderDefinitions.map((definition, index) => ({
+            address: definition.owner ?? address,
+            confirmed_balance: definition.balance ?? String([3_654_060, 225_001, 1_000][index]),
+            pending_delta: definition.pending ?? "0",
             registry_address: definition.registry_address,
             ticker: definition.ticker,
             token_id: definition.token_id,
             metadata: definition.metadata,
             updated_at: "2026-07-13T21:00:00.000Z",
-          })),
+          })).filter((row) => params[1].includes(row.address)),
         };
       }
       if (text.includes("wallet_definition_invalid_marker")) {
@@ -16148,10 +16189,11 @@ check("wallet index overlay binds every WORK and bond holder to a canonical defi
       if (text.includes("FROM proof_indexer.credit_definitions")) {
         if (text.includes("token_id = ANY")) {
           definitionQuery = { params, text };
-          return { rows: definitions };
+          const uniqueDefinitions = new Map(holderDefinitions.map((row) => [row.token_id, row]));
+          return { rows: params[1].map((id) => uniqueDefinitions.get(id)).filter(Boolean) };
         }
         return {
-          rows: definitions.filter(
+          rows: holderDefinitions.filter(
             (definition) =>
               !params[1] ||
               definition.token_id === params[1] ||
@@ -16161,16 +16203,17 @@ check("wallet index overlay binds every WORK and bond holder to a canonical defi
       }
       if (text.includes("FROM proof_indexer.ledger_snapshots")) {
         checkpointQueries += 1;
+        const snapshotHash = nextCheckpointHashes.shift() ?? blockHash;
         return {
           rows: [{
             consistency_complete: false,
             generated_at: "2026-07-13T21:01:00.000Z",
-            indexed_through_block: 957_926,
-            indexed_through_block_hash: blockHash,
+            indexed_through_block: checkpointHeight,
+            indexed_through_block_hash: snapshotHash,
             metrics_complete: false,
             payload_complete: true,
             snapshot_id: "wallet-checkpoint",
-            source_hashes: { blockScan: blockHash },
+            source_hashes: { blockScan: snapshotHash },
           }],
         };
       }
@@ -16184,6 +16227,11 @@ check("wallet index overlay binds every WORK and bond holder to a canonical defi
       activeTokenListingHistoryItem: () => false,
       applyWorkMarketV2CutoverToTokenState: (state) => state,
       assertCanonicalIncbDefinition: () => {},
+      assertCurrentAmoV5CanonicalPositionUniqueness: async (queryPool, network, options) => {
+        assert.equal(queryPool, pool);
+        assert.equal(network, "livenet");
+        positionAudits.push(options?.narrowPositionAudit === true);
+      },
       canonicalTokenListingSealEventJoinSql: () => "",
       canonicalWorkMarketV3ListingProjectionSql: () => "TRUE",
       canonicalEventPayload: (payload) => payload ?? {},
@@ -16232,26 +16280,7 @@ check("wallet index overlay binds every WORK and bond holder to a canonical defi
       validTxid: () => false,
       walletProjectionExceedsLimit: () => false,
       walletTokenListingsWithLegacySealEvents: (items) => items,
-      workBalanceProjection: (
-        value,
-        _metadata,
-        { signed = false } = {},
-      ) => {
-        const atoms = normalizeWorkAtoms(value, {
-          allowNegative: signed,
-          allowZero: true,
-        });
-        return {
-          amount: formatWorkAtoms(atoms, {
-            allowNegative: signed,
-          }),
-          amountStorageModel: WORK_ATOMIC_PROJECTION_MODEL,
-          atoms,
-          decimals: WORK_DECIMALS,
-          unitScale: WORK_UNIT_SCALE_TEXT,
-          units: atoms,
-        };
-      },
+      workBalanceProjection: projectWalletBalance,
       WORK_MARKET_V2_ACTIVATION_HEIGHT,
       WORK_TOKEN_TICKER: "WORK",
       payloadWithCurrentWorkPrecisionReadPolicy:
@@ -16372,6 +16401,68 @@ check("wallet index overlay binds every WORK and bond holder to a canonical defi
   assert.equal(overlay.snapshotId, "wallet-checkpoint");
   assert.equal(overlay.sourceHashes.blockScan, blockHash);
   assert.equal(overlay.tokenScope, "all");
+
+  checkpointHeight = 979_727;
+  const q16Work = {
+    ...definitions[0],
+    max_supply: "210000000000000000000000",
+    mint_amount: "10000000000000000000",
+    metadata: {
+      ...definitions[0].metadata,
+      amountStorageModel: WORK_SUBATOM_PROJECTION_MODEL,
+      precisionModel: WORK_PRECISION_V2_MODEL,
+      decimals: WORK_SUBATOM_DECIMALS,
+      unitScale: WORK_SUBATOM_UNIT_SCALE_TEXT,
+    },
+  };
+  holderDefinitions = [
+    { ...q16Work, balance: confirmedWork, pending: outgoingWork },
+    ...definitions.slice(1),
+    { ...q16Work, owner: pendingAddress, balance: "0", pending: incomingWork },
+  ];
+
+  const addresses = [address, pendingAddress];
+  const full = await proofIndexWalletTokenOverlayPayload("livenet", "all", addresses);
+  const display = await proofIndexWalletTokenOverlayPayload("livenet", "all", addresses, {
+    narrowPositionAudit: true,
+  });
+  assert.deepEqual(positionAudits, [false, false, true]);
+  assert.deepEqual(display, full);
+  assert.equal(display.indexedThroughBlock, checkpointHeight);
+  assert.equal(display.indexedThroughBlockHash, blockHash);
+  assert.equal(display.snapshotId, "wallet-checkpoint");
+  assert.equal(checkpointQueries, 6);
+
+  const workBalances = new Map(display.holders.filter((row) => row.tokenId === workTokenId)
+    .map((row) => [row.address, row]));
+  assert.equal(workBalances.size, 2);
+  assert.equal(workBalances.get(address).balanceSubatoms, confirmedWork);
+  assert.equal(workBalances.get(address).pendingDeltaSubatoms, outgoingWork);
+  assert.equal(workBalances.get(address).pendingDelta, "-0.9007199254740993");
+  assert.equal(workBalances.get(pendingAddress).balanceSubatoms, "0");
+  assert.equal(workBalances.get(pendingAddress).pendingDeltaSubatoms, incomingWork);
+  assert.equal(workBalances.get(pendingAddress).pendingDelta, "0.9007199254740995");
+
+  // Pending membership can change without moving the confirmed checkpoint.
+  holderDefinitions[0].pending = "0";
+  holderDefinitions.at(-1).pending = "0";
+  const fullAfterRemoval = await proofIndexWalletTokenOverlayPayload("livenet", "all", addresses);
+  const displayAfterRemoval = await proofIndexWalletTokenOverlayPayload("livenet", "all", addresses, {
+    narrowPositionAudit: true,
+  });
+  assert.deepEqual(displayAfterRemoval, fullAfterRemoval);
+  assert.ok(displayAfterRemoval.holders.filter((row) => row.tokenId === workTokenId)
+    .every((row) => row.pendingDeltaSubatoms === "0"));
+  assert.equal(displayAfterRemoval.indexedThroughBlockHash, blockHash);
+
+  for (const options of [{}, { narrowPositionAudit: true }]) {
+    nextCheckpointHashes = [blockHash, "8".repeat(64)];
+    await assert.rejects(
+      () => proofIndexWalletTokenOverlayPayload("livenet", "all", addresses, options),
+      /checkpoint changed during its scoped read/u,
+    );
+  }
+  assert.deepEqual(positionAudits, [false, false, true, false, true, false, true]);
 });
 
 check("wallet scoped token payload deduplicates lifecycle rows before reserving balances", () => {

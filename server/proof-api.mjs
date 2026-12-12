@@ -3953,7 +3953,11 @@ async function proofIndexWalletScopedTokenPayloadForRead(
       network,
       tokenScope,
       recoveryAddresses,
-      { allowAuditedEpochRebinding, rejectProofReadinessFailure: true },
+      {
+        allowAuditedEpochRebinding,
+        rejectProofReadinessFailure: true,
+        narrowPositionAudit: options.narrowPositionAudit === true && options.requireCurrent !== true,
+      },
     ).catch((error) => {
       if (isProofIndexWalletReadinessUnavailable(error)) throw error;
       console.error(
@@ -45278,6 +45282,7 @@ async function walletScopedTokenSummaryPayload(
         allowLastGood: options.allowLastGood === true,
         canonicalReadGate: options.canonicalReadGate,
         requireCurrent,
+        narrowPositionAudit: !requireCurrent,
       }),
     );
   }
@@ -45286,6 +45291,7 @@ async function walletScopedTokenSummaryPayload(
     scope,
     recoveryAddresses,
     "wallet-scoped-token-summary",
+    { narrowPositionAudit: true },
   );
   if (addressScopedPayload) {
     const indexedPayload = await walletScopedPayloadWithIndexedEnrichment(
@@ -45580,7 +45586,11 @@ async function walletScopedTokenPayload(
     scope,
     recoveryAddresses,
     requireCurrent ? "wallet-scoped-token-fresh" : "wallet-scoped-token",
-    { allowLastGood, requireCurrent },
+    {
+      allowLastGood,
+      requireCurrent,
+      ...(options.narrowPositionAudit === true && !requireCurrent ? { narrowPositionAudit: true } : {}),
+    },
   );
   if (addressScopedPayload) {
     const indexedPayload = await walletScopedPayloadWithIndexedEnrichment(

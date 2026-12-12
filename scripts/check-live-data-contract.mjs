@@ -1913,7 +1913,7 @@ expectAll("wallet balance reads require an exact hashed checkpoint or bounded ca
   /function walletTokenOverlayMatchesCanonicalIndexedGate\(overlay,\s*gate\)[\s\S]*?walletTokenOverlayHasExactCheckpoint\(overlay\)[\s\S]*?Number\(gate\?\.indexedThroughBlock\) === overlayHeight[\s\S]*?canonicalHash === overlayHash[\s\S]*?storedHash === overlayHash/,
   /function walletTokenOverlayMatchesCanonicalFreshGate\([\s\S]*?walletTokenOverlayMatchesCanonicalGate\(overlay, gate\)[\s\S]*?allowLastGood === true[\s\S]*?canonicalGateCanUseBoundedLastGood\(gate\)[\s\S]*?walletTokenOverlayMatchesCanonicalIndexedGate\(overlay, gate\)/,
   /async function proofIndexWalletScopedTokenPayloadForRead\([\s\S]*?if \(!walletTokenOverlayHasExactCheckpoint\(overlay\)\)[\s\S]*?return null/,
-  /async function walletScopedTokenPayload\([\s\S]*?authoritativeWallet:\s*true[\s\S]*?proofIndexWalletScopedTokenPayloadForRead\([\s\S]*?\{ allowLastGood, requireCurrent \}/,
+  /async function walletScopedTokenPayload\([\s\S]*?authoritativeWallet:\s*true[\s\S]*?proofIndexWalletScopedTokenPayloadForRead\([\s\S]*?\{\s*allowLastGood,\s*requireCurrent,\s*\.\.\.\(options\.narrowPositionAudit === true && !requireCurrent/,
   /const freshWalletIndexUnavailable = \(\) => \{[\s\S]*?CANONICAL_WALLET_INDEX_UNAVAILABLE[\s\S]*?if \(requireCurrent\) \{[\s\S]*?throw freshWalletIndexUnavailable\(\)/,
   /function walletScopedTokenPayloadFromOverlay\(overlay,\s*network,\s*tokenScope\)[\s\S]*?walletTokenPayloadWithCanonicalDefinitions\([\s\S]*?confirmedTokens:\s*tokens\.filter/,
 ]);
