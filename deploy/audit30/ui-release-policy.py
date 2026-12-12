@@ -61,7 +61,8 @@ KNOWN_RETIREMENT_CONTROLLERS={'ee7f65632663ba265158a3740ea359d2571df67b03f13b19e
                             '96027848053ae803dd04825c32753120962f0544fa8b4e4480405e63bbc3889e',
                             '0ded51e069afedef6433f44555c0953658be82b045e06e8d478021d221bca285',
                             'c7e0fa6aecd44b03db8028669a83571f2571614a737f50857db43735240ee981',
-                            'd21d1af409153790c03fe1b87a653713e4e094d2cd74e3f9dfa51bf163a70737'}
+                            'd21d1af409153790c03fe1b87a653713e4e094d2cd74e3f9dfa51bf163a70737',
+                            'fc3c1e19a84cb6801bf809333a39a9a618d7976bd642265dfaeb4c4e0405be02'}
 INDEX_V1 = 'pow-audit30-ui-admission-index-v1'
 INDEX_V2 = 'pow-ui-retention-admission-index-v2'
 MIGRATION_SCHEMA = 'pow-ui-retention-lineage-migration-v1'
@@ -373,6 +374,79 @@ def verify_1042_hold(hold, layout, pair, cache):
         raise ValueError('1042 hold physical evidence differs')
 
 
+WALLET_PRESERVATION_LINEAGE = (
+    'bffb1db58e8a-20261210T095302Z',
+    'dfc6a98a4de6-20261211T041635Z',
+    'a2f7de9792d6-20261211T202413Z',
+)
+WALLET_PRESERVATION_MODEL = 'wallet-publication-preservation-v1'
+WALLET_PREDECESSOR_ADMISSION_SHA256 = {
+    WALLET_PRESERVATION_LINEAGE[0]: 'b146a7949dccbb600205acc3e915699879be416a6be902fe69356f1ce08ecb20',
+    WALLET_PRESERVATION_LINEAGE[1]: 'c4b2d74b177f124e78001301e00315e0dab8c72fdb541ec79f0b0a1e66ef9262',
+}
+
+
+def wallet_publication_paths(layout, release, successor):
+    root = layout.roots / ('proofofwork-www-pre-' + successor)
+    archive = layout.archives / ('proofofwork-ui-release-' + release + '.tgz')
+    return [str(root), *(str(archive) + suffix for suffix in ('', '.sha256', '.provenance'))]
+
+
+def wallet_publication_hold(layout, source_rows, source_admissions):
+    lineage = WALLET_PRESERVATION_LINEAGE
+    introduced_by = lineage[-1]
+    positions = [i for i, admission in enumerate(source_admissions)
+                 if admission['retainedPair']['current'] == introduced_by]
+    if not positions:
+        return None
+    if len(positions) != 1 or positions[0] < 2 or len(source_rows) != len(source_admissions):
+        raise ValueError('Invalid Wallet publication preservation lineage')
+    end = positions[0] + 1
+    admissions = source_admissions[end - 3:end]
+    rows = source_rows[end - 3:end]
+    bindings = {}
+    for release, row, admission in zip(lineage, rows, admissions):
+        expected_path = layout.evidence / ('audit30-policy-admission-release-' + release + '.json')
+        digest = row.get('sha256', '')
+        if (row.get('path') != str(expected_path) or not S.SHA.fullmatch(digest)
+                or digest != WALLET_PREDECESSOR_ADMISSION_SHA256.get(release, digest)
+                or admission['retainedPair']['current'] != release):
+            raise ValueError('Wallet publication preservation admission differs')
+        bindings[release] = digest
+
+    snapshots = {}
+    for release, successor, archive_admission, root_admission in zip(
+            lineage, lineage[1:], admissions, admissions[1:]):
+        if root_admission['retainedPair']['previous'] != release:
+            raise ValueError('Wallet publication preservation skipped the immediate predecessor')
+        root, = root_admission['roots']
+        archive, = archive_admission['archives']
+        objects = [root['snapshot'], archive['snapshot'], *archive['sidecars']]
+        if (root['fields']['release_id'] != release
+                or [fp['path'] for fp in objects] != wallet_publication_paths(layout, release, successor)):
+            raise ValueError('Wallet publication preservation paths differ')
+        snapshots.update({fp['path']: fp['sha256'] for fp in objects})
+    return {'model': WALLET_PRESERVATION_MODEL, 'introducedBy': introduced_by,
+            'admissions': bindings, 'snapshotSha256': snapshots}
+
+
+def verify_wallet_publication_hold(hold, layout, pair, cache):
+    snapshots = {}
+    lineage = WALLET_PRESERVATION_LINEAGE
+    for release, successor in zip(lineage, lineage[1:]):
+        root_path, archive_path, *_ = wallet_publication_paths(layout, release, successor)
+        root = pair['previous']
+        if root['path'] != root_path or archive_path not in cache:
+            root = S.release_proof(Path(root_path), layout, cache)
+        if root['fields']['release_id'] != release:
+            raise ValueError('Wallet publication preservation rollback release differs')
+        archive = cache[archive_path]
+        objects = [root['snapshot'], archive['snapshot'], *archive['sidecars']]
+        snapshots.update({fp['path']: fp['sha256'] for fp in objects})
+    if snapshots != hold['snapshotSha256']:
+        raise ValueError('Wallet publication preservation snapshots differ')
+
+
 def load_index(path,expected,layout,approval_sha, *, retirement=None):
     if retirement is not None:retirement_module().require_verified_retirement(retirement)
     index,h=S.read_json(Path(path),expected)
@@ -504,6 +578,18 @@ def load_index(path,expected,layout,approval_sha, *, retirement=None):
             if not transitioned and held - keep and plan['policyScope'].get('preservedRelease1042') != extra:
                 raise ValueError('Retirement plan lost its exact 1042 hold')
             keep.update(held)
+        wallet_hold = wallet_publication_hold(layout, source_rows, source_admissions)
+        historical = plan['policyScope'].get('historicalPayloadHolds', {})
+        if wallet_hold:
+            if (not transitioned or plan['policyScope'].get('verifiedRetiredPayloads') != retirement.proof
+                    or historical.get('walletPublicationPreservation') != wallet_hold):
+                raise ValueError('Retirement plan lost its authenticated Wallet publication preservation')
+            held = set(wallet_hold['snapshotSha256'])
+            if held & retired:
+                raise ValueError('Retired object cannot enter Wallet publication preservation')
+            keep.update(held)
+        elif 'walletPublicationPreservation' in historical:
+            raise ValueError('Retirement plan predates Wallet publication preservation')
         eligible=[dict(path=path,kind='rollback-root') for path in source_roots if path not in keep and path not in retired]+[dict(path=path,kind='managed-release-archive' if path.endswith('.tgz') else 'archive-sidecar') for path in source_assets if path not in keep and path not in retired]
         eligible.sort(key=lambda r:(r['kind']!='rollback-root',r['path']))
         if plan['policyScope'].get('eligible')!=eligible:raise ValueError('Retirement plan scope does not derive from admitted ordinary assets')
@@ -542,6 +628,15 @@ def policy_scope(index,layout,approval_sha,details=False, *, retirement=None):
         if held & data['retired']:
             raise ValueError('Retired object cannot enter the 1042 hold')
         keep.update(held)
+    wallet_hold = wallet_publication_hold(layout, data['index']['admissions'], data['admissions'])
+    if wallet_hold:
+        if retirement is None:
+            raise ValueError('Wallet publication preservation requires authenticated retired-payload policy')
+        held = set(wallet_hold['snapshotSha256'])
+        if held & data['retired']:
+            raise ValueError('Retired object cannot enter Wallet publication preservation')
+        verify_wallet_publication_hold(wallet_hold, layout, pair, cache)
+        keep.update(held)
     eligible=[];qualified=[];observed={}
     for path,r in data['roots'].items():
         if not os.path.lexists(path):
@@ -568,6 +663,8 @@ def policy_scope(index,layout,approval_sha,details=False, *, retirement=None):
     if retirement is not None:
         scope['verifiedRetiredPayloads'] = retirement.proof
         scope['historicalPayloadHolds'] = {'fallback': hold, 'release1042': extra}
+        if wallet_hold:
+            scope['historicalPayloadHolds']['walletPublicationPreservation'] = wallet_hold
     else:
         if hold:scope['preservedFallback']=hold
         if extra:scope['preservedRelease1042']=extra

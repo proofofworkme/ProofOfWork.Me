@@ -17,8 +17,8 @@ import re
 import stat
 import base64
 
-# One publication-preserving tooling edge. This is not deletion authority and
-# does not admit the published release or complete its ordinary retirement.
+# Publication-preserving tooling edges leave admission and completion to the
+# native lifecycle. The prior publication and release records stay immutable.
 PUBLICATION_UPGRADE = {
     'config': '7d03f9aebd4b4af32844b16644e00da90e4d1241e0fc4ee28a0a8e48079cc910',
     'state': 'e5e51655c12761857aabc62c329c53451976ad83fc32f22de74a0c4cefc9a844',
@@ -29,6 +29,46 @@ PUBLICATION_UPGRADE = {
     'publicationSha256': 'c6b08ed6b7218dcf227150beec34c72fd387ca1be79650f79cb107b237a62116',
     'httpsSha256': 'd543bba962d5ec3997aadd468c44e66625f992f9c89fe8fc75d407a202a1c5e4',
 }
+
+WALLET_PUBLICATION_UPGRADE = {
+    'config': '44b2898703b3aa6bd22607894ceba066dd0706ab2bd16954d9c55b5dc12334b4',
+    'state': 'e1c218fa4ca2d833cb8709e181afd923a860e5766b11ff67dd07c3f679bc6fa2',
+    'revision': 415,
+    'live': 'a2f7de9792d6-20261211T202413Z',
+    'previous': 'dfc6a98a4de6-20261211T041635Z',
+    'third': 'bffb1db58e8a-20261210T095302Z',
+    'attempt': 'initial',
+    'planSha256': '3df873ecfc6366747ceec06ccac510bde2da2e1b9d92add51466fccdfdca70bb',
+    'publicationSha256': '4cb4c5fd1cbadc5915f2cacb8f5020ad92a285016fa4438b6ee3310b46daebfc',
+    'httpsSha256': '5fbe6f9a46986a633224bd5b67aadfb3c5af06ebf459ff8d1d0207ebc836457a',
+    'liveManifestSha256': '1f1b6f5169e8b75b3f166fbe880425af5a699b7d3d2f335f5e55fce88804e0e3',
+    'index': {
+        'path': '/var/backups/proofofwork-ui/cleanup-evidence/audit30-policy-admission-index-ordinary-dfc6a98a4de6-20261211T041635Z.json',
+        'sha256': '2ac4f1b43d047ff6e9c29815d48f0ea192b2c58eceb36c1816a235202725dab0',
+    },
+}
+
+
+def publication_upgrade_pin(config_sha, state_sha):
+    return next((pin for pin in (PUBLICATION_UPGRADE, WALLET_PUBLICATION_UPGRADE)
+                 if pin['config'] == config_sha and pin['state'] == state_sha), None)
+
+
+def verify_wallet_publication_rule(rule):
+    pin = WALLET_PUBLICATION_UPGRADE
+    require(isinstance(rule, dict), 'Missing original WORK floor publication rule')
+    forecast = rule['forecast']
+    older_archive = BASE + '/releases/proofofwork-ui-release-' + pin['third'] + '.tgz'
+    historical_paths = sorted([older_archive + suffix for suffix in ('', '.sha256', '.provenance')]
+                              + [BASE + '/rollback-roots/proofofwork-www-pre-' + pin['previous']])
+    require(rule['releasePlanSha256'] == pin['planSha256']
+            and rule['publicationReceiptSha256'] == pin['publicationSha256']
+            and forecast.get('model') == 'private-stage-reviewed-retirement-v1'
+            and forecast.get('releaseId') == pin['live']
+            and forecast.get('index') == pin['index'] and forecast.get('stateSha256') == pin['state']
+            and forecast.get('previousPair') == {'current': pin['previous'], 'previous': pin['third']}
+            and forecast.get('wouldRetire') == historical_paths,
+            'Original WORK floor retirement forecast differs')
 
 
 # One ordinary child of the independently accepted 343 controller. These are
@@ -371,8 +411,8 @@ def verify_349_child(plan, config, prior_config, prior_state, reader, lexists):
 
 def publication_upgrade_proof(proof, prior_state, prior_config):
     """Authenticate actual pinned publication evidence, never a completion."""
-    pin = PUBLICATION_UPGRADE
-    require(isinstance(proof, dict) and proof.get('authority') == pin
+    pin = publication_upgrade_pin(digest(encoded(prior_config)), digest(encoded(prior_state)))
+    require(pin is not None and isinstance(proof, dict) and proof.get('authority') == pin
             and proof.get('retentionComplete') is False
             and proof.get('deletionPerformed') is False
             and proof.get('publicationPerformed') is False,
@@ -399,6 +439,19 @@ def publication_upgrade_proof(proof, prior_state, prior_config):
             and proof['context']['pair'] == {'current': pin['live'], 'previous': pin['previous']}
             and set(proof['preservedRoots']) == {pin['live'], pin['previous'], pin['third']},
             'Publication proof omitted a protected release')
+    if pin == WALLET_PUBLICATION_UPGRADE:
+        receipt_path = '/var/tmp/proofofwork-deploy/recovery-publish-' + pin['live'] + '-' + pin['attempt'] + '/receipt.json'
+        require(prior_state['index'] == pin['index']
+                and proof['publication']['path'] == receipt_path
+                and proof['https']['path'] == BASE + '/cleanup-evidence/ui-https-' + pin['live'] + '.json'
+                and proof['publication']['sha256'] == pin['publicationSha256']
+                and proof['https']['sha256'] == pin['httpsSha256']
+                and terminal['attempt'] == pin['attempt']
+                and https['manifestSha256'] == pin['liveManifestSha256'],
+                'WORK floor publication evidence differs')
+        verify_wallet_publication_rule({'releasePlanSha256': terminal['planSha256'],
+                                        'publicationReceiptSha256': pin['publicationSha256'],
+                                        'forecast': terminal['privateStageRetention']})
     roots = proof['preservedRoots']
     expected_paths = {pin['live']: '/var/www',
         pin['previous']: BASE + '/rollback-roots/proofofwork-www-pre-' + pin['live'],
@@ -406,6 +459,10 @@ def publication_upgrade_proof(proof, prior_state, prior_config):
     expected_manifests = {pin['live']: https['manifestSha256'],
         pin['previous']: prior_state['completedContext']['manifests']['current'],
         pin['third']: prior_state['completedContext']['manifests']['previous']}
+    if pin == WALLET_PUBLICATION_UPGRADE:
+        require(proof['context']['manifests'] == {
+                    'current': expected_manifests[pin['live']], 'previous': expected_manifests[pin['previous']]},
+                'WORK floor publication manifest pair differs')
     for release, path in expected_paths.items():
         row = roots[release]
         require(row['path'] == path and row['fields']['release_id'] == release
@@ -416,9 +473,11 @@ def publication_upgrade_proof(proof, prior_state, prior_config):
 
 
 def verify_publication_upgrade_edge(state, config_sha, config, reader, *, verify_seal=True):
-    """Read one exact non-completing edge; old completed-edge rules stay intact."""
+    """Read an exact non-completing edge without changing completed-edge rules."""
     upgrade = state.get('lastUpgrade', {})
-    if upgrade.get('preservedPublication') != PUBLICATION_UPGRADE['live']:
+    pin = next((pin for pin in (PUBLICATION_UPGRADE, WALLET_PUBLICATION_UPGRADE)
+                if upgrade.get('preservedPublication') == pin['live']), None)
+    if pin is None:
         return None
     directory = Path(BASE + '/cleanup-evidence') / ('ui-lifecycle-upgrade-' + config['package']['sha256'])
     require(upgrade.get('intentPath') == str(directory / 'intent.json')
@@ -428,8 +487,8 @@ def verify_publication_upgrade_edge(state, config_sha, config, reader, *, verify
             'Publication upgrade namespace differs')
     intent_raw = reader(upgrade['intentPath'], upgrade['intentSha256'])
     intent = _json(intent_raw); done_raw = reader(upgrade['completionPath'], None); done = _json(done_raw)
-    prior_config_raw = reader(str(directory / 'prior-config.json'), PUBLICATION_UPGRADE['config'])
-    prior_state_raw = reader(str(directory / 'prior-state.json'), PUBLICATION_UPGRADE['state'])
+    prior_config_raw = reader(str(directory / 'prior-config.json'), pin['config'])
+    prior_state_raw = reader(str(directory / 'prior-state.json'), pin['state'])
     prior_config, prior_state = _json(prior_config_raw), _json(prior_state_raw)
     proof = publication_upgrade_proof(done['publicationVerification'], prior_state, prior_config)
     plan = intent['plan']; template = intent['stateTemplate']
@@ -444,7 +503,7 @@ def verify_publication_upgrade_edge(state, config_sha, config, reader, *, verify
             and plan.get('schema') == 'pow-ui-retention-upgrade-plan-v1'
             and plan.get('scopeApprovalSha256') == config['scopeApprovalSha256']
             and {k: v for k, v in plan['request'].items() if k != 'verificationPayload'} == {'mode': 'publication-preserved',
-                'configSha256': PUBLICATION_UPGRADE['config'], 'stateSha256': PUBLICATION_UPGRADE['state'],
+                'configSha256': pin['config'], 'stateSha256': pin['state'],
                 'publication': proof['publication'], 'https': proof['https']}
             and plan['request']['verificationPayload']['files'] == plan['payload']['files']
             and plan['request']['verificationPayload']['manifest'] == plan['payload']['manifest']
@@ -455,14 +514,14 @@ def verify_publication_upgrade_edge(state, config_sha, config, reader, *, verify
             and intent['stateTemplateSha256'] == digest(encoded(template))
             and done.get('schema') == 'pow-ui-retention-upgrade-completed-v1' and done.get('ok') is True
             and done.get('retentionComplete') is False and done.get('freshPreparationRequired') is True
-            and done.get('preservedPublication') == PUBLICATION_UPGRADE['live']
+            and done.get('preservedPublication') == pin['live']
             and done.get('supersededCycleId') is None
             and done['intent'] == {'path': upgrade['intentPath'], 'sha256': upgrade['intentSha256']}
             and done['config'] == {'path': '/etc/proofofwork-retention/ui-lifecycle.json', 'sha256': config_sha}
-            and upgrade.get('priorConfigSha256') == PUBLICATION_UPGRADE['config']
-            and upgrade.get('priorStateSha256') == PUBLICATION_UPGRADE['state']
-            and done.get('priorConfig') == {'path': str(directory / 'prior-config.json'), 'sha256': PUBLICATION_UPGRADE['config']}
-            and done.get('priorState') == {'path': str(directory / 'prior-state.json'), 'sha256': PUBLICATION_UPGRADE['state']}
+            and upgrade.get('priorConfigSha256') == pin['config']
+            and upgrade.get('priorStateSha256') == pin['state']
+            and done.get('priorConfig') == {'path': str(directory / 'prior-config.json'), 'sha256': pin['config']}
+            and done.get('priorState') == {'path': str(directory / 'prior-state.json'), 'sha256': pin['state']}
             and done['state'] == {'path': config['statePath'], 'sha256': digest(encoded(reconstructed))}
             and done['stateRevision'] == template['revision'] <= state['revision']
             and done['index'] == prior_state['index'],
@@ -474,9 +533,9 @@ def verify_publication_upgrade_edge(state, config_sha, config, reader, *, verify
         require(seal == {'schema': 'pow-ui-publication-upgrade-status-verified-v1', 'ok': True,
             'config': done['config'], 'state': done['state'],
             'upgradeReceipt': {'path': upgrade['completionPath'], 'sha256': digest(done_raw)},
-            'preservedPublication': PUBLICATION_UPGRADE['live'], 'retentionComplete': False,
+            'preservedPublication': pin['live'], 'retentionComplete': False,
             'pair': proof['context']['pair']}, 'Publication-preserving status seal differs')
-    return {'priorConfig': prior_config, 'priorConfigSha256': PUBLICATION_UPGRADE['config'],
+    return {'priorConfig': prior_config, 'priorConfigSha256': pin['config'],
             'priorState': prior_state, 'proof': proof}
 
 PROPOSAL_SHA = '6fd05dc1e04e6fbcab293683c5a0d10d184ff0bd83039a66d7f2c7ec53161004'

@@ -1,18 +1,28 @@
 {
   "format": "pow-upgrade-impact-v1",
-  "upgrade": "checkpoint-bound-work-floor-display",
+  "upgrade": "preserve-wallet-publication-rollback",
   "liveCheck": "scripts/check-work-floor-display-live.mjs",
   "ciTests": [
     "scripts/check-upgrade-impact.test.mjs",
     "server/work-floor-response.test.mjs",
-    "scripts/check-marketplace-read-budget.test.mjs",
-    "scripts/check-summary-transition-freshness.test.mjs",
-    "scripts/check-current-growth.test.mjs",
-    "server/work-amo-v8-metadata-readiness.test.mjs",
-    "scripts/check-pending-stage-closing-fence.test.mjs",
     "server/db/shared-batch-evidence.test.mjs"
   ],
   "reviews": [
+    {
+      "targets": [
+        "landing",
+        "growth"
+      ],
+      "disposition": "compatible",
+      "reason": "The homepage catalog, navigation, metadata, Growth coverage and report inputs use the existing rendered assets and network ledger. The transition verifies and preserves the current published tree.",
+      "evidence": [
+        "deploy/ui-retention/check-retirement-policy.test.py",
+        "deploy/ui-retention/check-wallet-preservation-storage.test.py",
+        "deploy/ui-retention/check-publication-completion-bridge.test.py",
+        "scripts/check-current-growth.test.mjs",
+        "scripts/check-work-floor-display-live.mjs"
+      ]
+    },
     {
       "targets": [
         "wallet",
@@ -21,157 +31,65 @@
         "computer",
         "nft"
       ],
-      "disposition": "affected",
-      "reason": "The visible Wallet, WORK and WORK-priced credit views use a checkpoint-bound display quote in standalone products and Computer. Computer's NFT compatibility bundle supplies the same embedded workspaces. The quote carries canonical provenance and updates display values independently of WORK action readiness. Check WORK readiness requests the existing fresh gate on demand. A displayed or last-verified quote cannot establish write authority. The local tests exercise display refresh and the separate fresh action path. The release check covers rendered standalone and embedded consumers.",
-      "evidence": [
-        "scripts/check-marketplace-read-budget.test.mjs",
-        "scripts/check-ui-contract.mjs",
-        "tests/browser/responsive-layout.spec.mjs",
-        "scripts/check-work-floor-display-live.mjs",
-        "deploy/publish/check-ui-release.test.py"
-      ]
-    },
-    {
-      "targets": [
-        "api"
-      ],
-      "disposition": "affected",
-      "reason": "The existing WORK floor endpoint accepts an explicit display view that checks the snapshot and block hash and supplies display values without executing AMO write-status audits. It carries a distinct view marker and freshness provenance. Existing callers of the default and fresh admission modes keep their response contract and write-status checks. The separate display response cannot share an admission in-flight result. Tests cover the same checkpoint and fail-closed behavior when verification is unavailable.",
-      "evidence": [
-        "server/work-floor-response.test.mjs",
-        "scripts/check-live-data-contract.mjs",
-        "scripts/check-summary-transition-freshness.test.mjs",
-        "scripts/check-work-floor-display-live.mjs"
-      ]
-    },
-    {
-      "targets": [
-        "wire",
-        "indexer",
-        "backfill-reorg",
-        "local-signing"
-      ],
       "disposition": "compatible",
-      "reason": "An existing signed WORK transfer still prepares against fresh canonical readiness, revalidates before broadcast and enters the same node admission, index, replay and pending paths. The verified floor display reads the existing ledger checkpoint with its hash and freshness fences. Historical encodings, UTXOs, reservation rules, pending membership and confirmed accounting use the same evidence. No activation or backfill is required for the display view. The node's pending WORK verifier now loads and validates its confirmed base once per run instead of twice. The readiness epoch is still compared as the last step, so any committed change to a covered table refuses the run; decisions, commitments, stage format and every Core and mempool check are unchanged. The live canonical summary build now qualifies each WORK batch and WORK Mail batch family once and shares it between its activity and token-table readers. Each reader still compares every record it loaded, so a changed record refuses the build; shared evidence ends with that build and is never used by replay, wallet or history reads. The reviewed one-file node update also accepts the two batch reader sources. Each live canonical summary build also logs one count-only timing line for its batch proof pages; it carries no records or identifiers and cannot change a build result.",
+      "reason": "Standalone Wallet, WORK, Credit and the embedded Computer workspaces retain their current assets, indexed checkpoint and fresh readiness. The transition closes the prior publication after proving both retained rollback groups are intact.",
       "evidence": [
-        "scripts/check-ui-contract.mjs",
-        "scripts/check-index-recovery-behavior.mjs",
-        "scripts/check-summary-preview-live.mjs",
-        "server/work-amo-v8-metadata-readiness.test.mjs",
-        "scripts/check-summary-transition-freshness.test.mjs",
-        "scripts/check-pending-stage-closing-fence.test.mjs",
-        "server/db/shared-batch-evidence.test.mjs",
-        "server/db/work-batch-reader.test.mjs",
-        "server/db/work-mail-batch-reader.test.mjs",
-        "deploy/amo-forward-activation/check-helper-update-node.test.py"
-      ]
-    },
-    {
-      "targets": [
-        "landing"
-      ],
-      "disposition": "compatible",
-      "reason": "The homepage catalog, names, links and metadata still discover the existing Wallet, WORK and credit surfaces. The display read adds no destination or product. The release check verifies the rendered homepage.",
-      "evidence": [
-        "tests/browser/seo.spec.mjs",
-        "tests/browser/product-interface.spec.mjs",
-        "scripts/check-work-floor-display-live.mjs"
-      ]
-    },
-    {
-      "targets": [
-        "growth",
-        "accounting"
-      ],
-      "disposition": "compatible",
-      "reason": "Growth and WORK derive the same live and frozen network value from the existing canonical ledger. The display view reads that floor and adds zero records, fees, WORK movement, modeled demand or capacity. Product coverage, fee assumptions, allocations and generated reports keep the same inputs. The release check compares exact live WORK values across the display, existing floor and Growth at one checkpoint and verifies the rendered Growth dashboard.",
-      "evidence": [
-        "scripts/check-current-growth.test.mjs",
-        "scripts/check-growth-forecast.test.mjs",
-        "tests/browser/growth.spec.mjs",
+        "deploy/ui-retention/check-retirement-policy.test.py",
+        "deploy/ui-retention/check-wallet-preservation-storage.test.py",
+        "deploy/ui-retention/check-publication-completion-bridge.test.py",
+        "scripts/check-wallet-readiness-freshness.test.mjs",
         "scripts/check-work-floor-display-live.mjs"
       ]
     },
     {
       "targets": [
         "activity",
+        "boost",
+        "browser",
+        "code",
+        "desktop",
+        "dns",
+        "id",
+        "inception",
+        "infinity",
+        "jobs",
+        "marketplace",
+        "pages",
+        "pay",
+        "permission",
+        "publish",
         "search"
       ],
       "disposition": "compatible",
-      "reason": "Log with its Activity alias and Search keep their existing canonical confirmed and pending records in standalone products and Computer. Fetching a displayed floor produces no carrier or index row. A confirmed WORK transfer retains its original Search and Log projection and position.",
+      "reason": "Each standalone product and its existing Computer workspace keeps the current release manifest, asset bundle, navigation, API and metadata. The native verification binds the same published UI and complete rollback roots before completion.",
       "evidence": [
-        "server/search-projection.test.mjs",
-        "server/db/log-history-transfer-display.test.mjs",
-        "scripts/check-live-data-contract.mjs"
+        "deploy/ui-retention/check-retirement-policy.test.py",
+        "deploy/ui-retention/check-wallet-preservation-storage.test.py",
+        "deploy/ui-retention/check-publication-completion-bridge.test.py",
+        "deploy/publish/check-ui-release.test.py",
+        "scripts/check-release-sync.mjs"
       ]
     },
     {
       "targets": [
-        "marketplace",
-        "mail"
-      ],
-      "disposition": "compatible",
-      "reason": "AMO continues reading its verified browsing snapshot for display and uses its own fresh settlement admission at action time. Mail keeps its separate WORK attachment admission hydration and fresh checks during preparation and before broadcast. The periodic display quote cannot supply either product's write status.",
-      "evidence": [
-        "scripts/check-marketplace-read-budget.test.mjs",
-        "scripts/check-ui-contract.mjs",
-        "tests/browser/amo-browse.spec.mjs",
-        "tests/browser/mail-compose.spec.mjs"
-      ]
-    },
-    {
-      "targets": [
-        "desktop",
+        "wire",
+        "indexer",
+        "api",
+        "backfill-reorg",
+        "accounting",
+        "local-signing",
         "files",
+        "mail",
         "notifications"
       ],
       "disposition": "compatible",
-      "reason": "Public Desktop and Computer Files preserve their file discovery, account scope and exact bytes. A floor read adds no Mail or Files record and has no notification state. Computer navigation and wallet scope continue to own workspace changes.",
+      "reason": "Storage reconciliation leaves all Node services and wallet signing paths in place. Writers, admission, indexing, replay, accounting and product readers continue operating on the existing records with no new protocol or index dependency.",
       "evidence": [
-        "tests/browser/desktop-welcome-ui.spec.mjs",
-        "tests/browser/powcat-files-mail.spec.mjs",
-        "tests/browser/notifications.spec.mjs",
-        "tests/browser/computer-continuity.spec.mjs"
-      ]
-    },
-    {
-      "targets": [
-        "id",
-        "dns",
-        "browser",
-        "pages",
-        "permission"
-      ],
-      "disposition": "compatible",
-      "reason": "ID and DNS keep their canonical registry and fee contracts. Browser and Pages still read and verify page records, and Permission still uses its own authority records and exact local review. The quote mode uses the existing WORK endpoint and is limited to its named display consumers.",
-      "evidence": [
-        "tests/browser/advanced-dns.spec.mjs",
-        "tests/browser/browser-dns-pages.spec.mjs",
-        "tests/browser/pages.spec.mjs",
-        "tests/browser/permission-ui.spec.mjs",
-        "tests/browser/product-interface.spec.mjs"
-      ]
-    },
-    {
-      "targets": [
-        "boost",
-        "publish",
-        "code",
-        "jobs",
-        "pay",
-        "infinity",
-        "inception"
-      ],
-      "disposition": "compatible",
-      "reason": "The standalone and Computer forms for these products keep their existing exact local review, fee and payment records. WORK-dependent actions use their existing fresh token or admission reads. Neither the display marker nor its price changes the canonical settlement, issuance or frozen valuation.",
-      "evidence": [
-        "tests/browser/boost-tips.spec.mjs",
-        "tests/browser/publish-linked.spec.mjs",
-        "tests/browser/code-ui.spec.mjs",
-        "tests/browser/jobs-ui.spec.mjs",
-        "tests/browser/pay-ui.spec.mjs",
-        "tests/browser/ledger-charts.spec.mjs",
-        "scripts/check-ui-contract.mjs"
+        "deploy/ui-retention/check-retirement-policy.test.py",
+        "deploy/ui-retention/check-wallet-preservation-storage.test.py",
+        "deploy/ui-retention/check-publication-completion-bridge.test.py",
+        "scripts/check-index-recovery-behavior.mjs",
+        "scripts/check-work-floor-display-live.mjs"
       ]
     },
     {
@@ -179,12 +97,12 @@
         "compatibility"
       ],
       "disposition": "compatible",
-      "reason": "Existing readers still receive the original default and fresh WORK floor contracts. Consumers request the display variant explicitly, and a verified quote retains its exact checkpoint and value with independent action readiness. A missing or incompatible display response leaves existing action checks authoritative.",
+      "reason": "The exact original forecast, WORK floor plan and previous receipts remain replayable. An authenticated scoped hold retains the specified archives and rollback roots. Historical admission replay keeps its original proof.",
       "evidence": [
-        "server/work-floor-response.test.mjs",
-        "scripts/check-marketplace-read-budget.test.mjs",
-        "scripts/check-live-data-contract.mjs",
-        "scripts/check-ui-contract.mjs"
+        "deploy/ui-retention/check-retirement-policy.test.py",
+        "deploy/ui-retention/check-wallet-preservation-storage.test.py",
+        "deploy/ui-retention/check-publication-completion-bridge.test.py",
+        "deploy/ui-retention/check-retirement-publication-cycle.test.py"
       ]
     }
   ]

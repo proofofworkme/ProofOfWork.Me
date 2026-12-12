@@ -538,13 +538,12 @@ def upgrade_inventory(request, prefix=Path('/')):
 
 
 def publication_review(runtime, request):
-    """Qualify exactly the published 9f18 state without admitting retirement."""
+    """Qualify an exact published state while preserving its predecessor."""
     payload = request['verificationPayload']; validate_payload(payload)
     rules = verifier_module(payload, 'publication_upgrade_rules', 'deploy/ui-retention/retirement_receipt.py')
-    pin = rules.PUBLICATION_UPGRADE
+    pin = rules.publication_upgrade_pin(request['configSha256'], request['stateSha256'])
     require(set(request) == {'mode', 'configSha256', 'stateSha256', 'publication', 'https', 'verificationPayload'}
-            and request['mode'] == 'publication-preserved'
-            and request['configSha256'] == pin['config'] and request['stateSha256'] == pin['state'],
+            and request['mode'] == 'publication-preserved' and pin is not None,
             'Publication-preserving request differs')
     state, state_sha = runtime.state()
     require(state_sha == pin['state'] and not runtime.unfinished_intents(),
@@ -560,8 +559,10 @@ def publication_review(runtime, request):
         raw = read_bound(row['path'], row['sha256'])
         require(raw == base64.b64decode(row['base64'], validate=True), 'Publication evidence bytes differ')
         evidence[key] = json.loads(raw)
-    runtime.verify_publication(evidence['https'],
+    publication = runtime.verify_publication(evidence['https'],
         {k: request['publication'][k] for k in ('path', 'sha256')}, pair, context)
+    if pin == rules.WALLET_PUBLICATION_UPGRADE:
+        rules.verify_wallet_publication_rule(runtime.private_stage_rule(publication))
     require(runtime.retirement is not None, 'Historical retirement proof is required')
     runtime.load_index(state['index']['path'], state['index']['sha256'])
     runtime.retirement.verify_payloads(runtime.layout)
@@ -1412,7 +1413,8 @@ def upgrade_remote(plan, prefix=Path('/')):
         if 'bootReexecution' in plan['request']:
             boot_reexecution_runtime = boot_reexecution_verifier(payload,
                 existing_runtime(plan['request']['configSha256'], prefix), plan['request']['bootReexecution'])
-        if {'monthlyLogRotation', 'bootExecutionCompletion', 'bootReexecution'} & plan['request'].keys():
+        if (plan['request'].get('mode') == 'publication-preserved'
+                or {'monthlyLogRotation', 'bootExecutionCompletion', 'bootReexecution'} & plan['request'].keys()):
             require(all(plan['request']['verificationPayload'][k]==payload[k] for k in ('files','manifest')),'Evidence verifier source differs from install payload')
         require(preserve_retirement(payload, before) == payload,
                 'Upgrade changed or stripped completed retirement authority')

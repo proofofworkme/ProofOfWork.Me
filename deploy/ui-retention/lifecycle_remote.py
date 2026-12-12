@@ -1385,6 +1385,7 @@ class Runtime:
         verified_fallback = None
         verified_1042 = None
         verified_retired = None
+        verified_wallet_preservation = None
         no_fallback_index = None
         settled = bool(state and state.get('status') == 'complete' and not state.get('pending')
                        and not state.get('activePhase') and not unfinished)
@@ -1403,6 +1404,7 @@ class Runtime:
                 verified_fallback = scope.get('preservedFallback')
                 verified_1042 = scope.get('preservedRelease1042')
                 verified_retired = scope.get('verifiedRetiredPayloads')
+                verified_wallet_preservation = scope.get('historicalPayloadHolds', {}).get('walletPublicationPreservation')
                 if verified_fallback is None and verified_retired is None:
                     require(all(row['retainedPair']['current'] != self.S.PRESERVED_FALLBACK_INTRODUCER
                                 for row in admitted['admissions']), 'Verified index contains the fallback introducer')
@@ -1455,6 +1457,8 @@ class Runtime:
         return {'ok': True, 'initialized': state is not None, 'retentionComplete': complete,
                 **({'verifiedPreservedFallback': verified_fallback} if complete and state and state.get('index') else {}),
                 **({'verifiedPreservedRelease1042': verified_1042} if complete and state and state.get('index') else {}),
+                **({'verifiedWalletPublicationPreservation': verified_wallet_preservation}
+                   if verified_wallet_preservation else {}),
                 **({'verifiedRetiredPayloads': verified_retired,
                     'verifiedRetirementCurrentPair': self.retirement.verified_current_pair,
                     'verifiedRetirementPolicyCodeSha256': self.retirement.proof['policyCodeSha256'],
@@ -1552,14 +1556,19 @@ class Runtime:
             require(plan.get('privateStageRetention',{}).get('forecast',{}).get('preservedRelease1042') ==
                     plan.get('policyScope',{}).get('preservedRelease1042') == extra,
                     'Completed publication lost its exact 1042 hold')
+        wallet_hold = scope.get('historicalPayloadHolds', {}).get('walletPublicationPreservation')
+        require(wallet_hold == plan.get('policyScope', {}).get('historicalPayloadHolds', {}).get('walletPublicationPreservation'),
+                'Completed publication lost its Wallet rollback preservation proof')
         if 'privateStageRetention' in plan:
-            self.verify_private_retirement(plan)
-            require(sorted(row['path'] for row in receipt['completed']) == plan['privateStageRetention']['forecast']['wouldRetire'], 'Private staging receipt records retirement')
+            retire = self.verify_private_retirement(plan)
+            require(sorted(row['path'] for row in receipt['completed']) == retire,
+                    'Private staging receipt differs from authorized retirement')
         require(not scope['eligible'], 'Completed VPS state has eligible ordinary assets')
         transport = self.transport_retirement_status()
         return {'retainedVpsPairVerified': True, 'retainedPair': context['pair'],
                 'retentionPolicy': VPS_POLICY, 'historicalBulkPreserved': not bool(transport),
                 **({'verifiedTransportRetirement': transport} if transport else {}),
+                **({'verifiedWalletPublicationPreservation': wallet_hold} if wallet_hold else {}),
                 'independentOffHostRecovery': False}
 
     def bootstrap(self, frame):
@@ -1649,24 +1658,45 @@ class Runtime:
 
     def verify_private_retirement(self, plan):
         forecast = plan['privateStageRetention']['forecast']
+        retire = self.S.wallet_retirement_paths(plan, self.layout)
         require(self.S.reviewed_forecast(forecast) and not plan['moves']
-                and sorted(r['path'] for r in plan['delete']) == forecast['wouldRetire']
-                and sorted(r['path'] for r in plan['policyScope']['eligible']) == forecast['wouldRetire'],
+                and sorted(r['path'] for r in plan['delete']) == retire
+                and sorted(r['path'] for r in plan['policyScope']['eligible']) == retire,
                 'Ordinary retirement differs from the reviewed publication')
+        return retire
 
+    def verify_wallet_publication_preparation(self, state, context, rule, https_raw):
+        rules = self.P.retirement_module()
+        pin = rules.WALLET_PUBLICATION_UPGRADE
+        edge = rules.verify_publication_upgrade_edge(state, self.config_sha, self.config,
+                lambda path, expected: read(path, expected)[0])
+        require(edge is not None and edge['proof']['authority'] == pin
+                and state['revision'] == pin['revision'] + 2
+                and state['index'] == edge['priorState']['index'] == pin['index']
+                and context['pair'] == edge['proof']['context']['pair']
+                and context['manifests'] == edge['proof']['context']['manifests']
+                and sha(https_raw) == pin['httpsSha256'],
+                'WORK floor preparation does not bind the sealed preservation upgrade')
+        rules.verify_wallet_publication_rule(rule)
 
     def prepare_cycle(self, frame):
         state, state_sha = self.state()
         require(state is not None and state.get('index') and state.get('pending') is None
                 and not state.get('activePhase'), 'Initialize or reconcile the pending lifecycle first')
         pair, context = self.current()
-        https, _ = embedded(frame['httpsReceipt'])
+        https, https_raw = embedded(frame['httpsReceipt'])
         publication = self.verify_publication(https, frame['publicationReceipt'], pair, context)
         rule = self.private_stage_rule(publication) if self.config.get('retentionPolicy') == VPS_POLICY else None
+        preserve_wallet = (self.retirement is not None
+            and state.get('lastUpgrade', {}).get('preservedPublication') == context['pair']['current']
+            and context['pair']['current'] == self.P.retirement_module().WALLET_PUBLICATION_UPGRADE['live'])
         if rule:
-            require(state.get('index')==rule['forecast']['index'] and state_sha==rule['forecast']['stateSha256']
-                    and context['pair']['previous']==rule['forecast']['previousPair']['current'],
-                    'Private staging pre-exchange lifecycle state or next pair changed')
+            if preserve_wallet:
+                self.verify_wallet_publication_preparation(state, context, rule, https_raw)
+            else:
+                require(state.get('index') == rule['forecast']['index'] and state_sha == rule['forecast']['stateSha256']
+                        and context['pair']['previous'] == rule['forecast']['previousPair']['current'],
+                        'Private staging pre-exchange lifecycle state or next pair changed')
         index = state['index']
         data = self.load_index(index['path'], index['sha256'])
         existing_hold = (self.P.fallback_hold(self.layout,data['index']['admissions'],data['admissions'])
@@ -1681,11 +1711,26 @@ class Runtime:
             require(rule and rule['forecast'].get('preservedRelease1042') == existing_1042,
                     'Published plan lacks the exact 1042 hold')
             self.P.verify_1042_hold(existing_1042,self.layout,pair,{})
+        admission = None
+        wallet_hold = None
+        if preserve_wallet:
+            operation_id = frame.get('operationId', '')
+            require(rule is not None and operation_id == 'release-' + context['pair']['current']
+                    and context['pair']['current'] not in data['releaseIds'],
+                    'WORK floor preservation requires its first native admission')
+            admission = self.P.admission(self.layout, APPROVAL_SHA, False, index, retirement=self.retirement)
+            binding = {'path': str(self.layout.evidence / ('audit30-policy-admission-' + operation_id + '.json')),
+                       'sha256': sha(encoded(admission))}
+            wallet_hold = self.P.wallet_publication_hold(self.layout,
+                [*data['index']['admissions'], binding], [*data['admissions'], admission])
+            require(wallet_hold is not None, 'WORK floor native admission did not establish rollback preservation')
+            self.P.verify_wallet_publication_hold(wallet_hold, self.layout, pair, {})
         operation_id, intent, active_sha = self.begin('prepare-cycle', frame, state, state_sha, context)
         _, https_binding = self.store('ui-lifecycle-' + operation_id + '-https.json', frame['httpsReceipt'])
         if context['pair']['current'] not in data['releaseIds']:
-            admission = self.P.admission(self.layout, APPROVAL_SHA, False, index,
-                                         **({'retirement': self.retirement} if self.retirement is not None else {}))
+            if admission is None:
+                admission = self.P.admission(self.layout, APPROVAL_SHA, False, index,
+                                             **({'retirement': self.retirement} if self.retirement is not None else {}))
             admission_binding = self.evidence('audit30-policy-admission-' + operation_id + '.json', admission)
             index_value = dict(data['index'], admissions=[*data['index']['admissions'], admission_binding])
             index = self.evidence('audit30-policy-admission-index-' + operation_id + '.json', index_value)
@@ -1704,7 +1749,11 @@ class Runtime:
         plan = self.S.create_plan(self.layout, 'future-retention', APPROVAL_SHA, scope)
         if rule:
             plan['privateStageRetention'] = rule
-            self.verify_private_retirement(plan)
+            if preserve_wallet:
+                require(wallet_hold == scope.get('historicalPayloadHolds', {}).get('walletPublicationPreservation'),
+                        'Ordinary policy differs from prequalified Wallet rollback preservation')
+                plan['walletPublicationPreservation'] = wallet_hold
+            retire = self.verify_private_retirement(plan)
             self.S.validate_plan(plan, self.layout, 'future-retention', APPROVAL_SHA)
         plan_raw = self.S.encoded(plan)
         self.capacity(len(plan_raw) + 65536)
@@ -1718,8 +1767,9 @@ class Runtime:
         return self.finish(operation_id, intent, active_sha, new,
                            {'cycleId': operation_id, 'pendingToken': token, 'index': index,
                             'ordinaryPlan': plan_binding if self.config.get('retentionPolicy') == VPS_POLICY else dict(plan_binding, value=plan),
-                            **({('privateStageReviewedRetirement' if rule['forecast']['wouldRetire'] else 'privateStageZeroRetirement'): {'ordinaryPlanSha256':plan_binding['sha256'],
+                            **({('privateStageReviewedRetirement' if retire else 'privateStageZeroRetirement'): {'ordinaryPlanSha256':plan_binding['sha256'],
                                 'releasePlanSha256':rule['releasePlanSha256'],'delete':len(plan['delete']),'moves':0,'eligible':len(scope['eligible'])}} if rule else {}),
+                            **({'verifiedWalletPublicationPreservation': wallet_hold} if wallet_hold else {}),
                             'lifecycleBinding': self.lifecycle(index), 'retentionComplete': False})
 
     def apply_ordinary(self, frame, *, vps_only=False):
@@ -1737,10 +1787,14 @@ class Runtime:
         require(plan.get('privateStageRetention')==rule, 'Native retirement plan differs from published scope')
         if rule:
             scope = self.policy_scope(pending['index'])
-            require(vps_only and sorted(r['path'] for r in scope['eligible']) == rule['forecast']['wouldRetire'] and
+            retire = self.verify_private_retirement(plan)
+            require(vps_only and sorted(r['path'] for r in scope['eligible']) == retire and
                     scope.get('preservedFallback') == rule['forecast'].get('preservedFallback') ==
                     plan['policyScope'].get('preservedFallback'),
                     'Private staging cannot retire newly eligible data or change an in-place hold')
+            require(scope.get('historicalPayloadHolds', {}).get('walletPublicationPreservation') ==
+                    plan['policyScope'].get('historicalPayloadHolds', {}).get('walletPublicationPreservation'),
+                    'Wallet rollback preservation changed before apply')
             require(scope.get('preservedRelease1042') == rule['forecast'].get('preservedRelease1042') ==
                     plan['policyScope'].get('preservedRelease1042'), '1042 hold differs before apply')
             if self.retirement is not None:
@@ -1748,7 +1802,6 @@ class Runtime:
                         rule['forecast'].get('verifiedRetiredPayloads') ==
                         plan['policyScope'].get('verifiedRetiredPayloads') == self.retirement.proof,
                         'Authenticated payload retirement differs before apply')
-            self.verify_private_retirement(plan)
         operation_id, intent, active_sha = self.begin('apply-vps-retention' if vps_only else 'apply-ordinary', frame, state, state_sha, context)
         for row in ([] if vps_only else frame.get('custodyRecords', [])):
             _, raw = embedded(row)

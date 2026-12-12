@@ -4,10 +4,19 @@ import base64
 import copy
 import importlib.util
 from pathlib import Path
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
-spec = importlib.util.spec_from_file_location('bridge_tested', Path(__file__).with_name('publication_completion_bridge.py'))
-B = importlib.util.module_from_spec(spec); spec.loader.exec_module(B)
+def load(name, filename):
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(filename))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+B = load('bridge_tested', 'publication_completion_bridge.py')
+R = load('receipt_tested', 'retirement_receipt.py')
+L = load('runtime_tested', 'lifecycle_remote.py')
 
 class BridgeTests(unittest.TestCase):
     def setUp(self):
@@ -101,23 +110,64 @@ class BridgeTests(unittest.TestCase):
         self.reject(lambda a: a['edge']['proof'].update(deletionPerformed=True))
 
 class NativeBodyTests(unittest.TestCase):
-    def test_native_prepare_tail_and_read_guards_are_preserved(self):
-        import ast
-        here=Path(__file__).parent
-        old=ast.parse((here/'lifecycle_remote.py').read_text())
-        new=ast.parse((here/'reconcile_publication_completion.py').read_text())
-        a=next(n for n in ast.walk(old) if isinstance(n,ast.FunctionDef) and n.name=='prepare_cycle')
-        b=next(n for n in ast.walk(new) if isinstance(n,ast.FunctionDef) and n.name=='prepare_cycle')
-        dump=lambda nodes:[ast.dump(n,include_attributes=False) for n in nodes]
-        self.assertEqual(dump(a.body[:6]),dump(b.body[:6]))
-        self.assertIn('self.bridge_proof(state, state_sha, rule)',ast.unparse(b.body[6]))
-        self.assertIn("context['pair'] == proof['retainedPair']",ast.unparse(b.body[7]))
-        def index(nodes):
-            return next(i for i,n in enumerate(nodes) if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='index' for t in n.targets))
-        tail=b.body[index(b.body):]
-        pos=next(i for i,n in enumerate(tail) if isinstance(n,ast.Expr) and isinstance(n.value,ast.Call) and isinstance(n.value.func,ast.Attribute) and n.value.func.attr=='evidence')
-        self.assertEqual(ast.unparse(tail[pos-1]),'self.capacity(65536)')
-        self.assertEqual(ast.unparse(tail[pos]),"self.evidence('publication-completion-bridge-9f18-v1.json', proof)")
-        self.assertEqual(dump(a.body[index(a.body):]),dump(tail[:pos-1]+tail[pos+1:]))
+    def test_historical_adapter_retains_its_original_native_body(self):
+        # The 9f18 adapter is tied to its installed historical Runtime. Its
+        # body must not follow the current Runtime's preservation branch.
+        historical = Path(__file__).with_name('reconcile_publication_completion.py').read_bytes()
+        self.assertEqual(B.sha(historical), 'fd087174944130394f02b815095997c09aa2af9b5f6b64484915367e67849637')
+
+
+class WalletPreparationTests(unittest.TestCase):
+    def setUp(self):
+        self.pin = pin = copy.deepcopy(R.WALLET_PUBLICATION_UPGRADE)
+        archives = R.BASE + '/releases/proofofwork-ui-release-' + pin['third'] + '.tgz'
+        paths = sorted([archives + suffix for suffix in ('', '.sha256', '.provenance')] +
+                       [R.BASE + '/rollback-roots/proofofwork-www-pre-' + pin['previous']])
+        self.rule = {'releasePlanSha256': pin['planSha256'], 'publicationReceiptSha256': pin['publicationSha256'],
+            'forecast': {'model': 'private-stage-reviewed-retirement-v1', 'releaseId': pin['live'],
+                         'index': pin['index'], 'stateSha256': pin['state'], 'wouldRetire': paths,
+                         'previousPair': {'current': pin['previous'], 'previous': pin['third']}}}
+        self.context = {'pair': {'current': pin['live'], 'previous': pin['previous']},
+                        'manifests': {'current': pin['liveManifestSha256'], 'previous': 'f'*64}}
+        self.state = {'revision': pin['revision'] + 2, 'index': pin['index']}
+        self.https = B.encoded({'releaseId': pin['live'], 'ok': True})
+        pin['httpsSha256'] = B.sha(self.https)
+        self.edge = {'proof': {'authority': pin, 'context': self.context}, 'priorState': {'index': pin['index']}}
+        self.runtime = L.Runtime({'statePath': '/unused'}, 'a'*64, None,
+                                 SimpleNamespace(retirement_module=lambda: R), layout=object())
+        self.patch = patch.object(R, 'WALLET_PUBLICATION_UPGRADE', pin)
+        self.patch.start()
+        self.addCleanup(self.patch.stop)
+
+    def verify(self, *, state=None, context=None, rule=None, https=None, sealed=True):
+        # The journal verifier is the authenticated input boundary. Exercise
+        # the native preparation's exact linkage to that input independently.
+        with patch.object(R, 'verify_publication_upgrade_edge', return_value=self.edge if sealed else None):
+            self.runtime.verify_wallet_publication_preparation(
+                state or self.state, context or self.context, rule or self.rule, https or self.https)
+
+    def test_exact_sealed_upgrade_and_original_forecast_are_accepted(self):
+        before = copy.deepcopy(self.rule)
+        self.verify()
+        self.assertEqual(before, self.rule)
+        self.assertEqual(len(self.rule['forecast']['wouldRetire']), 4)
+        self.assertIs(R.publication_upgrade_pin(self.pin['config'], self.pin['state']), R.WALLET_PUBLICATION_UPGRADE)
+        prior = R.PUBLICATION_UPGRADE
+        self.assertIs(R.publication_upgrade_pin(prior['config'], prior['state']), prior)
+
+    def test_no_stale_state_pair_receipts_or_alternate_forecast(self):
+        with self.assertRaises(ValueError):
+            self.verify(sealed=False)
+        with self.assertRaises(ValueError):
+            self.verify(state=dict(self.state, revision=self.state['revision'] + 1))
+        with self.assertRaises(ValueError):
+            self.verify(context=dict(self.context, pair=dict(self.context['pair'], previous='other')))
+        with self.assertRaises(ValueError):
+            self.verify(https=self.https + b' ')
+        with self.assertRaises(ValueError):
+            self.verify(rule=dict(self.rule, releasePlanSha256='e'*64))
+        with self.assertRaises(ValueError):
+            self.verify(rule=dict(self.rule, forecast=dict(self.rule['forecast'], wouldRetire=[])))
+        self.assertIsNone(R.publication_upgrade_pin(self.pin['config'], R.PUBLICATION_UPGRADE['state']))
 
 if __name__ == '__main__': unittest.main()

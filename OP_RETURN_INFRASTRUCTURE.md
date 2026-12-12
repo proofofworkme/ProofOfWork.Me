@@ -11520,3 +11520,21 @@ rule, an accounting event or a rendered surface.
 - `deploy/proofofwork-api-node-heap-limit.conf` records the drop-in the node
   runs as `proofofwork-api.service.d/40-node-heap-limit.conf`: the API starts
   with `--max-old-space-size=16384`.
+
+### No-deletion completion for the retained WORK floor publication (2026-12-11)
+
+The owner authorized completing the deferred `a2f7de9792d6-20261211T202413Z`
+retention cycle in place so the connected Wallet release can proceed. Keep the
+archives, checksum and provenance sidecars, and complete rollback roots for
+`dfc6a98a4de6-20261211T041635Z` and `bffb1db58e8a-20261210T095302Z`. Preserve
+all existing receipts. The original WORK floor plan, its forecast, the
+publication receipt and HTTPS verification remain immutable evidence.
+
+Install the exact publication-preserving lifecycle package against revision 415.
+The native locked prepare, apply and completion phases reverify the retained
+archives and roots and bind the zero-action reconciliation to the original
+publication forecast. The original publication remains in production during
+the transition. The new admission holds both older groups in place and their
+bytes and receipts remain part of subsequent admission checks. Before the
+Wallet release, require a forecast with an empty retirement list and measure
+the actual capacity needed for staging, the new live root and its rollback.

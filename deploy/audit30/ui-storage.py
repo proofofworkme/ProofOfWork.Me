@@ -1722,6 +1722,73 @@ def reviewed_forecast(rule):
             and set(paths).isdisjoint(hold['snapshotSha256']))
 
 
+WALLET_PRESERVATION_RELEASE = 'a2f7de9792d6-20261211T202413Z'
+WALLET_PRESERVATION_PRIOR = 'dfc6a98a4de6-20261211T041635Z'
+WALLET_PRESERVATION_OLDER = 'bffb1db58e8a-20261210T095302Z'
+WALLET_PRESERVATION_ADMISSIONS = {
+    WALLET_PRESERVATION_OLDER: 'b146a7949dccbb600205acc3e915699879be416a6be902fe69356f1ce08ecb20',
+    WALLET_PRESERVATION_PRIOR: 'c4b2d74b177f124e78001301e00315e0dab8c72fdb541ec79f0b0a1e66ef9262',
+}
+
+
+def wallet_preservation_group(layout, release, successor):
+    archive = str(layout.archives / ('proofofwork-ui-release-' + release + '.tgz'))
+    return {archive + suffix for suffix in ('', '.sha256', '.provenance')} | {
+        str(layout.roots / ('proofofwork-www-pre-' + successor)),
+    }
+
+
+def wallet_preservation_paths(layout):
+    return (wallet_preservation_group(layout, WALLET_PRESERVATION_OLDER, WALLET_PRESERVATION_PRIOR) |
+            wallet_preservation_group(layout, WALLET_PRESERVATION_PRIOR, WALLET_PRESERVATION_RELEASE))
+
+
+def wallet_retirement_paths(plan, layout):
+    """Bind an exact zero-action completion to the authentic original forecast."""
+    scope = plan.get('policyScope') or {}
+    hold = (scope.get('historicalPayloadHolds') or {}).get('walletPublicationPreservation')
+    reconciled = 'walletPublicationPreservation' in plan
+    if hold is not None or reconciled:
+        if not isinstance(hold, dict) or set(hold) != {'model', 'introducedBy', 'admissions', 'snapshotSha256'}:
+            raise ValueError('Missing exact Wallet publication hold')
+        admissions, snapshots = hold['admissions'], hold['snapshotSha256']
+        if (hold['model'] != 'wallet-publication-preservation-v1'
+                or hold['introducedBy'] != WALLET_PRESERVATION_RELEASE
+                or not isinstance(admissions, dict)
+                or set(admissions) != set(WALLET_PRESERVATION_ADMISSIONS) | {WALLET_PRESERVATION_RELEASE}
+                or any(admissions[k] != v for k, v in WALLET_PRESERVATION_ADMISSIONS.items())
+                or not isinstance(admissions[WALLET_PRESERVATION_RELEASE], str)
+                or not SHA.fullmatch(admissions[WALLET_PRESERVATION_RELEASE])
+                or not isinstance(snapshots, dict) or set(snapshots) != wallet_preservation_paths(layout)
+                or not all(isinstance(value, str) and SHA.fullmatch(value) for value in snapshots.values())):
+            raise ValueError('Wallet publication hold scope differs')
+    binding = plan.get('privateStageRetention', {})
+    rule = binding.get('forecast', {})
+    if not reconciled:
+        return rule.get('wouldRetire')
+    protected = plan['protected']
+    pair = {key: protected[key]['fields']['release_id'] for key in ('current', 'previous')}
+    if (plan.get('kind') != 'future-retention'
+            or plan['walletPublicationPreservation'] != hold
+            or pair != {'current': WALLET_PRESERVATION_RELEASE, 'previous': WALLET_PRESERVATION_PRIOR}
+            or binding.get('releasePlanSha256') != '3df873ecfc6366747ceec06ccac510bde2da2e1b9d92add51466fccdfdca70bb'
+            or binding.get('publicationReceiptSha256') != '4cb4c5fd1cbadc5915f2cacb8f5020ad92a285016fa4438b6ee3310b46daebfc'
+            or rule.get('index') != {
+                'path': str(layout.evidence / ('audit30-policy-admission-index-ordinary-' + WALLET_PRESERVATION_PRIOR + '.json')),
+                'sha256': '2ac4f1b43d047ff6e9c29815d48f0ea192b2c58eceb36c1816a235202725dab0',
+            }
+            or rule.get('stateSha256') != 'e1c218fa4ca2d833cb8709e181afd923a860e5766b11ff67dd07c3f679bc6fa2'
+            or rule.get('releaseId') != WALLET_PRESERVATION_RELEASE
+            or rule.get('previousPair') != {'current': WALLET_PRESERVATION_PRIOR, 'previous': WALLET_PRESERVATION_OLDER}
+            or rule.get('model') != 'private-stage-reviewed-retirement-v1'
+            or rule.get('wouldRetire') != sorted(wallet_preservation_group(
+                layout, WALLET_PRESERVATION_OLDER, WALLET_PRESERVATION_PRIOR))
+            or not reviewed_forecast(rule) or plan['delete'] != [] or plan['moves'] != []
+            or scope.get('eligible') != []):
+        raise ValueError('Wallet preservation reconciliation differs from the exact zero-action scope')
+    return []
+
+
 def validate_plan(plan,layout,kind,approval_sha):
     if plan.get('schema')!='pow-audit30-exact-ui-storage-plan-v1' or plan.get('host')!='77.42.91.106' or plan.get('kind')!=kind or plan.get('scopeApprovalSha256')!=approval_sha:raise ValueError('Wrong or forged operation plan')
     if guard_model(plan['safeguards']) is not None and (kind!='future-retention' or approval_sha!=REPAIR_APPROVAL_SHA):
@@ -1749,6 +1816,8 @@ def validate_plan(plan,layout,kind,approval_sha):
         if plan['moves']:raise ValueError('Future policy cannot relocate sources')
     else:raise ValueError('Unsupported plan kind')
     held = [Path(p) for p in preserved_fallback_paths(layout) + preserved_1042_paths(layout)]
+    held.extend(Path(p) for p in wallet_preservation_paths(layout))
+    retirement_paths = wallet_retirement_paths(plan, layout)
     targets = [Path(r['path']) for r in plan['delete']]
     targets.extend(Path(r[k]) for r in plan['moves'] for k in ('source','target'))
     if any(p == h or p in h.parents or h in p.parents for p in targets for h in held):
@@ -1768,7 +1837,7 @@ def validate_plan(plan,layout,kind,approval_sha):
         if (not reviewed_forecast(rule) or not retired_payload_proof(scope['verifiedRetiredPayloads'])
                 or rule.get('verifiedRetiredPayloads') != scope['verifiedRetiredPayloads']
                 or scope.get('preservedFallback') is not None or scope.get('preservedRelease1042') is not None
-                or sorted(str(p) for p in targets) != rule.get('wouldRetire') or plan['moves']
+                or sorted(str(p) for p in targets) != retirement_paths or plan['moves']
                 or rule.get('releaseId') != current['fields']['release_id']
                 or rule.get('previousPair', {}).get('current') != previous['fields']['release_id']):
             raise ValueError('Retired-payload lifecycle permits only its exact reviewed ordinary retirement')

@@ -233,13 +233,22 @@ def publication_binding(plan, publish_log):
             'value': rows[0]}
 
 
-def complete(plan_path, publish_log, https_receipt, destination, attempt=None):
+def complete(plan_path, publish_log, https_receipt, destination, attempt=None, *, preserve_wallet_publication=False):
     # An attempt names a separately authenticated reconciliation; it is never
     # permission to reuse a partial local directory or remote phase intent.
     assert attempt is None or re.fullmatch(r'[a-z0-9][a-z0-9-]{0,15}', attempt), 'Invalid retention attempt'
     suffix = '' if attempt is None else '-'+attempt
-    plan = json.loads(plan_path.read_bytes()); rid = plan['releaseId']
-    if 'retentionLocalSources' in plan:
+    plan_raw = plan_path.read_bytes()
+    plan = json.loads(plan_raw); rid = plan['releaseId']
+    if preserve_wallet_publication:
+        assert attempt is None, 'The reviewed preservation requires the original release admission namespace'
+        spec = importlib.util.spec_from_file_location('retention_publication_authority',
+                   ROOT/'deploy/ui-retention/retirement_receipt.py')
+        rules = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(rules)
+        pin = rules.WALLET_PUBLICATION_UPGRADE
+        assert rid == pin['live'] and sha(plan_raw) == pin['planSha256'], 'Original WORK floor plan differs'
+    elif 'retentionLocalSources' in plan:
         assert set(plan['retentionLocalSources']) == set(LOCAL_SOURCES)
         for path, expected in plan['retentionLocalSources'].items():
             assert sha((ROOT/path).read_bytes()) == expected, 'Retention local source changed after admission'
@@ -247,22 +256,28 @@ def complete(plan_path, publish_log, https_receipt, destination, attempt=None):
     current = status(); binding=current['binding']
     assert current.get('retentionPolicy') == VPS_POLICY and current.get('offHostCustodyRoot') is None, \
         'Install the approved VPS-only lifecycle before completing a release; local custody export is disabled'
-    destination.mkdir(mode=0o700)
     assert current['pair']['current']==rid
-    if 'retentionLifecycle' in plan:
+    if preserve_wallet_publication:
+        assert not current['retentionComplete'] and not current['pending'] and not current['unfinishedIntents']
+        assert current['pair']['previous'] == pin['previous']
+    elif 'retentionLifecycle' in plan:
         for key in ('config','controller'):
             assert plan['retentionLifecycle'][key]==binding[key], 'Installed lifecycle changed after release admission'
+    destination.mkdir(mode=0o700)
     frame={'expectedStateSha256':current['stateSha256'], 'expectedPair':current['pair'],
            'operationId':'release-'+rid+suffix, 'httpsReceipt':blob(https_receipt),
            'publicationReceipt':publication_binding(plan,publish_log)}
     prepared=call(binding,'prepare-cycle',frame);save(destination/'prepared.json',prepared)
     assert prepared['lifecycleBinding']['approval']['sha256']==APPROVAL_SHA
     if 'privateStaging' in plan.get('closedArchive',{}):
-        count = len(plan['privateStageRetention']['wouldRetire'])
+        count = 0 if preserve_wallet_publication else len(plan['privateStageRetention']['wouldRetire'])
         key = 'privateStageReviewedRetirement' if count else 'privateStageZeroRetirement'
         assert prepared[key]=={'ordinaryPlanSha256':prepared['ordinaryPlan']['sha256'],
-            'releasePlanSha256':sha(plan_path.read_bytes()),'delete':count,'moves':0,'eligible':count}, \
+            'releasePlanSha256':sha(plan_raw),'delete':count,'moves':0,'eligible':count}, \
             'Verified native preparation did not prove zero retirement'
+    if preserve_wallet_publication:
+        hold = prepared['verifiedWalletPublicationPreservation']
+        assert hold['introducedBy'] == pin['live'] and len(hold['snapshotSha256']) == 8
     mutation={'expectedStateSha256':prepared['stateSha256'],'expectedPair':current['pair'],
               'operationId':'ordinary-'+rid+suffix,'cycleId':prepared['cycleId'],'pendingToken':prepared['pendingToken']}
     applied=call(binding,'apply-vps-retention',mutation);save(destination/'ordinary-applied.json',applied)
@@ -271,6 +286,8 @@ def complete(plan_path, publish_log, https_receipt, destination, attempt=None):
         'cycleId':prepared['cycleId'],'pendingToken':prepared['pendingToken']})
     save(destination/'completed.json',final)
     assert final['retentionComplete'] is True
+    if preserve_wallet_publication:
+        assert final['vpsVerification']['verifiedWalletPublicationPreservation'] == hold
     print(json.dumps({'retentionComplete':True,'releaseId':rid,'evidence':str(destination),
                       'retentionPolicy':VPS_POLICY,'historicalBulkPreserved':True,'result':final}),flush=True)
     return final
@@ -286,12 +303,15 @@ def main():
     p=sub.add_parser('complete')
     for name in ('plan','publish_log','https_receipt','destination'):p.add_argument(name,type=Path)
     p.add_argument('--attempt', help='Unique bounded name after authenticated phase reconciliation')
+    p.add_argument('--preserve-wallet-publication', action='store_true',
+                   help='Complete the pinned WORK floor publication with its verified zero-removal plan')
     args=parser.parse_args()
     if args.ui_host:
         require_ui_host(ROOT)
         UI_HOST = True
     if args.op=='status':print(json.dumps(status(args.require_complete)))
-    else:complete(args.plan,args.publish_log,args.https_receipt,args.destination,args.attempt)
+    else:complete(args.plan,args.publish_log,args.https_receipt,args.destination,args.attempt,
+                  preserve_wallet_publication=args.preserve_wallet_publication)
 
 
 if __name__=='__main__':main()
