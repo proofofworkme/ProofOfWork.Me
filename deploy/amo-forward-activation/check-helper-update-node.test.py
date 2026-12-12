@@ -153,6 +153,24 @@ class HelperUpdateTests(unittest.TestCase):
             self.run_update(path='server/wallet-read-observation.mjs', baseCommit='0'*40, targetCommit='1'*40)
         self.assertEqual(self.host.calls, []); self.assertEqual(self.journal, [])
 
+    def test_named_response_source_is_the_only_file_replaced(self):
+        name = 'server/http/responses.mjs'
+        (self.runtime/'server/http').mkdir(); (self.checkout/'server/http').mkdir()
+        responses = self.runtime/name; responses.write_bytes(b'// responses old\n'); os.chmod(responses, 0o644)
+        (self.checkout/name).write_bytes(b'// responses new\n')
+        receipt = self.run_update(path=name, beforeSha256=U.sha(b'// responses old\n'),
+            afterSha256=U.sha(b'// responses new\n'))
+        self.assertEqual((receipt['path'], receipt['complete']), (name, True))
+        self.assertEqual(responses.read_bytes(), b'// responses new\n'); self.assertEqual(self.target.read_bytes(), OLD)
+        self.assertEqual((self.runtime/U.PEER).read_bytes(), b'// api\n')
+        self.assertEqual(self.kept, [b'// responses old\n'])
+        self.assertEqual(self.host.calls, ['check responses.mjs', 'drain', 'restore'])
+
+    def test_response_source_is_not_an_overlay_merge(self):
+        with self.assertRaises(ValueError):
+            self.run_update(path='server/http/responses.mjs', baseCommit='0'*40, targetCommit='1'*40)
+        self.assertEqual(self.host.calls, []); self.assertEqual(self.journal, [])
+
     def test_unlisted_source_is_refused_before_any_read_or_drain(self):
         for name in ('server/proof-api.mjs', 'scripts/backfill-proof-indexer.mjs', '../etc/passwd', '',
                 'server/db/proof-index-reader.mjs', 'server/db/expanded-batch-parent.mjs'):

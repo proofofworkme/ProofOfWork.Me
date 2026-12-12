@@ -1643,6 +1643,15 @@ existing hash fences, drained restart and automatic restore; the runtime copy
 carries no production overlay. Install it before the index reader, which
 imports `measurePrivateStep` from it.
 
+The shared JSON writer in `server/http/responses.mjs` never sets headers on a
+response that has already started, ended or been destroyed. An error raised
+after a response began, such as a canonical summary stream whose indexer
+worker restarted mid-build, logs one `http-response-already-started-observation`
+line and aborts the unfinished body, so the API process keeps running instead
+of exiting on `ERR_HTTP_HEADERS_SENT`. The helper above also accepts
+`server/http/responses.mjs` as a one-file update; the runtime copy must equal a
+committed version, because it is replaced with checkout bytes, not merged.
+
 The summary token read starts its WORK Q16 readiness call before its
 current-table reads, so the readiness full audit (about 3 s) runs beside them
 instead of after them. The precision step still makes its own unchanged call:

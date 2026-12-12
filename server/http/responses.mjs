@@ -16,6 +16,22 @@ export function writeJsonBody(
   cacheControl = "no-store",
   cacheStatus = "",
 ) {
+  // A failure after the response started (for example a client that left
+  // mid-stream) can no longer send this body. Setting headers now would throw
+  // out of the caller's error path and end the process, so log one line and
+  // abort an unfinished body instead.
+  if (response.headersSent || response.writableEnded || response.destroyed) {
+    console.error(JSON.stringify({
+      event: "http-response-already-started-observation",
+      route: String(response.req?.url ?? "").split("?")[0] || null,
+      status: statusCode,
+      headersSent: response.headersSent,
+      writableEnded: response.writableEnded,
+      destroyed: response.destroyed,
+    }));
+    if (!response.writableEnded && !response.destroyed) response.destroy();
+    return;
+  }
   // writeHead-only headers are sent but are not retained by getHeader(). Keep
   // this value available to the response observer, using UTF-8 byte length.
   response.setHeader("Content-Length", Buffer.byteLength(body));

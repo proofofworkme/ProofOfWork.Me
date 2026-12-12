@@ -14,7 +14,8 @@
     "server/work-amo-v8-metadata-readiness.test.mjs",
     "server/db/shared-batch-evidence.test.mjs",
     "server/db/work-batch-reader.test.mjs",
-    "server/db/work-mail-batch-reader.test.mjs"
+    "server/db/work-mail-batch-reader.test.mjs",
+    "server/http/responses.test.mjs"
   ],
   "reviews": [
     {
@@ -38,14 +39,15 @@
         "api"
       ],
       "disposition": "affected",
-      "reason": "The connected nonfresh token summary preselects positions with duplicate eligible event rows before joining transaction and canonical block evidence. It detects ambiguity from the same confirmed canonical records in one SQL snapshot. WORK-bearing reads continue to use the wallet snapshot and pending and closing checks. The shared holder formatter preserves signed Q16 deltas in Wallet and indexed token reads. Full and explicit fresh reads retain their current checkpoint and admission rules.",
+      "reason": "The connected nonfresh token summary preselects positions with duplicate eligible event rows before joining transaction and canonical block evidence. It detects ambiguity from the same confirmed canonical records in one SQL snapshot. WORK-bearing reads continue to use the wallet snapshot and pending and closing checks. The shared holder formatter preserves signed Q16 deltas in Wallet and indexed token reads. Full and explicit fresh reads retain their current checkpoint and admission rules. An error raised after a response has started, such as a canonical summary stream whose worker left mid-build, now logs one line and aborts the unfinished body instead of setting headers after send, which had ended the summary-build process; responses that have not started are written as before.",
       "evidence": [
         "scripts/check-wallet-display-query.test.mjs",
         "scripts/check-index-recovery-behavior.mjs",
         "scripts/check-wallet-read-snapshot.test.mjs",
         "scripts/check-wallet-readiness-freshness.test.mjs",
         "scripts/wallet-proof-readiness-failure.test.mjs",
-        "scripts/check-live-data-contract.mjs"
+        "scripts/check-live-data-contract.mjs",
+        "server/http/responses.test.mjs"
       ]
     },
     {
@@ -56,7 +58,7 @@
         "local-signing"
       ],
       "disposition": "compatible",
-      "reason": "WORK transfers use fresh readiness before local signing and repeat forced checks at broadcast. Admission, recorded events, pending verification, confirmation and replay use the existing rules and data. The wallet query preserves the position, transaction status and block hash checks, so alternate-branch and historical records retain their existing treatment. Summary builds now also time the steps inside the activity and token summary reads, using the existing private phase observer; ordinary reads log nothing new and no result or failure changes. The reviewed one-file node update also accepts the observer source. The summary token read now starts its Q16 readiness call before its table reads so the audit overlaps them; the precision step's own call, its fingerprint, expiry and exact-checkpoint fences, and every result and refusal are unchanged.",
+      "reason": "WORK transfers use fresh readiness before local signing and repeat forced checks at broadcast. Admission, recorded events, pending verification, confirmation and replay use the existing rules and data. The wallet query preserves the position, transaction status and block hash checks, so alternate-branch and historical records retain their existing treatment. Summary builds now also time the steps inside the activity and token summary reads, using the existing private phase observer; ordinary reads log nothing new and no result or failure changes. The reviewed one-file node update also accepts the observer source and the shared response writer. The summary token read now starts its Q16 readiness call before its table reads so the audit overlaps them; the precision step's own call, its fingerprint, expiry and exact-checkpoint fences, and every result and refusal are unchanged.",
       "evidence": [
         "scripts/check-wallet-display-query.test.mjs",
         "scripts/check-ui-contract.mjs",
