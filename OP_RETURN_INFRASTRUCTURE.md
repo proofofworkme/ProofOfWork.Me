@@ -622,6 +622,27 @@ node runtime is updated.
 overlay, so this fix can reach the node as a one-file update with the same hash
 fences, drained restart and automatic restore.
 
+## Library updates no longer restart node services — 2026-12-13
+
+At 06:44:32 UTC on 13 December the node's unattended upgrade installed new
+gcc-14 runtime libraries, including `libstdc++6`. Ubuntu's `needrestart` then
+restarted every service still mapping the old libraries: `proofofwork-api`,
+`proofofwork-indexer-worker`, `proofofwork-api-summary-build`,
+`proofofwork-api-wg`, `postgresql@16-main` and `electrs`, all between 06:44:33
+and 06:44:36 UTC. The new API logged four refused PostgreSQL connections and a
+few unavailable Electrum lookups before both came back; no source, overlay or
+runtime changed.
+
+`/etc/needrestart/conf.d/50-proofofwork.conf` (SHA-256
+`89c9dacd45b041b2babbc8938934c82f9c83f46567cd1a0d75a41d9d637b3142`) now sets
+`$nrconf{override_rc}` to `0` for `^proofofwork-.+\.service$`,
+`^postgresql(@.+)?\.service$`, `^electrs\.service$` and `^bitcoind\.service$`.
+Unattended security upgrades stay on. After a library update these services
+keep the old libraries until an operator restarts them at a chosen time;
+`sudo needrestart -b -r l` lists what is pending. The file does not cover
+package maintainer scripts, so a PostgreSQL package upgrade still restarts
+PostgreSQL itself, as on 2 and 8 December.
+
 ## AMO browse snapshot budget — 2026-12-07
 
 From 13:26:38 UTC on 7 December every rebuild of the verified AMO browsing
