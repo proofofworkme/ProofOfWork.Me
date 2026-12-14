@@ -2348,6 +2348,14 @@ rechecks the full event fingerprint, all eight read models and confirmed economi
 before storing it. Additions, replacements and removals can be reported between
 blocks. Historical H-1 barriers keep their original checkpoint rules.
 
+The pending WORK stage clears and rewrites its governed pending events in one
+transaction on every verifier pass. A pending event written back under the same
+event key keeps the row id and creation time it had before the clear, so an
+unchanged pending set leaves the public Log fingerprint unchanged and the
+stored summary is reused. A changed status, validity, event time or payload
+still changes the fingerprint. Rows that were dropped or orphaned before the
+clear, and every confirmed write, take a new id as before.
+
 For pending-discovery release qualification, use an isolated Core regtest and
 PostgreSQL cluster. Check that an accepted Mail with multiple paid outputs
 appears once in a snapshot at the unchanged block, then mine it and replay

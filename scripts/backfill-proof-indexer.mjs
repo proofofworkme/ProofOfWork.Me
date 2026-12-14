@@ -8487,7 +8487,8 @@ async function preparedProtocolItemsForTx(tx, messages, options = {}) {
   );
 }
 
-async function persistPreparedProtocolItems(client, preparedItems) {
+async function persistPreparedProtocolItems(client, preparedItems, options = {}) {
+  const restoreIdentity = options?.restoreIdentity ?? null;
   let indexed = 0;
   let skipped = 0;
   const confirmedV5PositionKeys = new Set();
@@ -8596,7 +8597,9 @@ async function persistPreparedProtocolItems(client, preparedItems) {
       item === originalItem && prepared.sourceLabel
         ? prepared.sourceLabel
         : sourceLabelForProtocolItem(item);
-    const result = await upsertEvent(client, sourceLabel, item);
+    const result = restoreIdentity
+      ? await upsertEvent(client, sourceLabel, item, { restoreIdentity })
+      : await upsertEvent(client, sourceLabel, item);
     if (result.skipped) {
       skipped += 1;
     } else {
@@ -14613,7 +14616,7 @@ function persistedEventValid(item, kind) {
   return item?.valid !== false && !String(kind).includes("invalid");
 }
 
-async function upsertEvent(client, sourceLabel, item, { preserveCanonicalTransaction = false } = {}) {
+async function upsertEvent(client, sourceLabel, item, { preserveCanonicalTransaction = false, restoreIdentity = null } = {}) {
   item = canonicalProtocolItemForPostgres(item);
   const txid = itemTxid(item);
   const status = itemStatus(item);
@@ -14770,9 +14773,17 @@ async function upsertEvent(client, sourceLabel, item, { preserveCanonicalTransac
     }
   }
 
+  // A pending stage rewrite deletes its rows first. Reinserting an unchanged
+  // pending row under its prior id and creation time keeps the public Log
+  // fingerprint stable, so the stored summary is not rebuilt for nothing.
+  const priorIdentity = restoreIdentity
+    ? takePriorPendingEventIdentity(restoreIdentity, eventKey, status)
+    : null;
   const result = await client.query(
     `
       INSERT INTO proof_indexer.events (
+        event_id,
+        created_at,
         network,
         event_key,
         txid,
@@ -14793,6 +14804,11 @@ async function upsertEvent(client, sourceLabel, item, { preserveCanonicalTransac
         record_ordinal
       )
       VALUES (
+        COALESCE(
+          $19::bigint,
+          nextval(pg_get_serial_sequence('proof_indexer.events', 'event_id'))
+        ),
+        COALESCE($20::timestamptz, now()),
         $1,
         $2,
         $3,
@@ -15004,6 +15020,8 @@ async function upsertEvent(client, sourceLabel, item, { preserveCanonicalTransac
         : governedProtocol
           ? numberOrNull(indexedInput?.recordOrdinal) ?? 0
           : 0,
+      priorIdentity?.eventId ?? null,
+      priorIdentity?.createdAt ?? null,
     ],
   );
   if (result.rows.length === 0) {
@@ -30625,8 +30643,13 @@ async function persistExactWorkQ16PendingWitness(
       }
       await dropWorkQ16PendingStageMember(client, observation);
     }
+    const priorPendingEventIdentity = new Map();
     for (const decision of stagedDecisions) {
-      await clearWorkQ16PendingStageDecision(client, decision.txid);
+      const clearedPending =
+        (await clearWorkQ16PendingStageDecision(client, decision.txid)) ?? [];
+      for (const prior of clearedPending) {
+        priorPendingEventIdentity.set(prior.eventKey, prior);
+      }
       await restoreWorkQ16PendingListingAfterRemoval(
         client,
         decision.txid,
@@ -30658,10 +30681,12 @@ async function persistExactWorkQ16PendingWitness(
       const persisted = await persistPreparedProtocolItems(
         client,
         decision.prepared,
+        { restoreIdentity: priorPendingEventIdentity },
       );
       const companionPersisted = await persistPreparedProtocolItems(
         client,
         decision.companionPrepared,
+        { restoreIdentity: priorPendingEventIdentity },
       );
       if (persisted.skipped !== 0 || companionPersisted.skipped !== 0) {
         throw new Error(
@@ -32544,13 +32569,18 @@ async function clearWorkQ16PendingStageDecision(client, txid) {
       `Canonical confirmed transaction ${txid} cannot be replaced by a pending WORK stage.`,
     );
   }
-  await client.query(
+  const cleared = await client.query(
     `
       DELETE FROM proof_indexer.events event
       WHERE event.network = $1
         AND event.txid = $2
         AND event.protocol = ANY($3::text[])
         AND event.status IN ('pending', 'dropped', 'orphaned')
+      RETURNING
+        event.event_key,
+        event.event_id::text AS event_id,
+        event.created_at::text AS created_at,
+        event.status
     `,
     [NETWORK, txid, WORK_Q16_PENDING_EVENT_PROTOCOLS],
   );
@@ -32573,6 +32603,38 @@ async function clearWorkQ16PendingStageDecision(client, txid) {
     `,
     [NETWORK, txid],
   );
+  // Only rows that were pending give their identity back to the rewrite.
+  return (Array.isArray(cleared?.rows) ? cleared.rows : [])
+    .filter((row) => row?.status === "pending")
+    .map((row) => ({
+      createdAt: String(row.created_at ?? ""),
+      eventId: String(row.event_id ?? ""),
+      eventKey: String(row.event_key ?? ""),
+    }));
+}
+
+// Hands a cleared pending row's id and creation time to the one row that
+// replaces it: same event key, still pending, and at most once.
+function takePriorPendingEventIdentity(restoreIdentity, eventKey, status) {
+  if (
+    status !== "pending" ||
+    !eventKey ||
+    typeof restoreIdentity?.get !== "function"
+  ) {
+    return null;
+  }
+  const prior = restoreIdentity.get(eventKey);
+  if (!prior) {
+    return null;
+  }
+  restoreIdentity.delete(eventKey);
+  if (
+    !/^[1-9][0-9]{0,18}$/u.test(String(prior.eventId ?? "")) ||
+    !String(prior.createdAt ?? "").trim()
+  ) {
+    return null;
+  }
+  return { createdAt: String(prior.createdAt), eventId: String(prior.eventId) };
 }
 
 async function restoreWorkQ16PendingListingAfterRemoval(client, txid) {

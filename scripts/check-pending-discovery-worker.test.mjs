@@ -267,3 +267,59 @@ test("cursor persistence cannot overwrite a concurrent scan or resurrect a marke
   assert.equal(await write("2",5),false);
   assert.equal(row,null);
 });
+
+test("an unchanged pending row keeps its id and creation time across the stage rewrite", async () => {
+  const take = fromWorker("takePriorPendingEventIdentity");
+  const prior = { createdAt: "2026-12-14 08:51:50.937123+00", eventId: "5789688", eventKey: "k1" };
+  const identities = new Map([["k1", prior], ["bad-id", { createdAt: prior.createdAt, eventId: "0" }],
+    ["no-time", { createdAt: " ", eventId: "7" }]]);
+  assert.equal(take(identities, "k1", "confirmed"), null);
+  assert.equal(take(identities, "other", "pending"), null);
+  assert.equal(take(null, "k1", "pending"), null);
+  assert.equal(take(identities, "", "pending"), null);
+  assert.deepEqual(plain(take(identities, "k1", "pending")), { createdAt: prior.createdAt, eventId: "5789688" });
+  assert.equal(take(identities, "k1", "pending"), null, "an identity is handed out once");
+  assert.equal(take(identities, "bad-id", "pending"), null);
+  assert.equal(take(identities, "no-time", "pending"), null);
+
+  const queries = [];
+  const clear = fromWorker("clearWorkQ16PendingStageDecision", {
+    NETWORK: "livenet", WORK_Q16_PENDING_EVENT_PROTOCOLS: ["pwt1"],
+    lockedCanonicalTransactionForMempool: async () => false,
+  });
+  const cleared = await clear({ query: async sql => {
+    queries.push(sql);
+    return /DELETE FROM proof_indexer\.events/u.test(sql) ? { rows: [
+      { event_key: "k1", event_id: "5789688", created_at: prior.createdAt, status: "pending" },
+      { event_key: "k2", event_id: "5789000", created_at: prior.createdAt, status: "dropped" },
+      { event_key: "k3", event_id: "5788000", created_at: prior.createdAt, status: "orphaned" },
+    ] } : { rows: [] };
+  } }, id(1));
+  assert.deepEqual(plain(cleared), [prior], "dropped and orphaned rows do not give an identity back");
+  assert.match(queries[0], /RETURNING[\s\S]*event\.event_key[\s\S]*event\.event_id::text[\s\S]*event\.created_at::text[\s\S]*event\.status/u);
+
+  const calls = [];
+  const persist = fromWorker("persistPreparedProtocolItems", {
+    BOND_TAGS: [], protocolIntegrityItemForPersistence: async (_client, item) => item,
+    seedCanonicalBondDefinition: async () => false, sourceLabelForProtocolItem: () => "token-listings",
+    upsertEvent: async (...args) => { calls.push(args); return { skipped: false }; },
+  });
+  const item = { kind: "token-listing", txid: id(1) };
+  await persist({}, [{ item }], { restoreIdentity: identities });
+  await persist({}, [{ item }]);
+  assert.equal(calls[0][3].restoreIdentity, identities);
+  assert.equal(calls[1].length, 3, "every other caller writes events exactly as before");
+
+  const upsert = /^async function upsertEvent\([\s\S]*?^\}/mu.exec(source)[0];
+  assert.match(upsert, /restoreIdentity\s*\? takePriorPendingEventIdentity\(restoreIdentity, eventKey, status\)\s*: null/u);
+  assert.match(upsert, /INSERT INTO proof_indexer\.events \(\s*event_id,\s*created_at,\s*network,/u);
+  assert.match(upsert, /COALESCE\(\s*\$19::bigint,\s*nextval\(pg_get_serial_sequence\('proof_indexer\.events', 'event_id'\)\)\s*\),\s*COALESCE\(\$20::timestamptz, now\(\)\),\s*\$1,/u);
+  assert.match(upsert, /priorIdentity\?\.eventId \?\? null,\s*priorIdentity\?\.createdAt \?\? null,\s*\],/u);
+  assert.doesNotMatch(/ON CONFLICT \(network, event_key\)[\s\S]*?RETURNING/u.exec(upsert)[0], /event_id =|created_at =/u,
+    "a conflicting row keeps its own identity");
+  const stage = /^async function persistExactWorkQ16PendingWitness\([\s\S]*?^\}/mu.exec(source)[0];
+  assert.match(stage, /priorPendingEventIdentity\.set\(prior\.eventKey, prior\)/u);
+  assert.equal(stage.match(/\{ restoreIdentity: priorPendingEventIdentity \}/gu)?.length, 2);
+  assert.ok(stage.indexOf("clearWorkQ16PendingStageDecision(client, decision.txid)") <
+    stage.indexOf("{ restoreIdentity: priorPendingEventIdentity }"));
+});
