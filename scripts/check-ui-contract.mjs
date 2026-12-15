@@ -1911,10 +1911,11 @@ expect(
 );
 expect(
   "confirmed and pending Browser pages retain one static iframe renderer by default",
-  /function BrowserPageFrame\(\{ page \}: \{ page: BrowserPage \}\)/.test(app) &&
-    /sandbox=""[\s\S]{0,100}srcDoc=\{browserStaticDocument\(page\.html\)\}/.test(app) &&
+  /function BrowserPageFrame\(\{ page, referenceImages \}: \{/.test(app) &&
+    /const html = useMemo\(\(\) => browserStaticDocument\(page\.html, referenceImages\), \[page\.html, referenceImages\]\);/.test(app) &&
+    /sandbox=""[\s\S]{0,100}srcDoc=\{html\}/.test(app) &&
     (app.match(/<BrowserPageFrame\b/g) || []).length === 2 &&
-    /activeRuntime \? <iframe/.test(browserWindow) && /: renderStaticPage\(displayedPage\)/.test(browserWindow) &&
+    /activeRuntime \? <iframe/.test(browserWindow) && /: renderStaticPage\(displayedPage, verifiedImages\)/.test(browserWindow) &&
     !/<ConfirmedBrowserPageFrame\b/.test(app),
 );
 expect(
@@ -2071,7 +2072,7 @@ expect(
 );
 expect(
   "Browser static document CSP blocks scripts and rendered-page capabilities",
-  /function browserStaticDocument\(html: string\)[\s\S]*script-src 'none'/.test(
+  /function browserStaticDocument\(html: string, referenceImages\?: ReadonlyMap<string, BrowserImageDataUrl>\)[\s\S]*script-src 'none'/.test(
     app,
   ) &&
     /connect-src 'none'/.test(app) &&
@@ -3965,7 +3966,7 @@ expect("marketplace review retains explicit two-stage signing and fail-closed ti
   /typeof spent.spent !== "boolean"/.test(app) &&
   /marketplaceTerms\(current\) !== marketplaceTerms\(listing\)/.test(app) &&
   /walletSpendProofs: marketplace \? \(BigInt\(evidence.totalSpendProofs\) - BigInt\(foreignInput\?\.proofs \?\? "0"\) - returnedWalletProofs\)/.test(app) &&
-  /const signature = await sign\(\);[\s\S]*context.assertCurrent\(\)/.test(app));
+  /context\.assertCurrent\(\);\s*const signature = await sign\(signingStage\.stage\);\s*context\.assertCurrent\(\);/.test(app));
 
 
 if (failures.length) {
