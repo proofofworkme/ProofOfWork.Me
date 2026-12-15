@@ -749,6 +749,47 @@ Release verification must compare the two floor responses and Growth at one
 checkpoint, then inspect the rendered homepage, Growth, and standalone and
 embedded consumers. Production publication remains pending.
 
+## UI staging working-file cleanup — 2026-12-15
+
+The UI host cannot admit another release as it stands. On 2026-12-15 the root
+disk had 9.48 GB free against the 8 GiB plus 64 MiB floor, and
+`/var/tmp/proofofwork-deploy` held 7.56 GB of its 8 GiB budget. The last
+release plan needed about 1.39 GB of root space and 1.28 GB of staging.
+
+`deploy/ui-retention/scratch_working_files.py` repeats the cleanup the owner
+approved on 2026-12-11, as a reviewed file with a fixed scope. It covers the
+source checkouts and surface bundles of `dfc6a98a4de6-20261211T041635Z` and
+`bffb1db58e8a-20261210T095302Z`, which are neither live nor rollback. It
+removes working files only. Every folder, each checkout's `.git` data, files
+with `receipt` in their path, and all sibling receipts, plans and timestamp
+records stay. The managed archives and rollback roots of both releases are
+outside its reach and remain under the 12 December hold.
+
+`inventory` and `check` only read. `apply` removes, after all of these pass
+under the deployment lock:
+
+- The installed retention controller verifies the live and rollback releases
+  (`0b5182fbb954` over `a2f7de9792d6`) before and after, and the lifecycle
+  state is complete with nothing pending.
+- No target is individually held, and no process, unit, configuration file or
+  web-root link names one.
+- Each checkout is at its pinned commit and tree, its tracked files equal that
+  tree, and its `node_modules` matches the dependency fingerprint recorded in
+  the release manifest.
+- Each surface file equals the member of the same path in the managed release
+  archive kept on the host, and hard links stay inside the bundle.
+- Each tree matches its pinned content hash, entry count and root inode, and
+  its stream receipt.
+
+The run writes its metadata, an intent, per-tree progress and a completion
+receipt under `cleanup-evidence/ui-scratch-working-files-20261215-two-releases-v1`
+and refuses to run again once that folder exists. The read-only inventory on
+2026-12-15 measured 729,538,560 bytes to free. Checkout files can be restored
+on the host with `git checkout -- .` and `npm ci`; surface files can be
+restored from the managed archive. Original inodes and change times are not
+restorable. Running `check` or `apply` on the host needs an owner decision at
+action time. Offline test: `python3 -I -B deploy/ui-retention/check-scratch-working-files.test.py`.
+
 ## Publication forecast for the 0b5182fbb954 rollback pair — 2026-12-15
 
 The live pair is release `0b5182fbb954-20261212T022750Z` over rollback
