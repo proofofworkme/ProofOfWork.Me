@@ -83,6 +83,22 @@ class WalletPreservationStorageTests(unittest.TestCase):
         forecast.update(releaseId='successor', wouldRetire=[])
         self.assertEqual(S.wallet_retirement_paths(self.plan, self.layout), [])
 
+    def test_next_ordinary_rotation_retires_only_the_a2f7_group_outside_the_hold(self):
+        live, outgoing = '0b5182fbb954-20261212T022750Z', S.WALLET_PRESERVATION_RELEASE
+        del self.plan['walletPublicationPreservation']
+        forecast = self.plan['privateStageRetention']['forecast']
+        group = sorted(S.wallet_preservation_group(self.layout, outgoing, live))
+        forecast.update(releaseId='abcdefabcdef-20261231T090000Z', wouldRetire=group,
+                        previousPair={'current': live, 'previous': outgoing})
+        self.assertTrue(S.reviewed_forecast(forecast))
+        self.assertEqual(S.wallet_retirement_paths(self.plan, self.layout), group)
+        self.assertTrue(set(group).isdisjoint(S.wallet_preservation_paths(self.layout)))
+        self.assertEqual(S.REVIEWED_RETIRED_PAIRS[-1], (live, outgoing))
+        for held in sorted(S.wallet_preservation_paths(self.layout)):
+            with self.subTest(held=held):
+                self.assertFalse(S.reviewed_forecast({**forecast, 'wouldRetire': sorted(group + [held])}))
+        self.assertFalse(S.reviewed_forecast({**forecast, 'previousPair': {'current': 'abcdefabcdef-20261231T090000Z', 'previous': live}}))
+
     def test_wrong_pair_and_forecast_receipt_fail(self):
         for target, key in (
             (self.plan['protected']['previous']['fields'], 'release_id'),

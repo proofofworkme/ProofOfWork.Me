@@ -150,7 +150,11 @@ class PublicationAdmission(unittest.TestCase):
         self.assert_exact_rotation('bffb1db58e8a-20261210T095302Z', 'd15ad994f8f7-20261208T221957Z')
 
     def test_checkpointed_floor_publication_forecasts_only_the_exact_dfc6_bffb_rotation(self):
-        current, previous = 'dfc6a98a4de6-20261211T041635Z', 'bffb1db58e8a-20261210T095302Z'
+        # The 12 December hold keeps this pair's files, so the storage writer refuses to act on them.
+        self.assert_exact_rotation('dfc6a98a4de6-20261211T041635Z', 'bffb1db58e8a-20261210T095302Z', held=True)
+
+    def test_signing_hint_publication_forecasts_only_the_exact_0b51_a2f7_rotation(self):
+        current, previous = '0b5182fbb954-20261212T022750Z', 'a2f7de9792d6-20261211T202413Z'
         self.assert_exact_rotation(current, previous)
         self.assertLessEqual((HERE / 'publication_admission.py').stat().st_size, 16_384)
         storage = runpy.run_path(str(HERE.parent / 'audit30/ui-storage.py'))
@@ -158,7 +162,7 @@ class PublicationAdmission(unittest.TestCase):
             self.assertEqual(pairs[-1], (current, previous))
             self.assertFalse(any(prior == current for _, prior in pairs))
 
-    def assert_exact_rotation(self, current, previous):
+    def assert_exact_rotation(self, current, previous, held=False):
         observed = retired_observation()
         base = A['RETIREMENT_BASE']
         pair = {'current': current, 'previous': previous}
@@ -171,7 +175,11 @@ class PublicationAdmission(unittest.TestCase):
         rule.update(previousPair=pair, wouldRetire=paths, releaseId='abcdefabcdef-20261231T090000Z')
 
         self.assert_successor_forecast(observed)
-        self.assert_storage_retired_scope(observed)
+        if held:
+            with self.assertRaisesRegex(ValueError, 'intersects the preserved fallback'):
+                self.assert_storage_retired_scope(observed)
+        else:
+            self.assert_storage_retired_scope(observed)
 
         # Even a self-consistent plan for the reversed pair is outside this scope.
         wrong_archive = base + '/releases/proofofwork-ui-release-' + current + '.tgz'

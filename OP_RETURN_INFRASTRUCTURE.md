@@ -749,6 +749,29 @@ Release verification must compare the two floor responses and Growth at one
 checkpoint, then inspect the rendered homepage, Growth, and standalone and
 embedded consumers. Production publication remains pending.
 
+## Publication forecast for the 0b5182fbb954 rollback pair — 2026-12-15
+
+The live pair is release `0b5182fbb954-20261212T022750Z` over rollback
+`a2f7de9792d6-20261211T202413Z`. On 2026-12-15 the owner chose the ordinary
+rotation for the next publication: it retires the outgoing rollback's archive
+group (`proofofwork-ui-release-a2f7de9792d6-20261211T202413Z.tgz` with its
+`.sha256` and `.provenance`) and the rollback root
+`proofofwork-www-pre-0b5182fbb954-20261212T022750Z`. This candidate adds exactly
+this ordered pair to `deploy/audit30/ui-storage.py` and
+`deploy/publish/publication_admission.py`. The successor storage writer SHA-256
+is `7cfaeb9911ef8cb8cf8099f29c1d1528086230d727bc4a9db4b2516c774d85b6`;
+`deploy/audit30/ui-release-policy.py` admits it and keeps every historical
+writer hash.
+
+The 12 December preservation hold is unchanged. The `bffb1db58e8a` and
+`dfc6a98a4de6` archive groups and the rollback roots
+`proofofwork-www-pre-dfc6a98a4de6-20261211T041635Z` and
+`proofofwork-www-pre-a2f7de9792d6-20261211T202413Z` stay on the host, and a
+forecast that names any of them is refused. The four retired paths are
+disjoint from the hold. As before, this is not installation or deletion
+authority: the installed retention package must be upgraded first, and the
+retirement needs an owner decision at action time.
+
 ## Publication forecast for the dfc6a98a4de6 rollout — 2026-12-11
 
 The authorized predecessor pair is `dfc6a98a4de6-20261211T041635Z` with

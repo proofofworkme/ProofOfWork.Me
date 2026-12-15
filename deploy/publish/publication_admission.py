@@ -26,7 +26,6 @@ REVIEWED_RETIRED_PAIRS = (
     ('a4d2d88cd0b0-20261117T045327Z', '1996225ce530-20261116T190348Z'),
     # Exact Boost successor forecast; installation is not deletion authority.
     ('9f18a0ce7032-20261118T004519Z', 'a4d2d88cd0b0-20261117T045327Z'),
-    # Expanded Liquidity publication forecast for this predecessor pair only.
     ('2084747c3f8c-20261118T181547Z', '9f18a0ce7032-20261118T004519Z'),
     ('9b202c66062b-20261204T223002Z', '2084747c3f8c-20261118T181547Z'),
     ('11996fcd6b07-20261206T010816Z', '9b202c66062b-20261204T223002Z'),
@@ -35,6 +34,7 @@ REVIEWED_RETIRED_PAIRS = (
     ('d15ad994f8f7-20261208T221957Z', '5eb858da501b-20261208T004545Z'),
     ('bffb1db58e8a-20261210T095302Z', 'd15ad994f8f7-20261208T221957Z'),
     ('dfc6a98a4de6-20261211T041635Z', 'bffb1db58e8a-20261210T095302Z'),
+    ('0b5182fbb954-20261212T022750Z', 'a2f7de9792d6-20261211T202413Z'),
 )
 RETIREMENT_BASE = '/var/backups/proofofwork-ui'
 RETIREMENT_EVIDENCE = RETIREMENT_BASE + '/cleanup-evidence/older-backup-retirement-6fd05dc1e04e'
