@@ -27,7 +27,7 @@ function visit(node) {
   ts.forEachChild(node, visit);
 }
 visit(ast);
-const selected = ["psbtUnsignedTransactionIntent", "rawUnsignedTransactionIntent", "assertSignedTransactionIntent", "ownerOutputEvidenceFromPreparedPayment", "walletSigningStageText", "signAndBroadcastPsbtDetailed", "reviewAndSendAction"];
+const selected = ["psbtUnsignedTransactionIntent", "rawUnsignedTransactionIntent", "assertSignedTransactionIntent", "ownerOutputEvidenceFromPreparedPayment", "walletSigningStageText", "walletSigningStageReporter", "signAndBroadcastPsbtDetailed", "reviewAndSendAction"];
 const compiled = ts.transpileModule(selected.map(name => functions.get(name)).join("\n"), { compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 } }).outputText;
 const owner = createOwnerOutputCommitmentFixture({ spendPath: "p2wpkh" }).ownerAddress;
 const recipients = [
@@ -36,7 +36,7 @@ const recipients = [
 ];
 const payload = buildWorkBatchPayload(recipients);
 
-function fixture({ contextChanges = false, unknown = false, weakSignature = false, changeAfterFinalPreflight = false, retainSignedReceipt = true, failFinalFunding = false } = {}) {
+function fixture({ contextChanges = false, unknown = false, weakSignature = false, changeAfterFinalPreflight = false, retainSignedReceipt = true, failFinalFunding = false, walletStalls = false } = {}) {
   const storageValues = new Map();
   const storage = { getItem: key => storageValues.get(key) ?? null, setItem: (key, value) => storageValues.set(key, value) };
   const funding = new bitcoin.Transaction();
@@ -50,11 +50,14 @@ function fixture({ contextChanges = false, unknown = false, weakSignature = fals
   psbt.addOutput({ address: owner, value: 18000n });
   const prepared = { psbtHex: psbt.toHex(), inputCount: 1, feeSats: 1454, changeSats: 18000, dustFeeSats: 0, strictOwnerOutputCommitment: true };
   let current = true, signCalls = 0, broadcastCalls = 0, ownerChecks = 0;
-  const receiptStages = [], preflights = [], statuses = [], events = [];
+  const receiptStages = [], preflights = [], statuses = [], events = [], timers = [];
   let fundingReads = 0;
   const actionReviewResolverRef = { current: null };
   const wallet = { signPsbt: async (hex, options) => {
-    signCalls++; events.push("provider-request:" + statuses.at(-1)); assert.equal(options.toSignInputs[0].sighashTypes[0], bitcoin.Transaction.SIGHASH_ALL);
+    signCalls++; events.push("provider-request:" + statuses.at(-1));
+    // A stalled wallet outlasts the delay while the request is still open.
+    if (walletStalls) for (const timer of timers.filter(item => !item.cleared && !item.fired)) { timer.fired = true; timer.run(); }
+    assert.equal(options.toSignInputs[0].sighashTypes[0], bitcoin.Transaction.SIGHASH_ALL);
     const signed = signOwnerOutputCommitmentPsbt(hex, { spendPath: "p2wpkh", hashType: weakSignature ? 2 : 1 });
     if (contextChanges) current = false;
     return signed;
@@ -62,6 +65,8 @@ function fixture({ contextChanges = false, unknown = false, weakSignature = fals
   const context = vm.createContext({
     ...paymentReview, ...recovery, bitcoin, Buffer, verifyOwnerOutputCommitment,
     address: owner, network: "livenet", feeRate: 1, localStorage: storage, actionReviewResolverRef,
+    setTimeout: (run, delayMs) => timers.push({ run, delayMs, cleared: false, fired: false }),
+    clearTimeout: id => { if (timers[id - 1]) timers[id - 1].cleared = true; },
     actionInFlightRef: { current: false }, actionReturnFocusRef: { current: null },
     bitcoinNetwork: () => bitcoin.networks.bitcoin, networkLabel: () => "Mainnet",
     bytesToHex: bytes => Buffer.from(bytes).toString("hex"),
@@ -94,7 +99,7 @@ function fixture({ contextChanges = false, unknown = false, weakSignature = fals
       batchRecovery.assertNoUnresolvedWorkBatch(storage, owner, ownTxid);
     },
   });
-  return { run, storage, preflights, receiptStages, statuses, events, counts: () => ({ signCalls, broadcastCalls }) };
+  return { run, storage, preflights, receiptStages, statuses, events, timers, counts: () => ({ signCalls, broadcastCalls }) };
 }
 
 test("an exact ALL-signed batch retains its receipt before revalidation and exempts only itself", async () => {
@@ -147,6 +152,22 @@ test("the wallet prompt is shown only during the provider request and relay only
   ]);
   assert.deepEqual(value.events, ["provider-request:" + WAITING, "relay:" + BROADCASTING]);
   assert.equal(value.statuses.filter(text => text === WAITING).length, 1);
+});
+const STUCK_HINT = " If the UniSat window is stuck loading or Sign is greyed out, close it, lock and unlock UniSat, then try again.";
+test("a wallet request that outlasts the delay adds the stuck-window hint once and leaves no timer behind", async () => {
+  const value = fixture({ walletStalls: true });
+  await value.run();
+  assert.deepEqual(value.timers.map(timer => timer.delayMs), [20000]);
+  assert.deepEqual(value.statuses.slice(-5, -3), [WAITING, WAITING + STUCK_HINT]);
+  assert.equal(value.statuses.filter(text => text.includes(STUCK_HINT)).length, 1);
+  assert.equal(value.statuses.at(-1), BROADCASTING);
+  const quick = fixture();
+  await quick.run();
+  assert.deepEqual(quick.timers.map(timer => [timer.cleared, timer.fired]), [[true, false]]);
+  assert.equal(quick.statuses.some(text => text.includes(STUCK_HINT)), false);
+  const failed = fixture({ weakSignature: true });
+  await assert.rejects(failed.run(), /committing all reviewed outputs/);
+  assert.equal(failed.timers.every(timer => timer.cleared), true);
 });
 for (const retainSignedReceipt of [true, false]) {
   test(`failed post-sign checks acknowledge the signature and never show broadcasting (retained receipt: ${retainSignedReceipt})`, async () => {

@@ -16,7 +16,8 @@
     "server/db/work-batch-reader.test.mjs",
     "server/db/work-mail-batch-reader.test.mjs",
     "server/http/responses.test.mjs",
-    "scripts/check-pending-discovery-worker.test.mjs"
+    "scripts/check-pending-discovery-worker.test.mjs",
+    "src/features/work-batch/workBatchSigning.test.mjs"
   ],
   "reviews": [
     {
@@ -59,7 +60,7 @@
         "local-signing"
       ],
       "disposition": "compatible",
-      "reason": "WORK transfers use fresh readiness before local signing and repeat forced checks at broadcast. Admission, recorded events, pending verification, confirmation and replay use the existing rules and data. The wallet query preserves the position, transaction status and block hash checks, so alternate-branch and historical records retain their existing treatment. Summary builds now also time the steps inside the activity and token summary reads, using the existing private phase observer; ordinary reads log nothing new and no result or failure changes. The reviewed one-file node update also accepts the observer source and the shared response writer. The summary token read now starts its Q16 readiness call before its table reads so the audit overlaps them; the precision step's own call, its fingerprint, expiry and exact-checkpoint fences, and every result and refusal are unchanged. The pending WORK stage still clears and rewrites its events in one transaction, and a pending event that is written back now keeps the id and creation time it had, so an unchanged pending set no longer changes the public Log fingerprint or forces a summary rebuild at the same height. Status, validity, event time and payload remain in the fingerprint, and confirmed events are written as before.",
+      "reason": "WORK transfers use fresh readiness before local signing and repeat forced checks at broadcast. Admission, recorded events, pending verification, confirmation and replay use the existing rules and data. The wallet query preserves the position, transaction status and block hash checks, so alternate-branch and historical records retain their existing treatment. Summary builds now also time the steps inside the activity and token summary reads, using the existing private phase observer; ordinary reads log nothing new and no result or failure changes. The reviewed one-file node update also accepts the observer source and the shared response writer. The summary token read now starts its Q16 readiness call before its table reads so the audit overlaps them; the precision step's own call, its fingerprint, expiry and exact-checkpoint fences, and every result and refusal are unchanged. The pending WORK stage still clears and rewrites its events in one transaction, and a pending event that is written back now keeps the id and creation time it had, so an unchanged pending set no longer changes the public Log fingerprint or forces a summary rebuild at the same height. Status, validity, event time and payload remain in the fingerprint, and confirmed events are written as before. While a signature request stays open in UniSat for 20 seconds, the status line adds a hint to close the window, lock and unlock UniSat, and retry. The hint is status text only; the request, the checks around it and the broadcast are unchanged.",
       "evidence": [
         "scripts/check-wallet-display-query.test.mjs",
         "scripts/check-ui-contract.mjs",
@@ -70,7 +71,8 @@
         "scripts/check-canonical-performance-observation.test.mjs",
         "deploy/amo-forward-activation/check-helper-update-node.test.py",
         "scripts/check-summary-precision-readiness-overlap.test.mjs",
-        "scripts/check-pending-discovery-worker.test.mjs"
+        "scripts/check-pending-discovery-worker.test.mjs",
+        "src/features/work-batch/workBatchSigning.test.mjs"
       ]
     },
     {

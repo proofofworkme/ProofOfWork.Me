@@ -154,6 +154,7 @@ test("the actual reviewed action revalidates confirmed ID ownership before signi
       psbtUnsignedTransactionIntent: () => ({}),
       assertTransactionIntentDoesNotSpendReservedListingAnchors: async () => {},
       setStatus() {}, networkLabel: () => "Mainnet",
+      walletSigningStageReporter: () => ({ stage() {}, stop() {} }),
       setActionReview: () => queueMicrotask(() => actionReviewResolverRef.current(true)),
       ensureWalletNetwork: async () => {}, assertActiveWalletAddress: async () => {},
       fetchAddressApiUtxos: async () => [{ txid: "funding", vout: 0, value: 10000, status: { confirmed: true } }],

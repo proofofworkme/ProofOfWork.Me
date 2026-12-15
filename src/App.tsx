@@ -22234,17 +22234,50 @@ type WalletSigningStage =
 function walletSigningStageText(
   kind: "seller-authorization" | "transaction",
   stage: WalletSigningStage,
+  stuck = false,
 ) {
+  // Shown only after the wallet has held the request for a while: its window
+  // can stay on a spinner or keep Sign disabled when its own lookups fail.
+  const stuckHint = stuck
+    ? " If the UniSat window is stuck loading or Sign is greyed out, close it, lock and unlock UniSat, then try again."
+    : "";
   if (kind === "seller-authorization") {
     if (stage === "pre-sign-check") return "Checking the sale ticket before the seller authorization…";
-    if (stage === "wallet-request") return "Waiting for UniSat: seller authorization signature…";
+    if (stage === "wallet-request") return "Waiting for UniSat: seller authorization signature…" + stuckHint;
     return "Seller authorization received. Verifying it before the seal publication…";
   }
   if (stage === "pre-sign-check") return "Checking reserved outputs before opening UniSat…";
-  if (stage === "wallet-request") return "Waiting for UniSat: transaction signature…";
+  if (stage === "wallet-request") return "Waiting for UniSat: transaction signature…" + stuckHint;
   if (stage === "signature-returned") return "Signature received. Verifying the signed transaction…";
   if (stage === "final-checks") return "Signature received. Rechecking current registry, balances, and confirmed funding…";
   return "Final checks passed. Broadcasting…";
+}
+
+// Reports each signing stage, and adds the stuck-window hint if the wallet
+// request is still outstanding after the delay. Call stop() when signing ends.
+function walletSigningStageReporter(
+  kind: "seller-authorization" | "transaction",
+  report: (text: string) => void,
+) {
+  const stuckHintDelayMs = 20_000;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const stop = () => {
+    if (timer !== undefined) clearTimeout(timer);
+    timer = undefined;
+  };
+  return {
+    stage: (stage: WalletSigningStage) => {
+      stop();
+      report(walletSigningStageText(kind, stage));
+      if (stage === "wallet-request") {
+        timer = setTimeout(() => {
+          timer = undefined;
+          report(walletSigningStageText(kind, stage, true));
+        }, stuckHintDelayMs);
+      }
+    },
+    stop,
+  };
 }
 
 async function signAndBroadcastPsbtDetailed({
@@ -24776,6 +24809,7 @@ export default function App() {
     actionInFlightRef.current = true;
     let attempted: ActionReceipt | undefined;
     let relayAttempted = false;
+    const signingStage = walletSigningStageReporter("transaction", text => setStatus({ tone: "idle", text }));
     try {
       context.assertCurrent();
       const receipts = readActionReceipts(localStorage);
@@ -24841,7 +24875,7 @@ export default function App() {
         onBroadcastAttempt: txid => { context.assertCurrent(); if (!attempted || attempted.txid !== txid) retainAttempt(txid); },
         onStage: stage => {
           if (stage === "relay") relayAttempted = true;
-          setStatus({ tone: "idle", text: walletSigningStageText("transaction", stage) });
+          signingStage.stage(stage);
         },
       });
       if (attempted) {
@@ -24854,7 +24888,7 @@ export default function App() {
       if (attempted && !relayAttempted) throw new Error(`Final checks stopped before relay; this page did not broadcast ${attempted.txid}. Run a status check before retrying. Task and recovery evidence retained. ${errorMessage(error, "")}`);
       if (attempted) throw new Error(`Broadcast outcome requires a status check for ${attempted.txid}. Task and recovery evidence retained. ${errorMessage(error, "")}`);
       throw error;
-    } finally { actionInFlightRef.current = false; }
+    } finally { signingStage.stop(); actionInFlightRef.current = false; }
   }
   function marketplaceTerms(listing: PowIdListing | PowTokenListing) {
     return JSON.stringify([listing.listingId, listing.network, listing.confirmed,
@@ -24904,6 +24938,7 @@ export default function App() {
     context.assertCurrent();
     if (actionInFlightRef.current) throw new Error("Finish the current transaction review first.");
     actionInFlightRef.current = true;
+    const signingStage = walletSigningStageReporter("seller-authorization", text => setStatus({ tone: "idle", text }));
     try {
       const receipts = readActionReceipts(localStorage);
       if (receipts.some(item => item.address === address && item.network === network && (item.status === "unknown" || item.status === "pending" && item.key === "marketplace:" + listing.listingId))) throw new Error("An earlier transaction needs a status check before sealing. Use Transaction recovery.");
@@ -24924,10 +24959,10 @@ export default function App() {
       await revalidateMarketplaceListing(listing, kind);
       await admission?.();
       context.assertCurrent();
-      const signature = await sign(stage => setStatus({ tone: "idle", text: walletSigningStageText("seller-authorization", stage) }));
+      const signature = await sign(signingStage.stage);
       context.assertCurrent();
       return signature;
-    } finally { actionInFlightRef.current = false; }
+    } finally { signingStage.stop(); actionInFlightRef.current = false; }
   }
   async function reviewAndSendMarketplace({ prepared, title, fields, payload, registry, context,
     payments, labels, listing, kind, revalidate, explanation }: {
