@@ -2,6 +2,7 @@
 """Actual temporary-filesystem fixtures: corruption, holds, pointers and partial work."""
 import hashlib
 import fcntl
+import gzip
 import importlib.machinery
 import importlib.util
 import json
@@ -11,6 +12,8 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import time
+import types
 import unittest
 from unittest.mock import patch
 
@@ -18,164 +21,149 @@ def load(name,filename):
     loader=importlib.machinery.SourceFileLoader(name,str(Path(__file__).with_name(filename)));spec=importlib.util.spec_from_loader(name,loader);m=importlib.util.module_from_spec(spec);loader.exec_module(m);return m
 S=load('audit30_storage_test','ui-storage.py');P=load('audit30_policy_test','ui-release-policy.py')
 
-class HistoricalBootObservationTests(unittest.TestCase):
+class BootLogRotationTests(unittest.TestCase):
+    """The guard after a daemon reload has dropped the savelog exit status."""
+    command = ('{ path=/usr/bin/savelog ; argv[]=/usr/bin/savelog -m640 -q -p -n -c 5 /var/log/dmesg ; '
+               'ignore_errors=yes ; ')
+    cleared = command + 'start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }'
+
     def setUp(self):
-        boot = '11111111-2222-4333-8444-555555555555'
-        invocation = '2'*32
-        command = '{ path=/usr/bin/savelog ; argv[]=/usr/bin/savelog -m640 -q -p -n -c 5 /var/log/dmesg ; ignore_errors=yes ; '
-        discarded = command + 'start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }'
-        start, end = 1800000000000000, 1800000003500000
-        start_time, main_time, end_time = ('Fri 2027-01-15 08:00:00 UTC', 'Fri 2027-01-15 08:00:02 UTC',
-                                           'Fri 2027-01-15 08:00:03 UTC')
-        recorded = command + f'start_time=[{start_time}] ; stop_time=[{main_time}] ; pid=800 ; code=exited ; status=0 }}'
-        settings = ('Result=success\nExecMainStartTimestampMonotonic=15419109\nExecMainStatus=0\n'
-                    f'ExecStartPre={discarded}\nLoadState=loaded\nFragmentPath=/usr/lib/systemd/system/dmesg.service\n'
-                    'DropInPaths=\nNeedDaemonReload=no\nInvocationID='+invocation+'\n')
-        observation = (f'ExecMainStartTimestamp={main_time}\nExecMainExitTimestamp={end_time}\nExecStartPre={discarded}\n'
-                       f'StateChangeTimestamp={end_time}\nInactiveExitTimestamp={start_time}\nActiveEnterTimestamp={start_time}\n')
-        held = ''.join(f'/var/log/{name} {700+i} 2027-01-15 08:00:02.010000000 +0000 2027-01-15 08:00:02.000000000 +0000\n'
-                       for i,name in enumerate(('dmesg','dmesg.0','dmesg.1.gz','dmesg.2.gz')))
-        journal = []
-        for i,(message, message_id) in enumerate((
-                ('Started dmesg.service - Save initial kernel messages after boot.', '39f53479d3a045ac8e11786248231fbf'),
-                ('dmesg.service: Deactivated successfully.', '7ad2d189f7e94e70a38c781354912448'))):
-            journal.append({'MESSAGE':message, 'MESSAGE_ID':message_id, '_PID':'1', '_UID':'0', '_COMM':'systemd',
-                            '_EXE':'/usr/lib/systemd/systemd','UNIT':'dmesg.service','INVOCATION_ID':invocation,
-                            '_SYSTEMD_UNIT':'init.scope', '_BOOT_ID':boot.replace('-',''), '__CURSOR':'cursor'+str(i),
-                            '_MONOTONIC_TIMESTAMP':str(12000000+3500000*i), '__MONOTONIC_TIMESTAMP':str(12000000+3500000*i),
-                            '_SOURCE_REALTIME_TIMESTAMP':str(start+3500000*i-1),'__REALTIME_TIMESTAMP':str(start+3500000*i+5)})
-        times = f't {start}\nt {end}\n'
-        self.evidence = dict(settings=settings, observation=observation, held=held, times=times,
-                             boot=boot+'\n', journal=''.join(json.dumps(row)+'\n' for row in journal))
-        captured = observation.replace(discarded,recorded) + held + boot+'\n'
-        canonical = json.dumps(journal,sort_keys=True,separators=(',',':')).encode()+b'\n'
-        pins = dict(boot=boot, startedUs=start, endedUs=end, mainStartMonotonic='15419109',
-                    captureSha256=hashlib.sha256(captured.encode()).hexdigest(),
-                    journalSha256=hashlib.sha256(canonical).hexdigest(),recordedPre=recorded)
-        patcher = patch.object(S,'HISTORICAL_BOOT_LOG',pins)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name); self.logs = self.base/'var/log'; self.logs.mkdir(parents=True)
+        self.shims = self.base/'shims'; self.shims.mkdir()
+        now = time.time_ns()
+        for age, name in enumerate((*S.BOOT_LOG_NAMES, 'dmesg.3.gz'), 1):
+            path = self.logs/name; raw = name.encode()*50
+            path.write_bytes(gzip.compress(raw) if name.endswith('.gz') else raw)
+            path.chmod(0o640); os.utime(path, ns=(now-age*10**11, now-age*10**11))
+        self.tick()
 
-    def observe(self, *, prefix=None, **changes):
-        evidence = dict(self.evidence, **changes)
-        observed = []
+    @staticmethod
+    def tick():
+        time.sleep(.02)  # File times come from the kernel's coarser clock.
 
-        def query(args, **kwargs):
-            executable = Path(args[0]).name
-            if executable == 'systemctl':
-                key = 'settings' if '--property=LoadState' in args else 'observation'
-            else:
-                key = {'busctl': 'times', 'stat': 'held', 'journalctl': 'journal'}[executable]
-            observed.append(key)
-            data = evidence[key]
-            return data if kwargs.get('text') or kwargs.get('encoding') else data.encode()
+    def service_run(self, pre):
+        """One dmesg.service run: the pre-command, then the new kernel log."""
+        started = time.time_ns()//1000; self.tick()
+        result = pre(); self.tick()
+        with open(self.logs/'dmesg', 'r+b') as stream: stream.write(b'new kernel log')
+        (self.logs/'dmesg').chmod(0o640); self.tick()
+        self.interval = (started, time.time_ns()//1000); self.tick()
+        return result
 
-        def read_boot(path, *args, **kwargs):
-            self.assertEqual(path, Path('/proc/sys/kernel/random/boot_id'))
-            return evidence['boot']
+    def rotate(self):
+        log = self.logs
+        (log/'dmesg.2.gz').rename(log/'dmesg.3.gz'); (log/'dmesg.1.gz').rename(log/'dmesg.2.gz'); self.tick()
+        prior = (log/'dmesg.0').stat()
+        (log/'dmesg.0.gz').write_bytes(gzip.compress((log/'dmesg.0').read_bytes())); (log/'dmesg.0').unlink()
+        os.utime(log/'dmesg.0.gz', ns=(prior.st_atime_ns, prior.st_mtime_ns))
+        (log/'dmesg.0.gz').rename(log/'dmesg.1.gz'); (log/'dmesg.1.gz').chmod(0o640); self.tick()
+        (log/'dmesg.new').touch(mode=0o640); os.link(log/'dmesg', log/'dmesg.0')
+        (log/'dmesg.new').replace(log/'dmesg'); (log/'dmesg.0').chmod(0o640)
 
-        with patch.object(Path, 'read_text', read_boot), patch.object(S.subprocess, 'check_output', side_effect=query):
-            result = S.verify_boot_log_unit() if prefix is None else S.verify_boot_log_unit(prefix)
-        return result, observed
+    def observe(self, pre=None, **changes):
+        fields = dict(LoadState='loaded', FragmentPath='/usr/lib/systemd/system/dmesg.service', DropInPaths='',
+                      NeedDaemonReload='no', Result='success', ExecMainStatus='0',
+                      ExecMainStartTimestampMonotonic='7', ExecStartPre=pre or self.cleared, InvocationID='a'*32)
+        fields.update(changes)
+        settings = ''.join(key+'='+value+'\n' for key, value in fields.items())
+        times = 't %d\nt %d\n' % self.interval
+        with patch.object(S.subprocess, 'check_output', side_effect=[settings, times]):
+            return S.verify_boot_log_unit(self.base)
 
-    def change(self, field, before, after):
-        data = self.evidence[field]
-        self.assertIn(before, data, f'Fixture does not exercise {field}')
-        return {field: data.replace(before, after, 1)}
+    def refuse(self, pattern='one complete rotation', **changes):
+        with self.assertRaisesRegex(ValueError, pattern): self.observe(**changes)
 
-    def reject(self, **changes):
-        with self.assertRaises(ValueError):
-            self.observe(**changes)
+    def test_complete_rotation_outlasts_the_dropped_exit_status(self):
+        self.service_run(self.rotate)
+        started, ended = self.interval
+        for invocation in ('a'*32, 'b'*32):  # No run, boot or invocation is pinned.
+            self.assertEqual(self.observe(InvocationID=invocation), (started*1000, ended*1000+999))
 
-    def test_erased_success_requires_agreement_between_archived_and_live_observations(self):
-        interval = [int(line.split()[1])*1000 for line in self.evidence['times'].splitlines()]
-        interval[-1] += 999
-        result, calls = self.observe(prefix=Path('/'))
-        self.assertEqual(result, tuple(interval))
-        self.assertCountEqual(calls, ['settings','times','observation','held','journal'])
+    def test_dropped_status_still_needs_the_exact_service_and_success(self):
+        self.service_run(self.rotate)
+        for changes in (dict(LoadState='masked'), dict(FragmentPath='/etc/systemd/system/dmesg.service'),
+                        dict(DropInPaths='/etc/override'), dict(NeedDaemonReload='yes'), dict(Result='exit-code'),
+                        dict(ExecMainStatus='1'), dict(ExecMainStartTimestampMonotonic='0'),
+                        dict(pre=self.cleared.replace('-c 5', '-c 4')), dict(pre=self.cleared.replace('pid=0', 'pid=8')),
+                        dict(pre=self.cleared.replace('status=0/0', 'status=1/0'))):
+            with self.subTest(changes=changes): self.refuse('authority or execution', **changes)
 
-    def test_discarded_status_requires_original_host_and_erased_tuple(self):
-        self.reject(prefix=Path('/tmp/foreign-root'))
-        self.reject(boot='ffffffff-ffff-4fff-8fff-ffffffffffff\n')
-        for original, altered in [('code=(null)', 'code=exited'), ('pid=0', 'pid=8'),
-                                  ('-c 5', '-c 4'), ('status=0/0', 'status=1/0'),
-                                  ('DropInPaths=', 'DropInPaths=/etc/systemd/system/override.conf'),
-                                  ('NeedDaemonReload=no', 'NeedDaemonReload=yes'),
-                                  ('Result=success', 'Result=exit-code'), ('ExecMainStartTimestampMonotonic=15419109','ExecMainStartTimestampMonotonic=15419110')]:
-            with self.subTest(altered=altered):
-                self.reject(**self.change('settings',original,altered))
+    def test_recorded_exit_status_is_still_read_directly(self):
+        self.service_run(self.rotate)
+        failed = self.command + 'start_time=[Tue] ; stop_time=[Tue] ; pid=8 ; code=exited ; status=1 }'
+        self.refuse('authority or execution', pre=failed)
+        self.observe(pre=failed.replace('status=1', 'status=0'))
 
-    def test_second_systemctl_observation_and_dbus_interval_reject_drift(self):
-        fields={}
-        for name,value in [line.split('=',1) for line in self.evidence['observation'].splitlines()]:
-            if name == 'ExecStartPre':
-                fields[name] = value.replace('pid=0', 'pid=8')
-            elif name.startswith('Exec'):
-                fields[name] = '1'
-        for name,new in fields.items():
-            with self.subTest(name=name):
-                old = next(line for line in self.evidence['observation'].splitlines() if line.startswith(name+'='))
-                self.reject(**self.change('observation',old,name+'='+new))
-        for ix in [0,1]:
-            times = self.evidence['times'].splitlines()
-            val = int(times[ix].split()[1])
-            times[ix] = 't '+str(val+1)
-            with self.subTest(timestamp=ix):
-                self.reject(times='\n'.join(times)+'\n')
+    def test_run_without_rotation_refuses(self):
+        self.service_run(lambda: None)
+        self.refuse()
 
-    def test_held_file_observation_missing_reordered_or_changed_refuses(self):
-        lines = self.evidence['held'].splitlines()
-        self.assertEqual(len(lines),4)
-        for i in range(4):
-            with self.subTest(held=i):
-                self.reject(held='\n'.join(lines[:i]+lines[i+1:])+'\n')
-                self.reject(held='\n'.join(lines[:i]+[lines[i]+' altered']+lines[i+1:])+'\n')
-        self.reject(held='\n'.join(reversed(lines))+'\n')
+    def test_each_missing_replaced_or_linked_log_refuses(self):
+        self.service_run(self.rotate)
+        for name in S.BOOT_LOG_NAMES:
+            path = self.logs/name; aside = self.logs/'aside'
+            with self.subTest(name=name, change='missing'):
+                path.rename(aside); self.refuse('absent'); aside.rename(path)
+            self.setUp(); self.service_run(self.rotate); path = self.logs/name
+            with self.subTest(name=name, change='linked'):
+                os.link(path, self.logs/'second'); self.refuse()
+            self.setUp(); self.service_run(self.rotate); path = self.logs/name
+            with self.subTest(name=name, change='written later with its old time restored'):
+                before = path.stat(); path.write_bytes(b'x'*before.st_size)
+                os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns)); self.refuse()
+            self.setUp(); self.service_run(self.rotate)
 
-    def test_capture_and_journal_hashes_are_independent(self):
-        for field in ('captureSha256','journalSha256'):
-            with self.subTest(pin=field), patch.dict(S.HISTORICAL_BOOT_LOG,{field:'0'*64}):
-                self.reject()
+    def test_file_order_is_exact(self):
+        started, ended = 1000, 2000
+        def rows(changed=(1900, 1600, 1500, 1400), written=(1900, 900, 800, 700), **extra):
+            return [types.SimpleNamespace(**dict(dict(st_mode=0o100640, st_nlink=1, st_ctime_ns=c, st_mtime_ns=m), **extra))
+                    for c, m in zip(changed, written)]
+        S.verify_boot_log_rotation(rows(), started, ended)
+        for case in (rows(changed=(1900, 1500, 1600, 1400)), rows(changed=(1500, 1600, 1500, 1400)),
+                     rows(changed=(2001, 1600, 1500, 1400)), rows(changed=(1900, 1600, 1500, 999)),
+                     rows(written=(999, 900, 800, 700)), rows(written=(2001, 900, 800, 700)),
+                     rows(written=(1900, 1000, 800, 700)), rows(written=(1900, 800, 800, 700)),
+                     rows(written=(1900, 900, 700, 800)), rows(st_nlink=2), rows(st_mode=0o120777), rows()[:3], []):
+            with self.subTest(case=case), self.assertRaisesRegex(ValueError, 'one complete rotation'):
+                S.verify_boot_log_rotation(case, started, ended)
 
-    def test_held_inodes_ctimes_and_restored_mtimes_are_exact(self):
-        for i,row in enumerate(self.evidence['held'].splitlines()):
-            path,inode,rest = row.split(' ',2)
-            with self.subTest(held=path,drift='inode'):
-                self.reject(**self.change('held',row,path+' '+str(int(inode)+1)+' '+rest))
-            dates=rest.split(' +0000 ')
-            self.assertEqual(len(dates),2)
-            for label,pos in [('ctime',0),('mtime',1)]:
-                with self.subTest(held=path,drift=label):
-                    edited=list(dates)
-                    edited[pos]=edited[pos].replace('.', '.0', 1)
-                    self.reject(**self.change('held',row,path+' '+inode+' '+' +0000 '.join(edited)))
+    def test_recorded_host_runs_show_complete_rotations(self):
+        december_1 = S.BOOT_EXECUTION_COMPLETION_ATTESTATION
+        for run, logs in ((december_1['execution'], december_1['logs']),
+                          (S.BOOT_REEXECUTION_EXECUTION, S.BOOT_REEXECUTION_LOGS)):
+            rows = [types.SimpleNamespace(st_mode=r['mode'], st_nlink=r['nlink'], st_ctime_ns=r['ctimeNs'],
+                                          st_mtime_ns=r['mtimeNs']) for r in logs]
+            S.verify_boot_log_rotation(rows, run['startedUs']*1000, run['endedUs']*1000+999)
 
-    def test_second_command_cannot_bypass_current_invocation_identity(self):
-        inv = next(line for line in self.evidence['settings'].splitlines() if line.startswith('InvocationID='))
-        self.reject(**self.change('settings',inv,'InvocationID='+'f'*32))
+    @unittest.skipUnless(Path('/usr/bin/savelog').is_file() and shutil.which('gzip')
+                         and hashlib.sha256(Path('/usr/bin/savelog').read_bytes()).hexdigest()
+                         == S.BOOT_LOG_PINS['/usr/bin/savelog'],
+                         'needs the pinned savelog')
+    def test_pinned_savelog_passes_only_when_it_completes(self):
+        def savelog():
+            return subprocess.run(['/usr/bin/savelog', '-m640', '-q', '-p', '-n', '-c', '5', str(self.logs/'dmesg')],
+                                  env=dict(PATH=str(self.shims)+':/usr/bin:/bin'), capture_output=True).returncode
+        self.assertEqual(self.service_run(savelog), 0); self.observe()
+        kill = 'kill -9 $PPID'
+        for tool, body, status in (('ln', 'exit 1', 8), ('gzip', 'exit 1', 0), ('mv', 'exit 1', 0),
+                                   ('mv', kill, -9), ('gzip', kill, -9), ('ln', kill, -9),
+                                   ('ln', '/usr/bin/ln "$@"\n'+kill, -9)):
+            with self.subTest(tool=tool, body=body):
+                self.setUp()
+                shim = self.shims/tool; shim.write_text('#!/bin/sh\n'+body+'\n'); shim.chmod(0o755)
+                self.assertEqual(self.service_run(savelog), status)
+                self.refuse('one complete rotation|absent')
+        self.setUp(); (self.logs/'dmesg').write_bytes(b''); self.tick()
+        self.assertEqual(self.service_run(savelog), 0)  # An empty log is skipped, not rotated.
+        self.refuse()
 
-    def test_journal_requires_all_original_events_and_trusted_sender(self):
-        rows = [json.loads(line) for line in self.evidence['journal'].splitlines()]
-        self.assertEqual(len(rows),2)
-        def dump(items):
-            return ''.join(json.dumps(item,sort_keys=True,separators=(',',':'))+'\n' for item in items)
-        for label,changed in [('absent',[]),('missing',rows[1:]),('duplicate',rows+[rows[-1]]),
-                              ('reordered',list(reversed(rows)))]:
-            with self.subTest(log=label):
-                self.reject(journal=dump(changed))
-        for i,row in enumerate(rows):
-            for field in [field for field in ['_PID','_UID','_COMM','_EXE','_BOOT_ID','UNIT',
-                                              'INVOCATION_ID','__CURSOR','__REALTIME_TIMESTAMP',
-                                              '__MONOTONIC_TIMESTAMP','MESSAGE_ID','MESSAGE'] if field in row]:
-                with self.subTest(row=i,field=field):
-                    changed=list(rows);changed[i]=dict(row,**{field:row[field]+'X'})
-                    self.reject(journal=dump(changed))
 
-    def test_expired_journal_requires_exact_sealed_completion_and_live_capture(self):
+class ExpiredBootJournalTests(unittest.TestCase):
+    def test_expired_journal_requires_exact_sealed_completion(self):
         with tempfile.TemporaryDirectory() as directory:
             base = str(Path(directory)/'completion')
-            pin = dict(S.EXPIRED_BOOT_JOURNAL, base=base, invocation='2'*32,
-                       **{key:S.HISTORICAL_BOOT_LOG[key] for key in ('boot','captureSha256','journalSha256')})
+            pin = dict(S.EXPIRED_BOOT_JOURNAL, base=base)
             context = {'fixture':'exact completed context'}
             pin['context'] = S.digest(context)
             intent = {'operation':'complete-vps-cycle','configSha256':pin['config'],'context':context}
@@ -189,21 +177,18 @@ class HistoricalBootObservationTests(unittest.TestCase):
             raw = S.encoded(receipt)
             receipt_path.write_bytes(raw); receipt_path.chmod(0o600)
             pin['receipt'] = hashlib.sha256(raw).hexdigest()
+            verify = lambda: S.verify_expired_boot_journal(pin['invocation'])
             with patch.object(S,'EXPIRED_BOOT_JOURNAL',pin):
-                self.observe(journal='')
-                self.reject(journal='', **self.change('held','700','701'))
-                self.reject(journal='', **self.change('settings','InvocationID='+'2'*32,'InvocationID='+'3'*32))
-                # A surviving contradictory or partial journal never uses the attestation.
-                self.reject(journal=self.evidence['journal'].splitlines()[0]+'\n')
+                self.assertEqual(verify()['completionReceiptSha256'], pin['receipt'])
+                with self.assertRaises(ValueError): S.verify_expired_boot_journal('3'*32)
                 receipt_path.write_bytes(raw+b' ')
-                self.reject(journal='')
+                with self.assertRaises(ValueError): verify()
                 receipt_path.write_bytes(raw); receipt_path.chmod(0o666)
-                self.reject(journal='')
+                with self.assertRaises(ValueError): verify()
                 receipt_path.unlink(); receipt_path.symlink_to(intent_path)
-                self.reject(journal='')
+                with self.assertRaises(ValueError): verify()
                 receipt_path.unlink()
-                with self.assertRaises(FileNotFoundError):
-                    self.observe(journal='')
+                with self.assertRaises(FileNotFoundError): verify()
 
 class SnapshotGuardTests(unittest.TestCase):
     def setUp(self):

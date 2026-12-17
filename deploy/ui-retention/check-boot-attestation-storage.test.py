@@ -133,14 +133,10 @@ class Execution(unittest.TestCase):
   x=snapshot()
   with patch.object(S,'verify_boot_log_unit',return_value=(x['interval'][0],x['interval'][1]+1000)),patch.object(S,'_boot_completion_execution_snapshot',return_value=x):
    with self.assertRaisesRegex(ValueError,'interval changed'):S.verify_boot_execution_completion()
- def test_original_historical_raw_observation_branch_still_runs(self):
-  pin=copy.deepcopy(S.HISTORICAL_BOOT_LOG);boot=pin['boot']+'\n';cleared=snapshot()['settings']['ExecStartPre']
-  now='ExecStartPre='+cleared+'\nOther=unchanged\n';identities='four original inode/ctime/mtime rows\n'
-  original=now.replace('ExecStartPre='+cleared+'\n','ExecStartPre='+pin['recordedPre']+'\n')+identities+boot
-  pin['captureSha256']=hashlib.sha256(original.encode()).hexdigest()
-  settings={'ExecMainStartTimestampMonotonic':pin['mainStartMonotonic'],'InvocationID':'a'*32}
-  with patch.object(S,'HISTORICAL_BOOT_LOG',pin),patch.object(S.Path,'read_text',return_value=boot),patch.object(S.subprocess,'check_output',side_effect=[now,identities,'']),patch.object(S,'verify_expired_boot_journal') as expired,patch.object(S,'_verify_completed_boot_log',side_effect=AssertionError('new branch must remain unused')):
-   S.verify_historical_boot_log(Path('/'),settings,cleared,pin['startedUs']*1000,pin['endedUs']*1000)
-  expired.assert_called_once_with('a'*32)
+ def test_public_api_authenticates_the_native_evidence(self):
+  x=snapshot();want=S.boot_execution_completion_claim();interval=(x['interval'][0],x['interval'][1]+999)
+  with patch.object(S,'verify_boot_log_unit',return_value=interval),patch.object(S,'_boot_completion_execution_snapshot',return_value=x),patch.object(S,'_boot_completion_documents',side_effect=[want,ValueError('native receipt differs')]):
+   self.assertEqual(S.verify_boot_execution_completion(),want)
+   with self.assertRaisesRegex(ValueError,'native receipt differs'):S.verify_boot_execution_completion()
 
 if __name__=='__main__':unittest.main()

@@ -218,22 +218,6 @@ class BootReexecutionStorage(unittest.TestCase):
 
         native.assert_called_once_with()
 
-    def test_earlier_completed_boot_still_uses_its_own_fallback(self):
-        prior = S.BOOT_EXECUTION_COMPLETION_ATTESTATION["execution"]
-        settings = {
-            "ExecMainStartTimestampMonotonic": prior["mainStartMonotonic"],
-            "InvocationID": prior["invocationId"],
-        }
-        with patch.object(S.Path, "read_text", return_value=prior["bootId"] + "\n"), \
-             patch.object(S, "_verify_completed_boot_log") as historical, \
-             patch.object(S, "verify_boot_reexecution", side_effect=AssertionError("later boot proof used for earlier execution")):
-            S.verify_historical_boot_log(
-                Path("/"), settings, CLEARED, prior["startedUs"] * 1000, prior["endedUs"] * 1000
-            )
-        historical.assert_called_once_with(
-            Path("/"), settings, CLEARED, prior["startedUs"] * 1000, prior["endedUs"] * 1000
-        )
-
 
 if __name__ == "__main__":
     unittest.main()

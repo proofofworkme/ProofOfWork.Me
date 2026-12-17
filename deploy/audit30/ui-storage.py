@@ -60,6 +60,7 @@ BOOT_LOG_PINS = {
     '/usr/bin/savelog': '6a0f55fea1a81f1930c86f534fb5570785b2f12f3da49709e76c3148a89e0197',
 }
 BOOT_LOG_GID = 4  # Ubuntu's adm group.
+BOOT_LOG_NAMES = ('dmesg', 'dmesg.0', 'dmesg.1.gz', 'dmesg.2.gz')  # Newest first.
 # Contemporaneous strict-host-key SSH observation of this one UI boot. The
 # capture hash is the original stdout, including the successful pre-command,
 # four inode/ctime/mtime records and boot ID. The separate digest is the two
@@ -701,7 +702,7 @@ def rotating_log_paths(layout):
 
 def boot_log_paths(layout):
     # Only the four individually held paths rotated by the Ubuntu boot service.
-    return {str(layout.prefix/'var/log'/name) for name in ('dmesg', 'dmesg.0', 'dmesg.1.gz', 'dmesg.2.gz')}
+    return {str(layout.prefix/'var/log'/name) for name in BOOT_LOG_NAMES}
 
 def verify_expired_boot_journal(invocation):
     pin = EXPIRED_BOOT_JOURNAL
@@ -914,13 +915,13 @@ def _verify_completed_boot_log(prefix,settings,cleared,started,ended):
 
 def verify_boot_execution_completion(prefix=Path('/')):
     """Revalidate one typed completion attestation under the caller's real lock."""
-    # The existing v2 guard authenticates all authority fields and invokes the
-    # typed fallback only for this exact discarded-pre-command execution.
+    # The unit guard authenticates the service; the native receipts of this
+    # exact discarded-pre-command execution are verified here.
     interval=verify_boot_log_unit(prefix)
     current=_boot_completion_execution_snapshot();_validate_boot_completion_execution(prefix,current)
     _boot_completion_require(interval==(current['interval'][0],current['interval'][1]+999),
                              'Boot completion interval changed after verification')
-    return boot_execution_completion_claim()
+    return _verify_completed_boot_log(prefix,current['settings'],current['settings']['ExecStartPre'],*current['interval'])
 
 
 
@@ -1083,49 +1084,29 @@ def verify_boot_reexecution(prefix=Path('/')):
                 predecessor=BOOT_REEXECUTION_PREDECESSOR)
 
 
-def verify_historical_boot_log(prefix, settings, cleared, started, ended):
-    later = BOOT_REEXECUTION_EXECUTION
-    if (started == later['startedUs'] * 1000 and ended == later['endedUs'] * 1000
-            and settings.get('InvocationID') == later['invocationId']):
-        return verify_boot_reexecution(prefix)
-    pin = HISTORICAL_BOOT_LOG
-    boot = Path('/proc/sys/kernel/random/boot_id').read_text()
-    if (prefix != Path('/') or boot != pin['boot']+'\n' or started != pin['startedUs']*1000
-            or ended != pin['endedUs']*1000
-            or settings['ExecMainStartTimestampMonotonic'] != pin['mainStartMonotonic']):
-        return _verify_completed_boot_log(prefix, settings, cleared, started, ended)
+def verify_boot_log_rotation(rows, started, ended):
+    """Prove one complete savelog rotation from the four files, newest first.
 
-    # A successful main unit cannot attest the ignored pre-command. Compare
-    # today's observations to the original successful SSH capture, using only
-    # its recorded pre-command for the single field systemd has discarded.
-    env = dict(os.environ, LC_ALL='C', TZ='UTC')
-    fields = ('ExecMainStartTimestamp', 'ExecMainExitTimestamp', 'ExecStartPre',
-              'StateChangeTimestamp', 'InactiveExitTimestamp', 'ActiveEnterTimestamp')
-    now = subprocess.check_output(['/usr/bin/systemctl', 'show', 'dmesg.service',
-                                  *('--property='+key for key in fields)], text=True, timeout=10, env=env)
-    line = 'ExecStartPre='+cleared+'\n'
-    if now.splitlines(keepends=True).count(line) != 1:
-        raise ValueError('Historical Ubuntu boot log pre-command changed during verification')
-    identities = subprocess.check_output(['/usr/bin/stat', '-c', '%n %i %z %y', '--',
-            *('/var/log/'+name for name in ('dmesg','dmesg.0','dmesg.1.gz','dmesg.2.gz'))],
-            text=True, timeout=10, env=env)
-    original = now.replace(line, 'ExecStartPre='+pin['recordedPre']+'\n') + identities + boot
-    if hashlib.sha256(original.encode()).hexdigest() != pin['captureSha256']:
-        raise ValueError('Historical Ubuntu boot log observation differs')
+    systemd drops the ignored pre-command's exit status at the next daemon
+    reload. The files outlast it. savelog renames .1.gz to .2.gz, compresses .0
+    into .1.gz and links dmesg to .0 before the service writes the new dmesg,
+    so a skipped, failed or interrupted step leaves a missing file, a second
+    link, or a change time outside this run or out of order.
+    """
+    changed = [row.st_ctime_ns for row in rows]
+    written = [row.st_mtime_ns for row in rows]
+    if (len(rows) != len(BOOT_LOG_NAMES)
+            or any(not stat.S_ISREG(row.st_mode) or row.st_nlink != 1 for row in rows)
+            or not started <= changed[3] <= changed[2] <= changed[1] <= changed[0] <= ended
+            or not ended >= written[0] >= started > written[1] > written[2] > written[3]):
+        raise ValueError('Ubuntu boot log files do not show one complete rotation in this run')
 
-    journal = subprocess.check_output(['/usr/bin/journalctl', '--quiet', '--no-pager', '-b',
-            pin['boot'].replace('-', ''), '-u', 'dmesg.service', '-n', '3', '-o', 'json'],
-            text=True, timeout=10, env=env)
-    rows = [json.loads(row, object_pairs_hook=unique_pairs) for row in journal.splitlines()]
-    invocation = settings.get('InvocationID', '')
-    if not rows:
-        verify_expired_boot_journal(invocation)
-        return
-    if (len(rows) != 2 or not re.fullmatch('[0-9a-f]{32}', invocation)
-            or any(row.get('INVOCATION_ID') != invocation or row.get('_PID') != '1'
-                   or row.get('_UID') != '0' or row.get('UNIT') != 'dmesg.service' for row in rows)
-            or hashlib.sha256(encoded(rows)+b'\n').hexdigest() != pin['journalSha256']):
-        raise ValueError('Historical Ubuntu boot log journal differs')
+def verify_boot_log_files(prefix, started, ended):
+    try:
+        rows = [(prefix/'var/log'/name).lstat() for name in BOOT_LOG_NAMES]
+    except FileNotFoundError as error:
+        raise ValueError('Ubuntu boot log file is absent') from error
+    verify_boot_log_rotation(rows, started, ended)
 
 def verify_boot_log_unit(prefix=Path('/')):
     fields = ('LoadState', 'FragmentPath', 'DropInPaths', 'NeedDaemonReload', 'Result', 'ExecMainStatus',
@@ -1155,9 +1136,10 @@ def verify_boot_log_unit(prefix=Path('/')):
     started, ended = (int(row.split()[1])*1000 for row in times)
     if not 0 < ended-started <= 120*10**9:
         raise ValueError('Unexpected Ubuntu boot log execution interval')
+    ended += 999  # The whole last microsecond belongs to the run.
     if pre == cleared:
-        verify_historical_boot_log(prefix, settings, cleared, started, ended)
-    return started, ended+999
+        verify_boot_log_files(prefix, started, ended)
+    return started, ended
 
 def modeled_guards(layout,guards,model):
     """Normalize only the approved unrelated log identities, never artifact proof."""

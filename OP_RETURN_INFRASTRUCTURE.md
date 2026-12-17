@@ -876,6 +876,33 @@ The repair covers this one run. If an automatic update runs `dmesg.service`
 again and a later reload clears the result, the guard will refuse again. It
 grants no installation, publication or deletion authority.
 
+### Lasting boot-log check — drafted 2026-12-17, not installed
+
+`rsyslog` updates rerun `dmesg.service`, and four runs happened between 1 and
+12 December, so pinning single runs does not last. The next guard version no
+longer recognizes individual runs. While systemd still holds the `savelog` exit
+status, the guard reads it as before. Once a reload has dropped it, the guard
+proves the rotation from the four held files:
+
+- All four changed inside the service run, in `savelog`'s order: `.2.gz`,
+  `.1.gz`, `.0`, then the new `dmesg`.
+- The new `dmesg` was written during the run. The other three were written
+  before it, each older than the one ahead of it.
+- None is absent, is not a regular file, or has a second hard link.
+
+The service definition, `savelog` hash and arguments, successful main command,
+run interval, device, mode, owner and group are checked as before. The recorded
+1, 8 and 12 December runs all pass. With the pinned `savelog`, every simulated
+skipped, failed or killed rotation is refused, including failed compression and
+failed renames, for which `savelog` itself still exits 0.
+
+A changed `savelog` or `dmesg.service` still stops for review, and a check
+during a rotation refuses and can be repeated. The older attestations stay for
+the installer options that cite them. The guard model, its recorded values and
+the held files do not change. Use the ordinary `plan-upgrade-complete` while the
+installed guard still accepts the current run. This grants no installation,
+publication or deletion authority.
+
 ## Publication forecast for the 0b5182fbb954 rollback pair — 2026-12-15
 
 The live pair is release `0b5182fbb954-20261212T022750Z` over rollback
