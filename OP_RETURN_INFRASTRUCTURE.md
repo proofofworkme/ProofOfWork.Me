@@ -819,8 +819,47 @@ The read-only inventory on 2026-12-17 measured 1,828,384,768 bytes to free in
 55,893 files. Evidence goes to
 `cleanup-evidence/ui-scratch-working-files-20261217-six-checkouts-v1`. Every
 commit is on GitHub `main`, so a checkout can be restored with
-`git checkout -- .` and `npm ci`. The scope has not been checked or applied on
-the host; each needs an owner decision at action time.
+`git checkout -- .` and `npm ci`. The first host `check` on 2026-12-17 stopped
+at the boot-log guard described in the next section, before it read any of the
+six checkouts. Nothing was removed. The tool pins the installed retention
+configuration, so that pin must follow the repaired package before `check` can
+run again. `check` and `apply` each need an owner decision at action time.
+
+## Boot-log guard repair — 2026-12-17
+
+An automatic `rsyslog` update ran `dmesg.service` again on 2026-12-12 at 01:26
+EST. While systemd still held the result of that run's `savelog` step, the
+15 December cleanup and the `416c2c1e5d99` release both passed the guard. A
+systemd reload during automatic updates on 2026-12-17 at 01:17 EST cleared the
+result. The guard then refused with `Unrecognized historical Ubuntu boot log
+interval`, because it knew only earlier runs. The installed retention
+controller calls the same guard, so publication and retention steps are
+expected to refuse as well until the package is upgraded.
+
+This is the case repaired on 10 December for the 8 December run, described
+under "Browser Phase 1 publication retention repair". The
+`pow-ui-boot-reexecution-attestation-v2` pins the 12 December run instead: its
+PID 1 records, the identities and change times of the four held logs, the
+rotation controls, and the sealed completion of the `416c2c1e5d99` cycle at
+revision 440, which ran the guard while the direct result was available. Only
+the newest run in a boot can match, so the new pins replace the 8 December
+ones. The cleared fields are not reconstructed, and the held logs and their
+configuration are not changed.
+
+Version 2 also handles journal expiry. This host keeps its journal for seven
+days, and version 1 needed the live PID 1 records on every check. Version 2
+accepts missing records only when the oldest PID 1 record still kept for this
+boot is newer than the last pinned one. Partial or changed records are refused
+at any age, and the sealed files are verified every time.
+
+The installer option is unchanged: `plan-upgrade-complete
+--reconcile-boot-reexecution`, bound to the exact completed state, config and
+package. The storage verifier and the policy hash allowlist must change; the
+installer itself may, and no other package file can.
+
+The repair covers this one run. If an automatic update runs `dmesg.service`
+again and a later reload clears the result, the guard will refuse again. It
+grants no installation, publication or deletion authority.
 
 ## Publication forecast for the 0b5182fbb954 rollback pair — 2026-12-15
 

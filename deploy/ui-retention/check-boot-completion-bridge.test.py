@@ -217,6 +217,16 @@ class BootReexecutionBridge(unittest.TestCase):
         self.assertEqual(runtime.boot_reexecution, self.claim)
         self.assertEqual(self.observations, [Path('/')])
 
+    def test_installer_change_is_optional_but_both_verifier_files_must_change(self):
+        files = self.payload['manifest']['files']
+        unchanged = {'sha256': '1' * 64, 'bytes': 1}
+        files['deploy/ui-retention/install_lifecycle.py'] = unchanged.copy()
+        self.assertEqual(self.verify_candidate().boot_reexecution, self.claim)
+        for name in ('deploy/audit30/ui-storage.py', 'deploy/audit30/ui-release-policy.py'):
+            with self.subTest(name=name), patch.dict(files, {name: unchanged.copy()}), \
+                 self.assertRaisesRegex(ValueError, 'unrelated package bytes'):
+                self.verify_candidate()
+
     def test_wrong_descriptor_exact_state_or_companion_change_refuses_before_live_attestation(self):
         with self.assertRaisesRegex(ValueError, 'descriptor differs'):
             self.verify_candidate(dict(self.descriptor, future=True))

@@ -805,11 +805,11 @@ def boot_reexecution_verifier(payload, old_runtime, descriptor):
             'Boot re-execution requires the unchanged VPS retention authority')
     package = old_runtime.config['package']
     installed = json.loads(read_bound(Path(package['path']) / 'package.json', package['sha256']))
-    allowed = {'deploy/audit30/ui-storage.py', 'deploy/audit30/ui-release-policy.py',
-               'deploy/ui-retention/install_lifecycle.py'}
+    required = {'deploy/audit30/ui-storage.py', 'deploy/audit30/ui-release-policy.py'}
     candidate = payload['manifest']['files']
+    changed = {name for name in candidate if candidate[name] != installed['files'].get(name)}
     require(set(candidate) == set(installed['files'])
-            and {name for name in candidate if candidate[name] != installed['files'][name]} == allowed,
+            and required <= changed <= required | {'deploy/ui-retention/install_lifecycle.py'},
             'Boot re-execution verifier changed unrelated package bytes')
     storage = verifier_module(payload, 'boot_reexecution_storage', 'deploy/audit30/ui-storage.py')
     require(encoded(descriptor) == encoded(storage.BOOT_REEXECUTION_DESCRIPTOR),
