@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Temp-root tests for the files-only UI staging cleanup."""
 
-import copy
 import fcntl
 import hashlib
 import importlib.util
@@ -9,7 +8,6 @@ import json
 import os
 from pathlib import Path
 import subprocess
-import tarfile
 import tempfile
 import types
 import unittest
@@ -46,19 +44,12 @@ class Fixture:
         self.state = self.base / 'state.json'
         self.held = False
         self.dependency = {'sha256': 'd' * 64, 'entryCount': 1, 'regularBytes': 2}
-        for path in (self.scratch, self.backups / 'cleanup-evidence', self.backups / 'releases',
-                     self.backups / 'rollback-roots' / 'manifest-root'):
+        for path in (self.scratch, self.backups / 'cleanup-evidence'):
             path.mkdir(parents=True)
         self.lock_path.write_bytes(b'')
         self.source = self.scratch / ('proofofwork-ui-source-' + RELEASE)
-        self.surfaces = self.scratch / ('proofofwork-ui-surfaces-' + RELEASE)
         self.build_source()
-        self.build_surfaces()
-        archive = self.backups / 'releases' / ('proofofwork-ui-release-' + RELEASE + '.tgz')
-        with tarfile.open(archive, 'w:gz', dereference=True) as tar:
-            tar.add(self.surfaces / 'surfaces', arcname='surfaces')
-        self.receipt('source', 'a' * 64, 11)
-        self.receipt('surfaces', 'b' * 64, 12)
+        self.receipt('a' * 64, 11)
         (self.scratch / ('recovery-plan-' + RELEASE + '-initial.json')).write_text('{"plan":1}\n')
         publish = self.scratch / ('recovery-publish-' + RELEASE + '-initial')
         publish.mkdir()
@@ -67,26 +58,24 @@ class Fixture:
         tool = self.tool
         tool.CONFIG_SHA = sha(self.config)
         tool.EXPECTED_PAIR = dict(PAIR)
-        tool.DEPENDENCY = dict(self.dependency)
         head, tree = subprocess.check_output(['git', '-C', str(self.source), 'rev-parse', 'HEAD', 'HEAD^{tree}'],
                                              env=GIT_ENV, text=True).split()
-        (self.backups / 'rollback-roots' / 'manifest-root' / '.proofofwork-ui-release').write_text(''.join(
-            '%s=%s\n' % row for row in (
-                ('release_id', RELEASE), ('commit', head), ('source_tree', tree), ('archive_sha256', sha(archive)),
-                ('archive_payload_model', 'surfaces-v1'), ('source_dependency_model', 'node-modules-recursive-v1'),
-                ('source_dependency_sha256', 'd' * 64), ('source_dependency_entry_count', '1'),
-                ('source_dependency_bytes', '2'))))
+        self.fields = {'release_id': RELEASE, 'commit': head, 'source_tree': tree,
+                       'source_dependency_model': 'node-modules-recursive-v1', 'source_dependency_sha256': 'd' * 64,
+                       'source_dependency_entry_count': '1', 'source_dependency_bytes': '2'}
         tool.RELEASES = {RELEASE: {
-            'commit': head, 'tree': tree, 'manifestRoot': 'manifest-root', 'managedArchiveSha256': sha(archive),
-            'source': {'archiveSha256': 'a' * 64, 'compressedBytes': 11, 'inode': 0, 'mode': 0o700,
-                       'entries': 0, 'contentSha256': ''},
-            'surfaces': {'archiveSha256': 'b' * 64, 'compressedBytes': 12, 'inode': 0, 'mode': 0o755,
-                         'entries': 0, 'contentSha256': ''}}}
+            'commit': head, 'tree': tree, 'record': 'admission.json', 'recordSha256': '',
+            'dependency': dict(self.dependency), 'archiveSha256': 'a' * 64, 'compressedBytes': 11,
+            'inode': 0, 'mode': 0o700, 'entries': 0, 'contentSha256': ''}}
+        self.write_record([self.fields])
         self.write_state(PAIR)
-        pins = tool.run('inventory', self.context())['pins']
-        for kind in tool.KINDS:
-            inode, entries, content = pins['%s %s' % (RELEASE, kind)]
-            tool.RELEASES[RELEASE][kind].update(inode=inode, entries=entries, contentSha256=content)
+        inode, entries, content = tool.run('inventory', self.context())['pins'][RELEASE]
+        tool.RELEASES[RELEASE].update(inode=inode, entries=entries, contentSha256=content)
+
+    def write_record(self, rows):
+        path = self.backups / 'cleanup-evidence' / 'admission.json'
+        path.write_text(json.dumps({'roots': [{'fields': row} for row in rows]}))
+        self.tool.RELEASES[RELEASE]['recordSha256'] = sha(path)
 
     def build_source(self):
         root = self.source
@@ -102,19 +91,10 @@ class Fixture:
         for args in (['init', '-q'], ['add', '-A'], ['commit', '-q', '-m', 'fixture'], ['checkout', '-q', '--detach']):
             subprocess.run(['git', '-C', str(root)] + args, env=GIT_ENV, check=True, stdout=subprocess.DEVNULL)
 
-    def build_surfaces(self):
-        app = self.surfaces / 'surfaces' / 'app'
-        app.mkdir(parents=True)
-        for path in (self.surfaces, self.surfaces / 'surfaces', app):
-            os.chmod(path, 0o755)
-        (app / 'index.html').write_text('<p>one</p>\n')
-        (app / 'main.js').write_text('1;\n')
-        os.link(app / 'main.js', app / 'main.copy.js')
-
-    def receipt(self, kind, digest, size):
-        (self.scratch / ('audit5-stream-%s-%s.json' % (kind, RELEASE))).write_text(json.dumps({
-            'status': 'verified', 'kind': kind, 'releaseId': RELEASE, 'archiveSha256': digest,
-            'compressedBytes': size, 'extractedRoot': str(self.scratch / ('proofofwork-ui-%s-%s' % (kind, RELEASE)))}))
+    def receipt(self, digest, size):
+        (self.scratch / ('audit5-stream-source-%s.json' % RELEASE)).write_text(json.dumps({
+            'status': 'verified', 'kind': 'source', 'releaseId': RELEASE, 'archiveSha256': digest,
+            'compressedBytes': size, 'extractedRoot': str(self.source)}))
 
     def write_state(self, pair):
         self.state.write_text(json.dumps({
@@ -149,7 +129,7 @@ class Fixture:
 
     def context(self):
         return types.SimpleNamespace(scratch=self.scratch, backups=self.backups, config=self.config,
-                                     state=self.state, pin_inodes=True, runtime=self.runtime,
+                                     state=self.state, runtime=self.runtime,
                                      require_host=lambda: None, scan_references=lambda paths: {'processes': 0},
                                      lock_wait_seconds=0)
 
@@ -189,18 +169,17 @@ class ScratchWorkingFiles(unittest.TestCase):
         f = self.f
         git_before = sorted((str(p), p.stat().st_mtime_ns) for p in (f.source / '.git').rglob('*') if p.is_file())
         result = f.tool.run('apply', f.context())
-        self.assertEqual(result['removedFiles'], {RELEASE + '-source': 4, RELEASE + '-surfaces': 3})
+        self.assertEqual(result['removedFiles'], {RELEASE: 4})
         self.assertEqual([p for p in f.files() if p.startswith('proofofwork-ui-')],
                          ['proofofwork-ui-source-%s/deploy/publish-receipt.json' % RELEASE])
-        for kept in (f.source / 'src', f.source / 'node_modules' / 'pkg', f.surfaces / 'surfaces' / 'app'):
+        for kept in (f.source / 'src', f.source / 'node_modules' / 'pkg'):
             self.assertTrue(kept.is_dir())
         self.assertEqual(sorted((str(p), p.stat().st_mtime_ns) for p in (f.source / '.git').rglob('*') if p.is_file()),
                          git_before)
         subprocess.run(['git', '-C', str(f.source), 'checkout', '-q', '--', '.'], env=GIT_ENV, check=True)
         self.assertEqual((f.source / 'src' / 'app.ts').read_text(), 'export const a = 1;\n')
         names = sorted(p.name for p in f.evidence().iterdir())
-        self.assertEqual(names, [RELEASE + '-source-completed.json', RELEASE + '-source-started.json',
-                                 RELEASE + '-surfaces-completed.json', RELEASE + '-surfaces-started.json',
+        self.assertEqual(names, [RELEASE + '-completed.json', RELEASE + '-started.json',
                                  'completed.json', 'intent.json', 'ui-metadata.json.gz'])
         self.assertTrue((f.scratch / ('recovery-publish-' + RELEASE + '-initial') / 'receipt.json').is_file())
         with self.assertRaisesRegex(RuntimeError, 'already exists'):
@@ -220,22 +199,29 @@ class ScratchWorkingFiles(unittest.TestCase):
         (self.f.source / 'node_modules' / 'pkg' / 'index.js').write_text('module.exports = 3;\n')
         self.refuses('differs from its reviewed pin')
 
-    def test_surface_file_differing_from_the_archive_refuses(self):
-        os.chmod(self.f.source, 0o700)
-        target = self.f.surfaces / 'surfaces' / 'app' / 'index.html'
-        target.write_text('<p>two</p>\n')
-        os.chmod(target, 0o644)
-        self.refuses('differs from the managed archive')
+    def test_replaced_checkout_folder_refuses(self):
+        self.f.tool.RELEASES[RELEASE]['inode'] += 1
+        self.refuses('root identity changed')
 
-    def test_surface_file_linked_outside_the_bundle_refuses(self):
-        os.link(self.f.surfaces / 'surfaces' / 'app' / 'index.html', self.f.scratch / 'outside.html')
-        self.refuses('linked outside its bundle')
+    def test_hard_linked_file_refuses(self):
+        os.link(self.f.source / 'node_modules' / 'pkg' / 'index.js', self.f.scratch / 'outside.js')
+        self.refuses('additional hard link')
 
     def test_symlinked_directory_refuses(self):
-        app = self.f.surfaces / 'surfaces' / 'app'
-        os.rename(app, self.f.scratch / 'moved')
-        os.symlink(self.f.scratch / 'moved', app)
-        self.refuses('symbolic link|differs|Unsupported')
+        package = self.f.source / 'node_modules' / 'pkg'
+        os.rename(package, self.f.scratch / 'moved')
+        os.symlink(self.f.scratch / 'moved', package)
+        self.refuses('differs from its reviewed pin')
+
+    def test_changed_or_ambiguous_admission_record_refuses(self):
+        f = self.f
+        path = f.backups / 'cleanup-evidence' / 'admission.json'
+        path.write_text(path.read_text() + ' ')
+        self.refuses('Admission record differs')
+        f.write_record([f.fields, f.fields])
+        self.refuses('does not name exactly one')
+        f.write_record([{**f.fields, 'source_tree': '0' * 40}])
+        self.refuses('Recorded provenance differs')
 
     def test_live_or_rollback_scope_and_pair_mismatch_refuse(self):
         self.f.tool.EXPECTED_PAIR = {'current': RELEASE, 'previous': PAIR['previous']}
@@ -254,7 +240,7 @@ class ScratchWorkingFiles(unittest.TestCase):
         self.f.held = True
         self.refuses('held candidate')
         self.f.held = False
-        self.f.receipt('source', 'c' * 64, 11)
+        self.f.receipt('c' * 64, 11)
         self.refuses('Stream receipt disagrees')
 
     def test_unlisted_release_is_never_touched(self):
@@ -264,16 +250,19 @@ class ScratchWorkingFiles(unittest.TestCase):
         self.f.tool.run('apply', self.f.context())
         self.assertEqual((other / 'keep.txt').read_text(), 'keep\n')
 
-    def test_production_scope_is_the_two_reviewed_releases(self):
+    def test_production_scope_is_the_six_reviewed_checkouts(self):
         tool = load()
-        self.assertEqual(sorted(tool.RELEASES), ['bffb1db58e8a-20261210T095302Z', 'dfc6a98a4de6-20261211T041635Z'])
+        self.assertEqual(sorted(tool.RELEASES), [
+            '1042efea2aa1-20261112T074918Z', '2084747c3f8c-20261118T181547Z', '9b202c66062b-20261204T223002Z',
+            'a2f7de9792d6-20261211T202413Z', 'c22e585baa9d-20261116T013245Z', 'c3969c39c2b2-20261101T051206Z'])
         self.assertFalse(set(tool.RELEASES) & set(tool.EXPECTED_PAIR.values()))
-        self.assertEqual(tool.EXPECTED_PAIR, {'current': '0b5182fbb954-20261212T022750Z',
-                                              'previous': 'a2f7de9792d6-20261211T202413Z'})
-        for pin in tool.RELEASES.values():
-            for kind in tool.KINDS:
-                self.assertRegex(pin[kind]['contentSha256'], '^[0-9a-f]{64}$')
-                self.assertGreater(pin[kind]['entries'], 0)
+        self.assertEqual(tool.EXPECTED_PAIR, {'current': '416c2c1e5d99-20261215T221008Z',
+                                              'previous': '0b5182fbb954-20261212T022750Z'})
+        for release, pin in tool.RELEASES.items():
+            self.assertTrue(release.startswith(pin['commit'][:12]))
+            self.assertRegex(pin['contentSha256'], '^[0-9a-f]{64}$')
+            self.assertRegex(pin['recordSha256'], '^[0-9a-f]{64}$')
+            self.assertGreater(pin['entries'], 0)
 
 
 if __name__ == '__main__':

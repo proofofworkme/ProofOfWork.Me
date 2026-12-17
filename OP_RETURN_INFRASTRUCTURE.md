@@ -790,6 +790,38 @@ restored from the managed archive. Original inodes and change times are not
 restorable. Running `check` or `apply` on the host needs an owner decision at
 action time. Offline test: `python3 -I -B deploy/ui-retention/check-scratch-working-files.test.py`.
 
+The owner approved the run and it completed on 2026-12-15, removing 24,260 files
+and 729,538,560 bytes. That version of the tool is in commit `416c2c1e`.
+
+### Second scope: six source checkouts — 2026-12-17
+
+After release `416c2c1e5d99` the root disk had 10.26 GB free, below the 10 GiB
+storage alarm. Removing finished repository clones and the package cache raised
+it to 11.23 GB. The warning level is 12 GiB, and the last release plan needed
+about 1.39 GB of root space.
+
+The tool now has one new fixed scope, the staging source checkouts of
+`c3969c39c2b2`, `1042efea2aa1`, `c22e585baa9d`, `2084747c3f8c`, `9b202c66062b`
+and `a2f7de9792d6`. None is live or rollback. The same files stay as before:
+every folder, `.git` data, files with `receipt` in their path and all sibling
+receipts. Surface bundles are no longer in scope, because the managed archives
+they would be compared with are retired. The 12 December hold is unaffected.
+
+The checks differ from the first scope in two ways:
+
+- The live and rollback pair is `416c2c1e5d99` over `0b5182fbb954`.
+- The rollback roots that held these releases' manifests are retired. Commit,
+  tree and dependency fingerprint are instead checked against the sealed
+  admission record under `cleanup-evidence` that names each release, pinned by
+  SHA-256. `c3969c39c2b2` and `1042efea2aa1` have an older dependency set.
+
+The read-only inventory on 2026-12-17 measured 1,828,384,768 bytes to free in
+55,893 files. Evidence goes to
+`cleanup-evidence/ui-scratch-working-files-20261217-six-checkouts-v1`. Every
+commit is on GitHub `main`, so a checkout can be restored with
+`git checkout -- .` and `npm ci`. The scope has not been checked or applied on
+the host; each needs an owner decision at action time.
+
 ## Publication forecast for the 0b5182fbb954 rollback pair — 2026-12-15
 
 The live pair is release `0b5182fbb954-20261212T022750Z` over rollback

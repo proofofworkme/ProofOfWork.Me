@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Remove verified duplicate working files from two superseded UI staging inputs.
+"""Remove verified working files from six superseded UI source checkouts.
 
-The scope is fixed in this file: the source checkouts and surface bundles of two
-releases that are neither live nor rollback. Folders, each checkout's .git data,
+The scope is fixed in this file: the staging source checkouts of six releases
+that are neither live nor rollback. Folders, each checkout's .git data,
 receipt-named files and every sibling receipt stay. `inventory` and `check` only
 read. `apply` removes, and only after every check below passes under the
-deployment lock.
+deployment lock. An earlier version cleared two other releases on 2026-12-15.
 """
 
 import collections
@@ -21,7 +21,6 @@ import re
 import stat
 import subprocess
 import sys
-import tarfile
 import time
 import types
 
@@ -30,43 +29,61 @@ BACKUPS = pathlib.Path('/var/backups/proofofwork-ui')
 CONFIG = pathlib.Path('/etc/proofofwork-retention/ui-lifecycle.json')
 STATE = pathlib.Path('/var/lib/proofofwork-ui-retention/state.json')
 LOCK = pathlib.Path('/run/proofofwork-ui/deploy.lock')
-CONFIG_SHA = '8ce8ab0eb218d062f06a9bc85e117f9cf72334f4e64b0582308b4fe023658cab'
+CONFIG_SHA = '47be43e0a6473664321b85c7b7d87f688d9b3d8b5ec432237dcd161f2487225d'
 HOST_ADDRESS = '77.42.91.106'
-EXPECTED_PAIR = {'current': '0b5182fbb954-20261212T022750Z', 'previous': 'a2f7de9792d6-20261211T202413Z'}
-EVIDENCE_NAME = 'ui-scratch-working-files-20261215-two-releases-v1'
-DEPENDENCY = {'sha256': '76749e0eaf3fea00ad548c013ae187990bdc2ce66eaa2d012a361d36afa0c1d2',
-              'entryCount': 6615, 'regularBytes': 165362787}
-# Each release: the stream receipts written when its inputs were received, the
-# managed archive recorded in its manifest, and the exact content of both trees.
+EXPECTED_PAIR = {'current': '416c2c1e5d99-20261215T221008Z', 'previous': '0b5182fbb954-20261212T022750Z'}
+EVIDENCE_NAME = 'ui-scratch-working-files-20261217-six-checkouts-v1'
+NOVEMBER = {'sha256': 'ba7c4907f6af316c52cf079efe85785beecb07ba6b5d337b2119a6685c25fe81',
+            'entryCount': 6102, 'regularBytes': 160920686}
+CURRENT = {'sha256': '76749e0eaf3fea00ad548c013ae187990bdc2ce66eaa2d012a361d36afa0c1d2',
+           'entryCount': 6615, 'regularBytes': 165362787}
+# Each release: the sealed admission record of the later release that names it,
+# the stream receipt written when its checkout was received, and the exact
+# content of the checkout. Their managed archives are already retired.
 RELEASES = {
-    'dfc6a98a4de6-20261211T041635Z': {
-        'commit': 'dfc6a98a4de6bdcd4b8b52156ddbfcd0cc754704', 'tree': '823f9f5833a5a4ec6bc77cff524fd021d26b3672',
-        'manifestRoot': 'proofofwork-www-pre-a2f7de9792d6-20261211T202413Z',
-        'managedArchiveSha256': '65280f7f7f3fad9f599fee856df3bccdd38208cdc98406b51b04008f3994a56d',
-        'source': {'archiveSha256': '19fcead7a7261b75f27bb7f338a86d10328d0c0693a20032a56d2aacf5093b49',
-                   'compressedBytes': 158666242, 'inode': 798773, 'mode': 0o700,
-                   'entries': 10317,
-                   'contentSha256': '6c713e2c4a0742f11b5a982ef41afd252e63b14f30c3af1189098f47848c7f81'},
-        'surfaces': {'archiveSha256': 'd1a02611678c6f91358eebc4ad008e0ba0bd682d9d6f4b9700dea3056dca0826',
-                     'compressedBytes': 331327294, 'inode': 797413, 'mode': 0o755,
-                     'entries': 2508,
-                     'contentSha256': 'f811daa98a8a777372fb8a6a50ad98621de7fe24cc25a8e44e8461a5a55a5517'},
-    },
-    'bffb1db58e8a-20261210T095302Z': {
-        'commit': 'bffb1db58e8a8caa4e9bab1fe78272b1ec4ef7a2', 'tree': '40a5f20d40b240664c169d230e6fad5737b47f73',
-        'manifestRoot': 'proofofwork-www-pre-dfc6a98a4de6-20261211T041635Z',
-        'managedArchiveSha256': '2d67c930f7534f43c09fbfe0402219bafd2ec1456a46d823f1f0fe25b8241425',
-        'source': {'archiveSha256': '09c2e404f229c6dd4477955a387b453da00f983baa364c243a61e18889e94945',
-                   'compressedBytes': 158184715, 'inode': 548135, 'mode': 0o700,
-                   'entries': 10317,
-                   'contentSha256': 'b9db40bc75c013142bf8c7e219259f6b77678b44b62f91dd0047ac10496e13a1'},
-        'surfaces': {'archiveSha256': '48e733082ee536234a69b85a44444f54464b0caf810ec3d591d5bd03dcd96d07',
-                     'compressedBytes': 331333741, 'inode': 511585, 'mode': 0o755,
-                     'entries': 2508,
-                     'contentSha256': '8b071f14efa13f8d87db0e4ba470eee87f0f52bdcc39d0a763317ba4b894a860'},
-    },
+    'c3969c39c2b2-20261101T051206Z': {
+        'commit': 'c3969c39c2b2f0d8dc927c868dfd52b977ce0a34', 'tree': 'a719c6b8729c1df25fdcc0ed9f94faa6ff7b2758',
+        'record': 'audit30-policy-admission-release-54088ca155bc-20261103T032112Z.json',
+        'recordSha256': '910b4232f582eb0ac4c23411d38cbf3b90d3c095d4ad60cb06d4f1cddf08d8f3',
+        'dependency': NOVEMBER, 'archiveSha256': '76df8014d1b11662589516961c8da067c9c935305802c23065dadad9c4bfcdbb',
+        'compressedBytes': 150020109, 'inode': 554225, 'mode': 0o700, 'entries': 9060,
+        'contentSha256': '0aa038661ab8f258df608b21606d74b58c1e82ce328b4cabee7d27367999c491'},
+    '1042efea2aa1-20261112T074918Z': {
+        'commit': '1042efea2aa141383f5b400d27cc7d3bc3f3d9a1', 'tree': '2e32f602d04d282eca53604caea79d0c62e6a452',
+        'record': 'audit30-policy-admission-release-e2669bc1fd32-20261112T163804Z.json',
+        'recordSha256': '14599bc9f168376980959d1d82e653ff935c01ca404198933da8d275f239dedf',
+        'dependency': NOVEMBER, 'archiveSha256': 'fdc47dd39766b7b79aa7211c13028736c64eeb2f9683f54e8a6a5411c35a16ed',
+        'compressedBytes': 147487032, 'inode': 555418, 'mode': 0o700, 'entries': 9212,
+        'contentSha256': '403ca693d28f860b5445fc807ce8307e38f71ce05ce39a9466bce92de4236cfe'},
+    'c22e585baa9d-20261116T013245Z': {
+        'commit': 'c22e585baa9ddb60aa3ce38a8a117d04a4815fe1', 'tree': '39e9cb661e4c1cbd07ed8c5ff8f2b95ff00e749a',
+        'record': 'audit30-policy-admission-release-1996225ce530-20261116T190348Z.json',
+        'recordSha256': '1271b4bb6110f76a0be15d29dbec6d363e2f00e41c08c8323ad7c9e3e6011bc2',
+        'dependency': CURRENT, 'archiveSha256': 'be2a0cc099cd43f88af5d6bc216a10572dc338eba8cff5708cde6149c242a64a',
+        'compressedBytes': 147157957, 'inode': 538504, 'mode': 0o700, 'entries': 9899,
+        'contentSha256': '8816fd4d9e075de488202886bfb63f91ad85c23e62942ba04c72a744ab903eaf'},
+    '2084747c3f8c-20261118T181547Z': {
+        'commit': '2084747c3f8c2a9928b0698254641b312edf1d1d', 'tree': 'cc5119d6a09c12aa642c901a0183feea40532f34',
+        'record': 'audit30-policy-admission-release-9b202c66062b-20261204T223002Z.json',
+        'recordSha256': '8d7122853fc18a6abd3ab604c33ad620817ece16ebbcc6a8d9ca91e8f5b39afe',
+        'dependency': CURRENT, 'archiveSha256': '87383d620e79b8cf7da73c816d96e8e46d24318d776a4957d86dc3e0c4ebeb7d',
+        'compressedBytes': 147630852, 'inode': 514100, 'mode': 0o700, 'entries': 9946,
+        'contentSha256': '296500993e1b72f9f8cda7b0fc055c411375593795e9c1346cbedf5650008aac'},
+    '9b202c66062b-20261204T223002Z': {
+        'commit': '9b202c66062b29138cdc96033176298af2b1a888', 'tree': '895ba4de7dd951d35ea4b5b403f64f1ad8ac1648',
+        'record': 'audit30-policy-admission-release-11996fcd6b07-20261206T010816Z.json',
+        'recordSha256': '350d0131f61c5658b80accab0d4651466c43f0a0fd912fcc9876d922b6c1ef37',
+        'dependency': CURRENT, 'archiveSha256': '701a3be79d0057f849eafa7ef57bed64af27484d2d74c32d1b8fe1520ba314d0',
+        'compressedBytes': 163617136, 'inode': 528579, 'mode': 0o700, 'entries': 10293,
+        'contentSha256': '7d049982cfa77947b811260f2fc965c31b9b55bb8ca5d5dd99dd7103802ad880'},
+    'a2f7de9792d6-20261211T202413Z': {
+        'commit': 'a2f7de9792d68671fe8e1ff137443441e0cd96c3', 'tree': 'e0581c7bc6230a478d817c89f16047e928b57046',
+        'record': 'audit30-policy-admission-release-0b5182fbb954-20261212T022750Z.json',
+        'recordSha256': '86146a2904a4f736c2fe44ec17deafc814c85bb3d2322b01c1535ac72a83a983',
+        'dependency': CURRENT, 'archiveSha256': 'c76f6d206b1d1e7bf01d5f0cd154d41c19cd79186f893938d76f249baa49b0f4',
+        'compressedBytes': 160535312, 'inode': 543019, 'mode': 0o700, 'entries': 10320,
+        'contentSha256': 'a7f47a0abd90939a279e07f2c92760305c7b9c6d8a846f8986b4121f35cc1822'},
 }
-KINDS = ('source', 'surfaces')
 READ_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
 DIR_FLAGS = READ_FLAGS | os.O_DIRECTORY
 METADATA_LIMIT = 16 * 1024 * 1024
@@ -122,11 +139,11 @@ def preserve(relative):
     return any('receipt' in part.lower() for part in relative.split('/'))
 
 
-def target_path(context, release, kind):
-    return context.scratch / ('proofofwork-ui-%s-%s' % (kind, release))
+def target_path(context, release):
+    return context.scratch / ('proofofwork-ui-source-' + release)
 
 
-def tree_inventory(root_fd, kind, full=True):
+def tree_inventory(root_fd, full=True):
     """Every entry below the root, read through directory descriptors only."""
     entries = {}
     root_dev = os.fstat(root_fd).st_dev
@@ -134,7 +151,7 @@ def tree_inventory(root_fd, kind, full=True):
 
     def visit(fd, prefix):
         for name in sorted(os.listdir(fd)):
-            if kind == 'source' and not prefix and name == '.git':
+            if not prefix and name == '.git':
                 continue
             require(name not in ('.', '..') and '/' not in name
                     and not any(ord(c) < 32 or ord(c) == 127 for c in name), 'Unsafe working tree entry')
@@ -153,8 +170,7 @@ def tree_inventory(root_fd, kind, full=True):
                 finally:
                     os.close(child)
             elif stat.S_ISREG(details.st_mode):
-                require(kind == 'surfaces' or details.st_nlink == 1,
-                        'File has an additional hard link: ' + relative)
+                require(details.st_nlink == 1, 'File has an additional hard link: ' + relative)
                 digest = None
                 if full:
                     with os.fdopen(os.open(name, READ_FLAGS, dir_fd=fd), 'rb') as stream:
@@ -179,13 +195,6 @@ def canonical(entries):
         value = [path, kind, stat.S_IMODE(identity[2]), identity[6] if kind == 'f' else None, evidence]
         digest.update(json.dumps(value, ensure_ascii=True, separators=(',', ':')).encode() + b'\n')
     return digest.hexdigest()
-
-
-def internal_links(entries):
-    """Hard links are allowed only between names inside the same bundle."""
-    names = collections.Counter(identity[:2] for kind, identity, _ in entries.values() if kind == 'f')
-    for path, (kind, identity, _) in entries.items():
-        require(kind != 'f' or names[identity[:2]] == identity[5], 'File is linked outside its bundle: ' + path)
 
 
 def git_guard(root):
@@ -219,12 +228,8 @@ def git_identity(root):
     return head, tree
 
 
-def stream_receipt(context, release, kind):
-    return context.scratch / ('audit5-stream-%s-%s.json' % (kind, release))
-
-
 def sibling_receipts(context, release):
-    """Every receipt and plan beside the two trees; none of them may change."""
+    """Every receipt and plan beside the checkout; none of them may change."""
     names = []
     for item in sorted(context.scratch.glob('*' + release + '*')):
         if item.is_symlink() or item.name.startswith('proofofwork-ui-') and item.is_dir():
@@ -237,87 +242,54 @@ def sibling_receipts(context, release):
             for path in names}
 
 
-def release_manifest(context, release, pin):
-    raw = secure_read(context.backups / 'rollback-roots' / pin['manifestRoot'] / '.proofofwork-ui-release', 65536)
-    fields = dict(line.split('=', 1) for line in raw.decode().splitlines() if '=' in line)
-    require(fields.get('release_id') == release and fields.get('commit') == pin['commit']
-            and fields.get('source_tree') == pin['tree']
-            and fields.get('archive_sha256') == pin['managedArchiveSha256']
-            and fields.get('archive_payload_model') == 'surfaces-v1'
+def release_record(context, release, pin):
+    """The commit, tree and dependencies sealed when the release was last admitted."""
+    raw = secure_read(context.backups / 'cleanup-evidence' / pin['record'])
+    require(hashlib.sha256(raw).hexdigest() == pin['recordSha256'], 'Admission record differs for ' + release)
+    found = [root['fields'] for root in json.loads(raw)['roots'] if root['fields'].get('release_id') == release]
+    require(len(found) == 1, 'Admission record does not name exactly one ' + release)
+    fields, dependency = found[0], pin['dependency']
+    require(fields.get('commit') == pin['commit'] and fields.get('source_tree') == pin['tree']
             and fields.get('source_dependency_model') == 'node-modules-recursive-v1'
-            and fields.get('source_dependency_sha256') == DEPENDENCY['sha256']
-            and fields.get('source_dependency_entry_count') == str(DEPENDENCY['entryCount'])
-            and fields.get('source_dependency_bytes') == str(DEPENDENCY['regularBytes']),
-            'Retained manifest differs for ' + release)
-    return fields
+            and fields.get('source_dependency_sha256') == dependency['sha256']
+            and fields.get('source_dependency_entry_count') == str(dependency['entryCount'])
+            and fields.get('source_dependency_bytes') == str(dependency['regularBytes']),
+            'Recorded provenance differs for ' + release)
 
 
-def managed_archive_files(context, release, pin):
-    """SHA-256 of every regular member of the retained managed release archive."""
-    path = context.backups / 'releases' / ('proofofwork-ui-release-' + release + '.tgz')
-    details = path.lstat()
-    require(path.resolve(strict=True) == path and stat.S_ISREG(details.st_mode)
-            and details.st_uid == os.geteuid() and not details.st_mode & 0o7022, 'Unsafe managed archive')
-    members = {}
-    with os.fdopen(os.open(path, READ_FLAGS), 'rb') as stream:
-        require(hashlib.file_digest(stream, 'sha256').hexdigest() == pin['managedArchiveSha256'],
-                'Managed archive digest differs for ' + release)
-        stream.seek(0)
-        with tarfile.open(fileobj=stream, mode='r|gz') as archive:
-            for member in archive:
-                require(len(members) < 4 * ENTRY_LIMIT and not member.name.startswith('/')
-                        and '..' not in member.name.split('/'), 'Unexpected managed archive member')
-                if member.isfile():
-                    members[member.name.rstrip('/')] = (hashlib.file_digest(archive.extractfile(member), 'sha256')
-                                                        .hexdigest(), member.size, member.mode & 0o7777)
-        require(stable(os.fstat(stream.fileno())) == stable(details), 'Managed archive changed while reading')
-    return members
-
-
-def qualify(context, release, kind, fd, members, runtime, derive):
-    """All content checks for one tree; returns its inventory record."""
+def qualify(context, release, fd, runtime, derive):
+    """All content checks for one checkout; returns its inventory record."""
     pin = RELEASES[release]
-    scope = pin[kind]
-    path = target_path(context, release, kind)
+    path = target_path(context, release)
     initial = ident(os.fstat(fd))
-    require(initial[0] == context.scratch.stat().st_dev and stat.S_IMODE(initial[2]) == scope['mode']
+    require(initial[0] == context.scratch.stat().st_dev and stat.S_IMODE(initial[2]) == pin['mode']
             and initial[3] == os.geteuid() and stable(path.lstat()) == stable(initial)
-            and (derive or context.pin_inodes is False or initial[1] == scope['inode']),
-            'Selected root identity changed: ' + path.name)
-    receipt = json.loads(secure_read(stream_receipt(context, release, kind)))
-    require(receipt.get('status') == 'verified' and receipt.get('kind') == kind
+            and (derive or initial[1] == pin['inode']), 'Selected root identity changed: ' + path.name)
+    receipt = json.loads(secure_read(context.scratch / ('audit5-stream-source-%s.json' % release)))
+    require(receipt.get('status') == 'verified' and receipt.get('kind') == 'source'
             and receipt.get('releaseId') == release and receipt.get('extractedRoot') == str(path)
-            and receipt.get('archiveSha256') == scope['archiveSha256']
-            and receipt.get('compressedBytes') == scope['compressedBytes'],
+            and receipt.get('archiveSha256') == pin['archiveSha256']
+            and receipt.get('compressedBytes') == pin['compressedBytes'],
             'Stream receipt disagrees for ' + path.name)
-    record = {'root': str(path), 'rootIdentity': initial}
-    if kind == 'source':
-        record['git'] = git_guard(path)
-        head, tree = git_identity(path)
-        require(record['git']['HEAD'] == head == pin['commit'] and tree == pin['tree'],
-                'Checkout commit or tree differs for ' + release)
-        if runtime is not None:
-            dependency = runtime.S.dependency_fingerprint(runtime.S.snapshot(path, links=True))
-            require({key: dependency[key] for key in DEPENDENCY} == DEPENDENCY,
-                    'Installed dependencies differ from release provenance for ' + release)
-    entries = tree_inventory(fd, kind)
-    if kind == 'surfaces':
-        internal_links(entries)
-        for name, (entry, identity, digest) in entries.items():
-            require(entry != 's', 'Surface bundle holds a symbolic link: ' + name)
-            require(entry != 'f' or members.get(name) == (digest, identity[6], stat.S_IMODE(identity[2])),
-                    'Surface file differs from the managed archive: ' + name)
+    git = git_guard(path)
+    head, tree = git_identity(path)
+    require(git['HEAD'] == head == pin['commit'] and tree == pin['tree'],
+            'Checkout commit or tree differs for ' + release)
+    if runtime is not None:
+        dependency = runtime.S.dependency_fingerprint(runtime.S.snapshot(path, links=True))
+        require({key: dependency[key] for key in pin['dependency']} == pin['dependency'],
+                'Installed dependencies differ from release provenance for ' + release)
+    entries = tree_inventory(fd)
     content = canonical(entries)
-    require(derive or (len(entries) == scope['entries'] and content == scope['contentSha256']),
+    require(derive or (len(entries) == pin['entries'] and content == pin['contentSha256']),
             'Tree content differs from its reviewed pin: ' + path.name)
     require(stable(os.fstat(fd)) == stable(initial) and stable(path.lstat()) == stable(initial),
             'Selected root changed during inventory: ' + path.name)
     selected = sorted(name for name, value in entries.items() if value[0] != 'd' and not preserve(name))
-    inodes = {entries[name][1][:2]: entries[name][1][7] * 512 for name in selected}
-    record.update(entries=entries, selected=selected, entryCount=len(entries), contentSha256=content,
-                  keptFiles=sum(value[0] != 'd' and preserve(name) for name, value in entries.items()),
-                  selectedAllocatedBytes=sum(inodes.values()))
-    return record
+    return {'root': str(path), 'rootIdentity': initial, 'git': git, 'entries': entries, 'selected': selected,
+            'entryCount': len(entries), 'contentSha256': content,
+            'keptFiles': sum(value[0] != 'd' and preserve(name) for name, value in entries.items()),
+            'selectedAllocatedBytes': sum(entries[name][1][7] * 512 for name in selected)}
 
 
 def open_directory(root_fd, relative, entries):
@@ -338,13 +310,12 @@ def open_directory(root_fd, relative, entries):
         raise
 
 
-def remove_selected(root_fd, record, kind):
+def remove_selected(root_fd, record):
     entries, removed = record['entries'], 0
     by_parent = collections.defaultdict(list)
     for path in record['selected']:
         parent, _, name = path.rpartition('/')
         by_parent[parent].append((name, path))
-    seen = collections.Counter()
     for parent, names in by_parent.items():
         fd = open_directory(root_fd, parent, entries)
         try:
@@ -352,18 +323,13 @@ def remove_selected(root_fd, record, kind):
                 entry, identity, _ = entries[path]
                 require(name != '.git' and not preserve(path) and entry in ('f', 's'), 'Refusing protected path')
                 details = ident(os.stat(name, dir_fd=fd, follow_symlinks=False))
-                # Earlier unlinks of the same inode lower its link count and move its change time.
-                expected = identity[:5] + (identity[5] - seen[identity[:2]],) + identity[6:8]
-                require(details[:8] == expected and details[9] == identity[9]
-                        and (seen[identity[:2]] or details[10] == identity[10]),
-                        'Verified unlink identity changed: ' + path)
+                require(stable(details) == stable(identity), 'Verified unlink identity changed: ' + path)
                 os.unlink(name, dir_fd=fd)
-                seen[identity[:2]] += 1
                 removed += 1
             os.fsync(fd)
         finally:
             os.close(fd)
-    remaining = tree_inventory(root_fd, kind, full=False)
+    remaining = tree_inventory(root_fd, full=False)
     require(set(remaining) == set(entries) - set(record['selected']), 'Unexpected membership after removal')
     for path, (entry, identity, _) in remaining.items():
         old = entries[path]
@@ -535,7 +501,7 @@ def acquire(runtime, wait_seconds):
 
 
 def default_context():
-    return types.SimpleNamespace(scratch=SCRATCH, backups=BACKUPS, config=CONFIG, state=STATE, pin_inodes=True,
+    return types.SimpleNamespace(scratch=SCRATCH, backups=BACKUPS, config=CONFIG, state=STATE,
                                  runtime=install_runtime, require_host=require_host,
                                  scan_references=scan_references, lock_wait_seconds=180)
 
@@ -550,8 +516,7 @@ def run(mode, context):
             'Scratch or evidence directory alias')
     evidence = cleanup / EVIDENCE_NAME
     require(mode != 'apply' or not os.path.lexists(evidence), 'Scoped evidence already exists; reconcile, do not rerun')
-    targets = [(release, kind) for release in RELEASES for kind in KINDS]
-    roots = {target: target_path(context, *target) for target in targets}
+    roots = {release: target_path(context, release) for release in RELEASES}
     require(not any(release in EXPECTED_PAIR.values() for release in RELEASES), 'Live or rollback release is in scope')
     runtime = lock = binding = before = None
     root_fds, evidence_fd, intent_written, progress = {}, None, False, {}
@@ -569,33 +534,29 @@ def run(mode, context):
         headroom_before = measure(context)
         records = {}
         for release, pin in RELEASES.items():
-            release_manifest(context, release, pin)
-            members = managed_archive_files(context, release, pin)
-            receipts = sibling_receipts(context, release)
-            for kind in KINDS:
-                fd = root_fds[release, kind] = os.open(roots[release, kind], DIR_FLAGS)
-                record = qualify(context, release, kind, fd, members, runtime, derive)
-                record['receipts'] = receipts
-                records[release, kind] = record
-                emit('tree-qualified', release=release, kind=kind, inode=record['rootIdentity'][1],
-                     entries=record['entryCount'], contentSha256=record['contentSha256'],
-                     selectedFiles=len(record['selected']), keptFiles=record['keptFiles'],
-                     allocatedBytes=record['selectedAllocatedBytes'])
+            release_record(context, release, pin)
+            fd = root_fds[release] = os.open(roots[release], DIR_FLAGS)
+            record = records[release] = qualify(context, release, fd, runtime, derive)
+            record['receipts'] = sibling_receipts(context, release)
+            emit('tree-qualified', release=release, inode=record['rootIdentity'][1],
+                 entries=record['entryCount'], contentSha256=record['contentSha256'],
+                 selectedFiles=len(record['selected']), keptFiles=record['keptFiles'],
+                 allocatedBytes=record['selectedAllocatedBytes'])
         total = sum(record['selectedAllocatedBytes'] for record in records.values())
         if mode != 'apply':
             emit('complete', mode=mode, removedFiles=0, wouldFreeBytes=total, headroom=headroom_before,
                  pair=before['pair'] if before else None)
             return {'ok': True, 'mode': mode, 'wouldFreeBytes': total,
-                    'pins': {'%s %s' % target: [record['rootIdentity'][1], record['entryCount'], record['contentSha256']]
-                             for target, record in records.items()}}
+                    'pins': {release: [record['rootIdentity'][1], record['entryCount'], record['contentSha256']]
+                             for release, record in records.items()}}
         require(secure_read(context.config, 65536) == config_before and secure_read(context.state) == state_before,
                 'Lifecycle state changed during qualification')
-        manifest = {'schema': 'pow-ui-scratch-working-file-retirement-metadata-v2', 'recordedAt': utc(),
-                    'scope': 'Two superseded releases: source checkouts except .git and receipt paths, and surface '
-                             'bundle files. Directories stay.',
+        manifest = {'schema': 'pow-ui-scratch-working-file-retirement-metadata-v3', 'recordedAt': utc(),
+                    'scope': 'Source checkouts of six superseded releases, except .git and receipt paths. '
+                             'Directories stay.',
                     'identityFields': IDENTITY_FIELDS, 'entryFields': ['kind', 'identity', 'sha256OrSymlinkTarget'],
                     'protectedPair': before, 'headroomBefore': headroom_before, 'referenceCheck': references,
-                    'trees': {'%s %s' % target: record for target, record in records.items()}}
+                    'trees': records}
         payload = gzip.compress(encoded(manifest), compresslevel=5, mtime=0)
         space = os.statvfs(cleanup)
         require(len(payload) <= METADATA_LIMIT and space.f_bavail * space.f_frsize > len(payload) + 64 * 1024**2,
@@ -614,25 +575,23 @@ def run(mode, context):
             'originalInodesAndCtimeRestorable': False, 'protectedPair': before['pair']}) + b'\n')
         intent_written = True
         emit('metadata-and-intent-sealed', receipt=str(evidence), metadataSha256=manifest_sha, intentSha256=intent_sha)
-        for target, record in records.items():
-            release, kind = target
-            label = '%s-%s' % target
+        for release, record in records.items():
             runtime.S.require_execution_lock(lock, runtime.layout, binding)
-            require(stable(os.fstat(root_fds[target])) == stable(record['rootIdentity'])
-                    and stable(roots[target].lstat()) == stable(record['rootIdentity']),
-                    'Selected root changed before removal: ' + label)
-            write_receipt(evidence_fd, label + '-started.json', encoded({
-                'at': utc(), 'release': release, 'kind': kind, 'files': len(record['selected']),
+            require(stable(os.fstat(root_fds[release])) == stable(record['rootIdentity'])
+                    and stable(roots[release].lstat()) == stable(record['rootIdentity']),
+                    'Selected root changed before removal: ' + release)
+            write_receipt(evidence_fd, release + '-started.json', encoded({
+                'at': utc(), 'release': release, 'files': len(record['selected']),
                 'metadataSha256': manifest_sha}) + b'\n')
-            progress[label] = 0
-            progress[label] = remove_selected(root_fds[target], record, kind)
-            require((kind != 'source' or git_guard(roots[target]) == record['git'])
+            progress[release] = 0
+            progress[release] = remove_selected(root_fds[release], record)
+            require(git_guard(roots[release]) == record['git']
                     and sibling_receipts(context, release) == record['receipts'],
-                    'Git data or a retained receipt changed: ' + label)
-            write_receipt(evidence_fd, label + '-completed.json', encoded({
-                'at': utc(), 'release': release, 'kind': kind, 'removedFiles': progress[label],
+                    'Git data or a retained receipt changed: ' + release)
+            write_receipt(evidence_fd, release + '-completed.json', encoded({
+                'at': utc(), 'release': release, 'removedFiles': progress[release],
                 'allocatedBytes': record['selectedAllocatedBytes'], 'receiptsVerified': True}) + b'\n')
-            emit('working-files-retired', release=release, kind=kind, removed=progress[label],
+            emit('working-files-retired', release=release, removed=progress[release],
                  allocatedBytes=record['selectedAllocatedBytes'])
         require(secure_read(context.config, 65536) == config_before and secure_read(context.state) == state_before,
                 'Lifecycle config or state changed during removal')
