@@ -821,9 +821,18 @@ The read-only inventory on 2026-12-17 measured 1,828,384,768 bytes to free in
 commit is on GitHub `main`, so a checkout can be restored with
 `git checkout -- .` and `npm ci`. The first host `check` on 2026-12-17 stopped
 at the boot-log guard described in the next section, before it read any of the
-six checkouts. Nothing was removed. The repaired package was installed the same
-day, and the tool now pins its configuration. `check` has not been rerun.
-`check` and `apply` each need an owner decision at action time.
+six checkouts. The repaired package was installed the same day, and commit
+`e660236c` moved the tool's configuration pin to it.
+
+The owner then approved `check` and `apply`, and both passed on 2026-12-17.
+`apply` finished at 15:40 EST and removed 55,893 files and 1,828,384,768 bytes.
+Free root space rose from 11.23 GB to 13.05 GB, which cleared the 12 GiB
+warning. Folders, `.git` data and receipts stayed, and the live and rollback
+releases verified again afterward. The `completed.json` receipt in that evidence
+folder has SHA-256
+`943023281d9d48a7e56c089e9c56ec7fa876f8015a32d5e8b6f7858b00cb3fa8`. This scope
+is finished: `apply` refuses to run again while its evidence folder exists, and
+any new scope needs its own review and owner decision.
 
 ## Boot-log guard repair — 2026-12-17
 
