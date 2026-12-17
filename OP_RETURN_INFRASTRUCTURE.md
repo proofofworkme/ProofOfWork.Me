@@ -821,9 +821,9 @@ The read-only inventory on 2026-12-17 measured 1,828,384,768 bytes to free in
 commit is on GitHub `main`, so a checkout can be restored with
 `git checkout -- .` and `npm ci`. The first host `check` on 2026-12-17 stopped
 at the boot-log guard described in the next section, before it read any of the
-six checkouts. Nothing was removed. The tool pins the installed retention
-configuration, so that pin must follow the repaired package before `check` can
-run again. `check` and `apply` each need an owner decision at action time.
+six checkouts. Nothing was removed. The repaired package was installed the same
+day, and the tool now pins its configuration. `check` has not been rerun.
+`check` and `apply` each need an owner decision at action time.
 
 ## Boot-log guard repair — 2026-12-17
 
@@ -856,6 +856,12 @@ The installer option is unchanged: `plan-upgrade-complete
 --reconcile-boot-reexecution`, bound to the exact completed state, config and
 package. The storage verifier and the policy hash allowlist must change; the
 installer itself may, and no other package file can.
+
+The repaired package was installed on 2026-12-17 from commit `6ff85548`:
+package `04cb13120890…`, configuration SHA-256
+`427c7343dbbe1fbd8cfcfde73d20505d851752e2c65ab10a759ee6ace08fcfe4`, state
+revision 442. The previous package and copies of the prior configuration and
+state stay under `cleanup-evidence`. The live pair did not change.
 
 The repair covers this one run. If an automatic update runs `dmesg.service`
 again and a later reload clears the result, the guard will refuse again. It
