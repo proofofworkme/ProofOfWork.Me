@@ -1297,6 +1297,7 @@ class PackagingTests(unittest.TestCase):
     def test_remote_timeout_only_extends_completed_mutation(self):
         cases = [('inventory', {}, 180), ('install', {}, 180),
                  ('upgrade-inventory', {'mode': 'completed-config-repair'}, 1800),
+                 ('upgrade-capacity', {'configSha256': 'a' * 64, 'payload': {}}, 1800),
                  ('upgrade', {'request': {}}, 1800),
                  ('upgrade', {'request': {'mode': 'completed-cycle'}}, 3600),
                  ('upgrade', {'request': {'mode': 'completed-config-repair'}}, 3600),
@@ -1306,6 +1307,37 @@ class PackagingTests(unittest.TestCase):
                     return_value=subprocess.CompletedProcess([], 0, b'{}')) as dispatch:
                 I.remote(operation, value)
                 self.assertEqual(dispatch.call_args.kwargs['timeout'], seconds)
+
+    def test_package_chain_capacity_uses_the_new_verifier_on_the_installed_state(self):
+        calls = []
+        proof = {'retired': 'payloads'}
+        class Context:
+            def __init__(self): self.proof = proof
+            def verify_successor_capacity(self, state, config_sha, config):
+                calls.append((state, config_sha, config)); return {'limit': 64, 'used': 16, 'remaining': 48}
+        loaded = {}
+        def verifier(payload, name, relative, bindings=None):
+            loaded[relative] = bindings
+            return types.SimpleNamespace(load_verified_retirement=lambda binding, layout, pair: Context())
+        files = {'deploy/ui-retention/' + name: {'base64': base64.b64encode(name.encode()).decode()}
+                 for name in ('amo_341_recovery.py', 'recovery_exchange.py')}
+        runtime = types.SimpleNamespace(retirement=types.SimpleNamespace(proof=proof), layout=object(),
+            config={'payloadRetirement': {'mode': 'complete'}}, config_sha='c' * 64,
+            S=types.SimpleNamespace(protected_pair=lambda layout, cache: None), state=lambda: ({'revision': 442}, 'd' * 64))
+        with patch.object(I, 'verifier_module', verifier):
+            self.assertEqual(I.successor_capacity({'files': files}, runtime), {'limit': 64, 'used': 16, 'remaining': 48})
+            self.assertEqual(calls, [({'revision': 442}, 'c' * 64, runtime.config)])
+            bound = loaded['deploy/ui-retention/retirement_receipt.py']
+            self.assertEqual((bound['_BOUND_AMO_341_SOURCE'], bound['_BOUND_AMO_341_EXCHANGE_SOURCE']),
+                             (b'amo_341_recovery.py', b'recovery_exchange.py'))
+            self.assertIn('deploy/ui-retention/failed_prepare_repair.py', loaded)
+            runtime.retirement.proof = {'other': 'proof'}
+            with self.assertRaisesRegex(ValueError, 'changed authenticated retirement proof'):
+                I.successor_capacity({'files': files}, runtime)
+            runtime.retirement = None
+            self.assertIsNone(I.successor_capacity({'files': files}, runtime))
+        with self.assertRaisesRegex(ValueError, 'Expanded capacity request'):
+            I.upgrade_capacity({'configSha256': 'a' * 64, 'payload': {}, 'extra': 1})
 
     def test_expired_journal_upgrade_preserves_completion_and_checks_new_guards_before_switch(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(I.subprocess,'run',

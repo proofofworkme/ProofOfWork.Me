@@ -903,6 +903,48 @@ the held files do not change. Use the ordinary `plan-upgrade-complete` while the
 installed guard still accepts the current run. This grants no installation,
 publication or deletion authority.
 
+### Package chain limit — failed install and restore, 2026-12-17
+
+The first install of the lasting boot-log check (commit `bae7c6c2`, package
+`b1b72f16f4b78f48ebcfaa35f665d08a8f91a6cea9d07d42f9e587c50c52af24`) switched the
+config and state to revision 444 at about 23:20 UTC and then failed its own
+verification with `Retirement package upgrade chain exceeds bound`. The
+retirement verifier allowed 16 package states ahead of the pinned 343 recovery.
+The install earlier that day (commit `6ff85548`, revision 442) was the 16th, and
+the read-only plan did not test the bound. The live site was not affected.
+
+With the owner's approval the two files were put back at 23:33 UTC under the
+deployment lock from the failed journal's `prior-config.json` and
+`prior-state.json`: config
+`427c7343dbbe1fbd8cfcfde73d20505d851752e2c65ab10a759ee6ace08fcfe4` and state
+`dcd4a9ceb76c8ee149124463d151ddff62598c2e6c2d11bb25add96dc5ac9fa4`, revision 442.
+A full `plan-upgrade-complete` review of the restored state then passed. Copies
+of the two replaced files and a receipt are in
+`cleanup-evidence/ui-retention-upgrade-reversal-b1b72f16f4b7-20261217`. The
+unused package and its journal with `verification-failed.json` stay as evidence;
+a later install has a different package hash and does not read them.
+
+The drafted successor, not installed:
+
+- `PACKAGE_CHAIN_LIMIT` in `deploy/ui-retention/retirement_receipt.py` is 64. It
+  counts the package states ahead of the 343 recovery. A walk that reaches the
+  original config without that recovery keeps the first bound of 16
+  (`ORIGIN_DIRECT_LIMIT`), so the unsealed 341 state is refused as before.
+- `plan-upgrade-complete` and `plan-upgrade-publication-preserved` make a second
+  read-only call, `upgrade-capacity`. On the host the new package's verifier
+  walks the installed chain with one place held back, and the plan prints
+  `packageChain` with `limit`, `used` and `remaining`. With no place left it
+  refuses with `Retirement package upgrade chain has no room for another
+  package`. `upgrade` repeats the check under the lock before it writes anything.
+- Run read-only against the host on 2026-12-17, the drafted check reported 16 of
+  64 used, refused with the limit set to 16, and the drafted verifier accepted
+  the saved 17-state revision 444.
+
+Each package install uses one place, and one full walk takes about one second
+per package state. Before `remaining` nears zero, replace the growing walk with
+a sealed checkpoint; do not only raise the number again. This grants no
+installation, publication or deletion authority.
+
 ## Publication forecast for the 0b5182fbb954 rollback pair — 2026-12-15
 
 The live pair is release `0b5182fbb954-20261212T022750Z` over rollback
@@ -10665,6 +10707,10 @@ is independent of later ordinary release-cycle IDs. Pending retirement, a
 stripped anchor, altered original authority or an unsealed ancestor refuses.
 Only the installer's existing locked first-verification window may defer the
 current seal; normal status requires it. Historical evidence is never rewritten.
+Since the 2026-12-17 successor the bound of 16 applies only to a walk that
+reaches the original config directly. Ahead of the 343 recovery a normal walk
+may visit 64 package states; see
+[the package chain limit](#package-chain-limit--failed-install-and-restore-2026-12-17).
 Status reports `verifiedRetirementPolicyCodeSha256` for the historical authority,
 `verifiedCurrentPackageSha256` for the installed package, and
 `verifiedRetirementSourceConfig` for the original config anchor. Current consumers

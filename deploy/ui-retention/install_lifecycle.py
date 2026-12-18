@@ -537,6 +537,32 @@ def upgrade_inventory(request, prefix=Path('/')):
         return upgrade_inventory_locked(request, prefix)
 
 
+def successor_capacity(payload, runtime):
+    """The new package must have room to verify the state its own install creates."""
+    if getattr(runtime, 'retirement', None) is None:
+        return None
+    def source(name):
+        return base64.b64decode(payload['files']['deploy/ui-retention/' + name]['base64'], validate=True)
+    rules = verifier_module(payload, 'capacity_retirement', 'deploy/ui-retention/retirement_receipt.py', {
+        '_BOUND_AMO_341_SOURCE': source('amo_341_recovery.py'),
+        '_BOUND_AMO_341_EXCHANGE_SOURCE': source('recovery_exchange.py'),
+        '_BOUND_FAILED_PREPARE_REPAIR': verifier_module(payload, 'capacity_failed_prepare_repair',
+                                                        'deploy/ui-retention/failed_prepare_repair.py')})
+    context = rules.load_verified_retirement(runtime.config['payloadRetirement'], runtime.layout,
+                                             lambda layout: runtime.S.protected_pair(layout, {}))
+    require(context.proof == runtime.retirement.proof, 'New package changed authenticated retirement proof')
+    state, _ = runtime.state()
+    return context.verify_successor_capacity(state, runtime.config_sha, runtime.config)
+
+
+def upgrade_capacity(value, prefix=Path('/')):
+    """Read-only: would the reviewed package verify its own installed state?"""
+    require(set(value) == {'configSha256', 'payload'}, 'Expanded capacity request')
+    validate_payload(value['payload'])
+    with deploy_lock(prefix):
+        return successor_capacity(value['payload'], existing_runtime(value['configSha256'], prefix))
+
+
 def publication_review(runtime, request):
     """Qualify an exact published state while preserving its predecessor."""
     payload = request['verificationPayload']; validate_payload(payload)
@@ -1433,6 +1459,8 @@ def upgrade_remote(plan, prefix=Path('/')):
         package = at(payload['config']['package']['path'])
         journal = at(EVIDENCE) / ('ui-lifecycle-upgrade-' + payload['config']['package']['sha256'])
         require(not os.path.lexists(package) and not os.path.lexists(journal), 'Prior upgrade/package requires explicit reconciliation')
+        # Nothing is written if the new verifier could not accept one more package state.
+        successor_capacity(payload, existing_runtime(plan['request']['configSha256'], prefix))
         planned = dict(old_state, configSha256=payload['configSha256'], revision=old_state['revision'] + 2,
                        status='complete' if completed_mode else 'retention-incomplete', pending=None, activePhase=None,
                        completedContext=old_state['completedContext'] if completed_mode or publication_mode else None,
@@ -1639,7 +1667,8 @@ def remote(operation, value=None):
     code = source.rsplit("if __name__ == '__main__':", 1)[0]
     code += '\nvalue=json.loads(base64.b64decode(' + repr(base64.b64encode(encoded(value)).decode()) + '))\n'
     operations = {'inventory': 'guard_inventory()', 'install': 'install_remote(value)',
-                  'upgrade-inventory': 'upgrade_inventory(value)', 'upgrade': 'upgrade_remote(value)'}
+                  'upgrade-inventory': 'upgrade_inventory(value)', 'upgrade': 'upgrade_remote(value)',
+                  'upgrade-capacity': 'upgrade_capacity(value)'}
     for action in ('plan', 'apply', 'status', 'reconcile'):
         operations['amo341-' + action] = "run_amo_341(" + repr(action) + ", value)"
     require(operation in operations, 'Unknown installer operation')
@@ -1731,10 +1760,11 @@ def main():
                        stateSha256=args.state_sha256, verificationPayload=payload, **evidence)
         before = remote('upgrade-inventory', request)
         payload = preserve_retirement(payload, before)
+        capacity = remote('upgrade-capacity', {'configSha256': args.config_sha256, 'payload': payload})
         plan = {'schema': 'pow-ui-retention-upgrade-plan-v1', 'scopeApprovalSha256': APPROVAL,
                 'payload': payload, 'request': request, 'before': before}
         output = args.output.absolute(); save(output, encoded(plan))
-        print(json.dumps({'plan': str(output), 'sha256': sha(encoded(plan)),
+        print(json.dumps({'plan': str(output), 'sha256': sha(encoded(plan)), 'packageChain': capacity,
                           'retentionComplete': False, 'freshPreparationRequired': True,
                           'preservedPublication': before['publicationReview']['publicationVerification']['authority']['live']}))
     elif args.operation in ('plan-upgrade-complete', 'plan-upgrade-config-repair'):
@@ -1775,10 +1805,11 @@ def main():
         if payload['config'].get('payloadRetirement') is not None:
             require(request['mode'] == 'completed-cycle',
                     'Retirement package upgrade requires exact completed-cycle mode')
+        capacity = remote('upgrade-capacity', {'configSha256': args.config_sha256, 'payload': payload})
         plan = {'schema': 'pow-ui-retention-upgrade-plan-v1', 'scopeApprovalSha256': APPROVAL,
                 'payload': payload, 'request': request, 'before': before}
         output = args.output.absolute(); save(output, encoded(plan))
-        print(json.dumps({'plan': str(output), 'sha256': sha(encoded(plan)),
+        print(json.dumps({'plan': str(output), 'sha256': sha(encoded(plan)), 'packageChain': capacity,
                           'config': {'path': CONFIG, 'sha256': payload['configSha256']},
                           'preservedCompletedCycleId': plan['before']['completedReview']['lastCompleted']['cycleId'],
                           'freshPreparationRequired': False}))

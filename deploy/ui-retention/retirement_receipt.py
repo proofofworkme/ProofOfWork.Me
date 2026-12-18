@@ -769,6 +769,12 @@ TOKEN = object()
 AMO_341_PROOF_SOURCE_SHA = '51b071171cf923d8d7b3c43a76748aaca31837af79a67a6ae805006d7548b942'
 
 
+# Package states a normal walk may visit ahead of the pinned 343 recovery. The
+# installer refuses in its read-only plan when a new package would not fit.
+PACKAGE_CHAIN_LIMIT = 64
+ORIGIN_DIRECT_LIMIT = 16
+
+
 def amo_341_recovery_module():
     path = Path(__file__).with_name('amo_341_recovery.py')
     raw = globals().get('_BOUND_AMO_341_SOURCE')
@@ -1009,6 +1015,14 @@ class VerifiedRetirement:
         """Follow sealed config upgrades independently of later ordinary cycles."""
         return self._package_ancestry(state, config_sha, config, origin_sha, verify_current_seal)
 
+    def verify_successor_capacity(self, state, config_sha, config):
+        """Refuse before any switch when one more package state could not be verified."""
+        anchor = source_config(config)
+        measure = {'limit': ORIGIN_DIRECT_LIMIT, 'used': 1}
+        if anchor is not None:
+            self._package_ancestry(state, config_sha, config, anchor['sha256'], True, reserved=1, measure=measure)
+        return dict(measure, remaining=measure['limit'] - measure['used'])
+
     def verify_failed_amo_341(self, state, config):
         """Read the fixed failed chain for prospective review; this never issues normal status."""
         recovery = amo_341_recovery_module()
@@ -1044,8 +1058,10 @@ class VerifiedRetirement:
         return self._lifecycle_state(state, state['configSha256'], config, require_current_seal, mode)
 
     def _package_ancestry(self, state, config_sha, config, origin_sha, verify_current_seal,
-                          historical=None, mode=None):
+                          historical=None, mode=None, reserved=0, measure=None):
         anchor = source_config(config)
+        require(reserved in (0, 1) and (not reserved or historical is None and mode is None),
+                'Unknown package chain reservation')
         require(anchor is not None and anchor['sha256'] == origin_sha,
                 'Retirement package upgrade lacks original config anchor')
         seen = set()
@@ -1054,7 +1070,12 @@ class VerifiedRetirement:
         authorized_successor = False
         authorized_monthly = False
         authorized_boot = False
-        limit = 16 if historical is None else historical.AUTHORITY['historicalStates']
+        # PACKAGE_CHAIN_LIMIT bounds the configs ahead of the pinned 343 recovery.
+        # A walk that reaches the origin without it keeps the first bound of 16.
+        direct = historical is None
+        limit = PACKAGE_CHAIN_LIMIT - reserved if direct else historical.AUTHORITY['historicalStates']
+        full = ('Retirement package upgrade chain has no room for another package' if reserved
+                else 'Retirement package upgrade chain exceeds bound')
         lineage_origin = 0
         def repair_module():
             repair = globals().get('_BOUND_FAILED_PREPARE_REPAIR')
@@ -1080,6 +1101,9 @@ class VerifiedRetirement:
             if historical is not None:
                 historical_rows.append([config_sha, digest(encoded(state)), state['revision'], config['package']['sha256']])
             if config_sha == origin_sha:
+                require(not direct or len(seen) <= ORIGIN_DIRECT_LIMIT - reserved, full)
+                if measure is not None and direct:
+                    measure.update(limit=ORIGIN_DIRECT_LIMIT, used=len(seen))
                 if historical is not None:
                     historical.check_history(historical_rows)
                 require(config.get('payloadRetirementSourceConfig') is None,
@@ -1216,8 +1240,11 @@ class VerifiedRetirement:
                                                provisional=not position and mode == 'provisional',
                                                require_current_seal=bool(position) or verify_current_seal, lexists=os.path.lexists)
                 limit = position + 1 + historical.AUTHORITY['historicalStates']
+                direct = False
+                if measure is not None:
+                    measure.update(limit=PACKAGE_CHAIN_LIMIT, used=position + 1)
             config, config_sha, state = prior_config, prior_config_binding['sha256'], prior_state
-        raise ValueError('Retirement package upgrade chain exceeds bound')
+        raise ValueError(full)
 
     def verify_lifecycle_state(self, state, config_sha, *, config=None, verify_current_seal=True):
         """Authenticate the append-only transition; never rewrite old upgrade proof."""

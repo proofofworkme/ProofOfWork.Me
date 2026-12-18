@@ -263,6 +263,67 @@ class PackageUpgradeTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'bound'):
                 f.verify()
 
+    def test_direct_chain_keeps_its_first_bound_of_sixteen(self):
+        with Ancestry() as f:
+            for number in range(1, 16):
+                f.upgrade(number)
+            f.verify()
+            f.upgrade(16)
+            with self.assertRaisesRegex(ValueError, 'chain exceeds bound'):
+                f.verify()
+
+    def test_successor_capacity_refuses_before_the_last_place_is_overrun(self):
+        with Ancestry() as f:
+            self.assertEqual(f.context.verify_successor_capacity(f.initial, f.origin_sha, f.original),
+                             {'limit': 16, 'used': 1, 'remaining': 15})
+            for number in range(1, 15):
+                f.upgrade(number)
+            self.assertEqual(f.context.verify_successor_capacity(f.state, f.config_sha, f.config),
+                             {'limit': 16, 'used': 15, 'remaining': 1})
+            f.upgrade(15)
+            f.verify()
+            with self.assertRaisesRegex(ValueError, 'no room for another package'):
+                f.context.verify_successor_capacity(f.state, f.config_sha, f.config)
+            # Capacity is a normal sealed walk: it never borrows the installer window.
+            del f.fixture.files[f.edges[-1]['upgrade']['statusVerificationPath']]
+            with self.assertRaises(FileNotFoundError):
+                f.context.verify_successor_capacity(f.state, f.config_sha, f.config)
+
+    def test_recovery_extends_the_bound_and_reports_the_places_ahead_of_it(self):
+        self.assertEqual((R.PACKAGE_CHAIN_LIMIT, R.ORIGIN_DIRECT_LIMIT), (64, 16))
+        calls = []
+        with Ancestry() as f:
+            for number in range(1, 18):
+                f.upgrade(number)
+            edge = f.edges[-1]
+            intent = json.loads(f.fixture.files[edge['upgrade']['intentPath']])
+            intent['plan']['request']['amo341Recovery'] = 'c' * 64
+            binding = f.put(edge['upgrade']['intentPath'], intent)
+            f.state['lastUpgrade']['intentSha256'] = binding['sha256']
+            done = dict(edge['done'], intent=binding,
+                        state={'path': STATE, 'sha256': R.digest(R.encoded(f.state))})
+            completed = f.put(edge['upgrade']['completionPath'], done)
+            seal = json.loads(f.fixture.files[edge['upgrade']['statusVerificationPath']])
+            f.put(edge['upgrade']['statusVerificationPath'],
+                  dict(seal, state=done['state'], upgradeReceipt=completed))
+            stub = SimpleNamespace(AUTHORITY={'historicalStates': 17},
+                                   verify_edge=lambda *a: calls.append('edge'),
+                                   verify_exchange=lambda *a, **k: calls.append('exchange'),
+                                   check_history=lambda rows: calls.append(len(rows)))
+            with patch.object(R, 'amo_341_recovery_module', lambda: stub):
+                f.verify()
+                self.assertEqual(calls, ['edge', 'exchange', 17])
+                self.assertEqual(f.context.verify_successor_capacity(f.state, f.config_sha, f.config),
+                                 {'limit': 64, 'used': 1, 'remaining': 63})
+
+    def test_reservation_is_closed_to_recovery_walks(self):
+        with Ancestry() as f:
+            f.upgrade(1)
+            for arguments in ({'reserved': 2}, {'reserved': 1, 'mode': 'prospective'},
+                              {'reserved': 1, 'historical': SimpleNamespace(AUTHORITY={'historicalStates': 17})}):
+                with self.assertRaisesRegex(ValueError, 'Unknown package chain reservation'):
+                    f.context._package_ancestry(f.state, f.config_sha, f.config, f.origin_sha, True, **arguments)
+
 
 if __name__ == '__main__':
     unittest.main()
