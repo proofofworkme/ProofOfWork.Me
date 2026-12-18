@@ -612,10 +612,9 @@ if surfaces[:1] in (["--permission-v5"], ["--pay-v6"], ["--liquidity-v7"]):
     maximum_reference_edges = 7424 if pay else 6400
     maximum_reference_candidates = 1638400 if pay else 1507328
     if liquidity:
-        # Provisional V7: the V6 ceilings scaled by 24/23 and rounded up,
-        # aligned with the stager until the built V7 graph is measured.
-        maximum_dependencies = 1984
-        maximum_reference_edges = 7808
+        # Measured Liquidity V7: 1,968 paths / 8,088 edges / 1,656,244 raw.
+        maximum_dependencies = 2048
+        maximum_reference_edges = 8320
         maximum_reference_candidates = 1769472
 dependency_count = 0
 reference_edge_count = 0

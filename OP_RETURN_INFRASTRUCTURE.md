@@ -1348,11 +1348,14 @@ all recognise the V7 family. The storage writer's new SHA-256 is admitted in
 Compatibility limits follow the prior live family. The first V7 publication
 is judged by the live V6 graph (1,856 paths, 7,424 edges, 1,638,400 raw
 matches). V7 as a prior family has its own bounds in the paired stager and
-publisher: 1,984 paths, 7,808 edges and 1,769,472 raw matches. These are the
-V6 ceilings scaled by 24/23 and rounded up, and they are **provisional**: no
-V7 graph has been built or measured. Before helper promotion, measure the
-current V6 graph and the built V7 candidate on the VPS and replace the
-provisional numbers with measured ones, as the November 15 calibration did.
+publisher: 2,048 paths, 8,320 edges and 1,769,472 raw matches. They were
+calibrated on December 18. The live V6 graph measured 1,794 paths, 7,245
+edges and 1,568,832 raw matches on the UI host. The V7 candidate built from
+`1a9b6a49` as `1a9b6a49f69b-20261218T204045Z` measured 1,968 paths, 8,088
+edges and 1,656,244 raw matches on the node VPS, so the earlier provisional
+1,984-path and 7,808-edge bounds (V6 scaled by 24/23) were too low and were
+replaced. That build is measurement evidence only; the published release is
+rebuilt from the commit that carries the calibrated bounds.
 
 Order on the UI host: upgrade the installed retention lifecycle package,
 install the hash-bound helper candidates, publish the complete V7 release,

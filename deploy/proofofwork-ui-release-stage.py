@@ -88,11 +88,11 @@ V5_MAXIMUM_REFERENCE_CANDIDATES = 1507328
 V6_MAXIMUM_DEPENDENCIES = 1856
 V6_MAXIMUM_REFERENCE_EDGES = 7424
 V6_MAXIMUM_REFERENCE_CANDIDATES = 1638400
-# Liquidity V7 adds a 24th root. These bounds scale the V6 ceilings by 24/23
-# and round up; they are provisional until the built V7 graph is measured on
-# the VPS. Select them only for the exact live V7 family.
-V7_MAXIMUM_DEPENDENCIES = 1984
-V7_MAXIMUM_REFERENCE_EDGES = 7808
+# Liquidity V7 adds a 24th root. The 1a9b6a49 build measured 1,968 paths,
+# 8,088 distinct edges and 1,656,244 raw candidates on the VPS. Select these
+# bounds only for the exact live V7 family.
+V7_MAXIMUM_DEPENDENCIES = 2048
+V7_MAXIMUM_REFERENCE_EDGES = 8320
 V7_MAXIMUM_REFERENCE_CANDIDATES = 1769472
 # The prior 7afc0f95 graph has 1,311,044 raw candidates; the 75948039 article
 # candidate has 1,313,796. The October 15 calibration used 1,376,256

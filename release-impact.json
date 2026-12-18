@@ -136,7 +136,7 @@
         "compatibility"
       ],
       "disposition": "compatible",
-      "reason": "Existing hosts, aliases, preview flags and focused build flags resolve as before. UI release format V7 adds Liquidity as the 24th managed root across the builder, release controller, stager, publisher, provenance, retention and storage helpers; V3 to V6 archives, manifests and rollback roots keep their original families and limits, a payload cannot drop a live Liquidity root, and the historical AMO direct-stage route stays bound to V6. The V7 prior-family limits are provisional until the built graph is measured on the VPS.",
+      "reason": "Existing hosts, aliases, preview flags and focused build flags resolve as before. UI release format V7 adds Liquidity as the 24th managed root across the builder, release controller, stager, publisher, provenance, retention and storage helpers; V3 to V6 archives, manifests and rollback roots keep their original families and limits, a payload cannot drop a live Liquidity root, and the historical AMO direct-stage route stays bound to V6. The V7 prior-family limits are set from the built 1a9b6a49 graph measured on the VPS.",
       "evidence": [
         "src/app/seoMetadata.mjs",
         "scripts/check-seo-metadata.test.mjs",

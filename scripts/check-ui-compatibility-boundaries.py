@@ -93,8 +93,8 @@ class FamilyGraphBoundaries(unittest.TestCase):
     FAMILIES = (
         ('v5', stage.PERMISSION_SURFACES, 1664, 6400, 1507328),
         ('v6', stage.PAY_SURFACES, 1856, 7424, 1638400),
-        # Provisional V7: the V6 ceilings scaled by 24/23 and rounded up.
-        ('v7', stage.LIQUIDITY_SURFACES, 1984, 7808, 1769472),
+        # Measured V7: 1,968 paths / 8,088 edges / 1,656,244 raw.
+        ('v7', stage.LIQUIDITY_SURFACES, 2048, 8320, 1769472),
     )
 
     def graph_boundary(self, surfaces, dependencies, edges):
@@ -105,13 +105,15 @@ class FamilyGraphBoundaries(unittest.TestCase):
             for surface in incoming:
                 (candidate / ('proofofwork-' + surface)).mkdir(parents=True)
             remaining_imports = edges - dependencies
+            # V7 measured more than four edges per path; older families keep three imports per file.
+            per_file = -(-remaining_imports // dependencies)
             for index, surface in enumerate(surfaces):
                 count = dependencies // len(surfaces) + (index < dependencies % len(surfaces))
                 root = live / ('proofofwork-' + surface)
                 (root / 'assets').mkdir(parents=True)
                 (root / 'index.html').write_text(''.join(f'<script src="/assets/{n}.js"></script>' for n in range(count)))
                 for n in range(count):
-                    imports = min(3, remaining_imports)
+                    imports = min(per_file, remaining_imports)
                     remaining_imports -= imports
                     (root / 'assets' / f'{n}.js').write_text(
                         ''.join(f'import "./{(n + j + 1) % count}.js";\n' for j in range(imports)))
@@ -151,7 +153,7 @@ class FamilyGraphBoundaries(unittest.TestCase):
         self.graph_boundary(stage.PAY_SURFACES, 1856, 7424)
 
     def test_v7_prior_to_v7_uses_v7_path_and_edge_boundaries(self):
-        self.graph_boundary(stage.LIQUIDITY_SURFACES, 1984, 7808)
+        self.graph_boundary(stage.LIQUIDITY_SURFACES, 2048, 8320)
 
     def test_raw_occurrences_enforced_by_model_copy_and_publisher(self):
         for family, surfaces, _, _, raw_limit in self.FAMILIES:
