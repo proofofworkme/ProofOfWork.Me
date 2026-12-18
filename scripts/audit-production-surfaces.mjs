@@ -286,6 +286,13 @@ const SURFACES = [
     probes: [{ label: "Search coverage", url: apiUrl("/api/v1/search?network=livenet&limit=1"), validate: validateSearch }],
   },
   {
+    key: "liquidity",
+    title: "liquidity.proofofwork.me",
+    url: "https://liquidity.proofofwork.me/",
+    probes: [{ label: "oldest sealed WORK listings", validate: validateLiquidityBook,
+      url: apiUrl("/api/v1/marketplace-browse?network=livenet&asset=d4e5ebf11d104d6a63fb74e42094364b25a5f7199a09e5c0e71408972466a8b8&status=sealed&q=&sort=oldest&limit=1&includeSummary=0&unitFaceProofs=25000") }],
+  },
+  {
     key: "code",
     title: "code.proofofwork.me",
     url: "https://code.proofofwork.me/",
@@ -358,6 +365,15 @@ function validateIndexedJson(json) {
     "tipHeight",
   ]);
   assertCondition(checkpoint !== null, "missing indexed block checkpoint");
+}
+
+function validateLiquidityBook(json) {
+  assertCondition(!jsonErrorMessage(json) && json.contract === "proof-amo-browse-v1" && json.network === "livenet" &&
+    json.book?.sort === "oldest" && json.book.status === "sealed" && json.book.unitFaceProofs === 25000 &&
+    Array.isArray(json.book.items) && Number.isSafeInteger(json.book.totalCount),
+    "The oldest-first WORK book is unavailable");
+  assertCondition(Number.isSafeInteger(json.checkpoint?.height) && /^[0-9a-f]{64}$/u.test(json.checkpoint.blockHash ?? ""),
+    "The WORK book checkpoint is malformed");
 }
 
 function validateSearch(json) {

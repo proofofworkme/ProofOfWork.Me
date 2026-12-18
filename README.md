@@ -73,6 +73,7 @@ permission.proofofwork.me   wallet-bound on-chain agent permissions
 pay.proofofwork.me          on-chain invoices and exact settlement receipts
 amo.proofofwork.me
 marketplace.proofofwork.me -> https://amo.proofofwork.me/
+liquidity.proofofwork.me    read-only WORK buy-back addresses and next listing
 credit.proofofwork.me
 token.proofofwork.me -> https://credit.proofofwork.me/
 tokens.proofofwork.me -> https://credit.proofofwork.me/
@@ -108,6 +109,7 @@ Production app roles:
 - `permission.proofofwork.me` manages confirmed wallet-bound agent grants and their replacement/revocation history, also at Computer `/?folder=permission`. Human grant writes use local UniSat review with a mainnet P2PKH wallet and verified output-committing signatures. New grants record a chosen agent fee rate using the shared presets/custom control; older absolute-cap grants retain their original rules. Autonomous signing stays closed until its protected bridge is verified. See [PERMISSION.md](PERMISSION.md).
 - `amo.proofofwork.me` is the canonical Autonomous Money Organization surface. Governed WORK units plus ID, DNS, credit, POWB, and INCB sale-ticket markets share this app.
 - `marketplace.proofofwork.me` is a retained URI-preserving compatibility route to AMO.
+- `liquidity.proofofwork.me` is the read-only WORK buy-back view: the 25,000-proof and 250,000-proof buy-back addresses, how far each confirmed balance covers its next listing, the next listing chosen by earliest listing block then highest buyer arb, and the WORK, ID and DNS registry addresses. It connects no wallet and has no Computer workspace. See [MARKETPLACE.md](MARKETPLACE.md#work-buy-back).
 - `credit.proofofwork.me` is the standalone mainnet credit creation and mint app.
 - `token.proofofwork.me` and `tokens.proofofwork.me` redirect permanently to `https://credit.proofofwork.me/`.
 - `wallet.proofofwork.me` is the standalone credit wallet for confirmed balances, transfers, listings, delistings, and sale history touching the connected address.
@@ -1183,6 +1185,7 @@ Boost -> /?boost=1
 Publish -> /?publish=1
 Search -> /?search-app=1
 AMO -> /?marketplace=1
+Liquidity -> /?liquidity=1
 Credit -> /?credit=1
 Wallet -> /?wallet=1
 WORK -> /?work=1
@@ -1245,6 +1248,15 @@ To build the standalone Pay app for production:
 ```bash
 VITE_PAY_ONLY=1 VITE_POW_API_BASE=https://pay.proofofwork.me npm run build
 ```
+
+To build the standalone Liquidity app for production:
+
+```bash
+VITE_LIQUIDITY_ONLY=1 VITE_POW_API_BASE=https://liquidity.proofofwork.me npm run build
+```
+
+The V7 release builder adds Liquidity as the 24th managed root. Historical V6
+releases retain their original 23-root verification.
 
 Run heavy release builds on the VPS under the storage policy; these focused
 commands describe the build target, not authorization to bypass release checks.

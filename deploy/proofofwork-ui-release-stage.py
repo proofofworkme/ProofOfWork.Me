@@ -52,6 +52,7 @@ SURFACES = (
 PAGES_SURFACES = tuple(sorted((*SURFACES, "pages")))
 PERMISSION_SURFACES = tuple(sorted((*PAGES_SURFACES, "permission")))
 PAY_SURFACES = tuple(sorted((*PERMISSION_SURFACES, "pay")))
+LIQUIDITY_SURFACES = tuple(sorted((*PAY_SURFACES, "liquidity")))
 PRE_JOBS_SURFACES = tuple(surface for surface in SURFACES if surface != "jobs")
 PRE_CODE_SURFACES = tuple(surface for surface in PRE_JOBS_SURFACES if surface != "code")
 PRE_SEARCH_SURFACES = tuple(surface for surface in PRE_CODE_SURFACES if surface != "search")
@@ -87,6 +88,12 @@ V5_MAXIMUM_REFERENCE_CANDIDATES = 1507328
 V6_MAXIMUM_DEPENDENCIES = 1856
 V6_MAXIMUM_REFERENCE_EDGES = 7424
 V6_MAXIMUM_REFERENCE_CANDIDATES = 1638400
+# Liquidity V7 adds a 24th root. These bounds scale the V6 ceilings by 24/23
+# and round up; they are provisional until the built V7 graph is measured on
+# the VPS. Select them only for the exact live V7 family.
+V7_MAXIMUM_DEPENDENCIES = 1984
+V7_MAXIMUM_REFERENCE_EDGES = 7808
+V7_MAXIMUM_REFERENCE_CANDIDATES = 1769472
 # The prior 7afc0f95 graph has 1,311,044 raw candidates; the 75948039 article
 # candidate has 1,313,796. The October 15 calibration used 1,376,256
 # (62,460 headroom above that graph); every raw occurrence still counted.
@@ -331,7 +338,7 @@ class CandidateManagedDeduplicator:
     def open_file(self, relative: str):
         safe_relative(relative, "managed deduplication")
         parts = relative.split("/")
-        if len(parts) < 2 or parts[0] not in {f"proofofwork-{surface}" for surface in PAY_SURFACES}:
+        if len(parts) < 2 or parts[0] not in {f"proofofwork-{surface}" for surface in LIQUIDITY_SURFACES}:
             fail(f"Managed deduplication path is outside managed surfaces: {relative}")
         root_details = self.root.lstat()
         if (root_details.st_dev, root_details.st_ino) != self.root_identity:
@@ -455,7 +462,7 @@ class CandidateManagedDeduplicator:
                         os.unlink(temporary, dir_fd=target_parent)
 
     def add_surface(self, surface: str) -> None:
-        if surface not in PAY_SURFACES:
+        if surface not in LIQUIDITY_SURFACES:
             fail(f"Unknown managed deduplication surface: {surface}")
         before = surface_fingerprint(self.root, surface, self.owner)
         relative_root = f"proofofwork-{surface}"
@@ -924,6 +931,8 @@ def payload_surface_fingerprint(
 
 
 def live_surface_names(root: Path) -> tuple[str, ...]:
+    if os.path.lexists(root / "proofofwork-liquidity"):
+        return LIQUIDITY_SURFACES
     if os.path.lexists(root / "proofofwork-pay"):
         return PAY_SURFACES
     if os.path.lexists(root / "proofofwork-permission"):
@@ -949,10 +958,10 @@ def live_surface_names(root: Path) -> tuple[str, ...]:
 
 def payload_surface_names(root: Path) -> tuple[str, ...]:
     actual = {entry.name for entry in os.scandir(root)}
-    for surfaces in (SURFACES, PAGES_SURFACES, PERMISSION_SURFACES, PAY_SURFACES):
+    for surfaces in (SURFACES, PAGES_SURFACES, PERMISSION_SURFACES, PAY_SURFACES, LIQUIDITY_SURFACES):
         if actual == set(surfaces):
             return surfaces
-    fail("New-build surfaces root must contain exactly the V3 20 or V4 21 or V5 22 or V6 23 surfaces; "
+    fail("New-build surfaces root must contain exactly the V3 20 or V4 21 or V5 22 or V6 23 or V7 24 surfaces; "
          f"received={sorted(actual)}")
 
 
@@ -1036,7 +1045,7 @@ def bounded_managed_fingerprint(
 
 
 def passthrough_fingerprint(root: Path) -> tuple[int, int, str]:
-    excluded = {MANIFEST_NAME, *(f"proofofwork-{surface}" for surface in PAY_SURFACES)}
+    excluded = {MANIFEST_NAME, *(f"proofofwork-{surface}" for surface in LIQUIDITY_SURFACES)}
     return tree_fingerprint(root, excluded_top_level=excluded)
 
 
@@ -1158,6 +1167,12 @@ def dependency_references(
 
 def prior_asset_parser(surfaces):
     family = tuple(sorted(surfaces))
+    if family == LIQUIDITY_SURFACES:
+        return V7_MAXIMUM_DEPENDENCIES, partial(
+            dependency_references,
+            edge_limit=V7_MAXIMUM_REFERENCE_EDGES,
+            candidate_limit=V7_MAXIMUM_REFERENCE_CANDIDATES,
+        )
     if family == PAY_SURFACES:
         return V6_MAXIMUM_DEPENDENCIES, partial(
             dependency_references,
@@ -1764,6 +1779,8 @@ def main() -> int:
             www_details.st_gid,
         )
         live_surfaces = live_surface_names(www_root)
+        if "liquidity" in live_surfaces and "liquidity" not in incoming_surfaces:
+            fail("A payload cannot drop a live Liquidity product; use its verified rollback capability.")
         if "pay" in live_surfaces and "pay" not in incoming_surfaces:
             fail("A payload cannot drop a live Pay product; use its verified rollback capability.")
         if "permission" in live_surfaces and "permission" not in incoming_surfaces:

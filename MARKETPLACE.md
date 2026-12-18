@@ -1339,6 +1339,47 @@ declaration in force. Global V8 admission and existing settlement checks
 continue to apply. The Q16 migration and relic cutover belong to the original
 declaration.
 
+## WORK buy-back
+
+ProofOfWork.Me buys sealed WORK listings back from both books. Buy-back is an
+operating practice, not a protocol rule: each purchase is an ordinary
+`pwt1:buy5` settlement that any buyer could make, and a listing can be bought
+or delisted by anyone before a buy-back confirms.
+
+| Book | Buy-back address | Funded by |
+| --- | --- | --- |
+| 25,000-proof | `19MXUmBgBN3nJr2V1yvEdysZBB8cYSaHk4` | Sweeps of 546-proof WORK registry fees |
+| 250,000-proof | `1GrrXUmBftWhGCF7XfVUQENY8Js6vUiueR` | The 5,460-proof liquidity fee of each 250,000-proof List |
+
+Each address buys one confirmed, sealed, unspent listing from its own book,
+chosen in this order:
+
+1. the earliest listing block (`frozenTerms.listingBlockHeight`);
+2. the highest buyer arb, which is the live WORK floor value of the frozen
+   amount minus the frozen price;
+3. the lowest transaction position in that block
+   (`frozenTerms.listingBlockIndex`), then the listing id.
+
+Canonical V8 network value is nondecreasing, so an earlier listing never
+receives less WORK for the same face. The first two rules therefore agree, and
+the block position decides between equal listings.
+
+A buy pays the frozen price to the seller and 546 sats to the WORK registry,
+plus its miner fee; the seller's 546-sat ticket principal returns with the
+price. Buy-backs are counted once, as AMO sales. They add no separate network
+value, sale volume, or Growth lane.
+
+`liquidity.proofofwork.me` is the read-only view of this practice. It shows
+each buy-back address, its confirmed balance against the next listing's price
+with pending value stated separately, the next listing and seller under the
+rule above, recent address activity, and the WORK, ID and DNS registry
+addresses with their unswept balances. It reads the AMO browse snapshot
+oldest-first, which orders by block time; because block time can move
+backward between blocks, the page reads six hours past the first buyable
+listing and then ranks by exact listing position. It needs no wallet, signs
+nothing, and is display evidence only: it does not establish current
+buyability or signing authority.
+
 ## Current Infinity Bond / POWB Model
 
 Infinity Bonds are `pwm1:m:powb` message actions. A confirmed bond payment mints

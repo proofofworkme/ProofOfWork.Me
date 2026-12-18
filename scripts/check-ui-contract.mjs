@@ -539,7 +539,7 @@ const { APP_LINKS, APP_MENU_GROUPS } = await import(
 const expectedAppMenus = [
   ["Utility", ["Computer", "Desktop", "Browser", "Pages", "Code", "Jobs", "Permission"]],
   ["Identity & social", ["ID", "DNS", "Boost", "Publish"]],
-  ["Finance", ["Pay", "Wallet", "AMO", "Credit", "WORK", "Infinity", "Inception"]],
+  ["Finance", ["Pay", "Wallet", "AMO", "Liquidity", "Credit", "WORK", "Infinity", "Inception"]],
   ["Insights", ["Log", "Growth", "Search"]],
 ];
 const menuLinks = APP_MENU_GROUPS?.flatMap((group) => group.links) ?? [];

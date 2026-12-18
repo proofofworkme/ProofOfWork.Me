@@ -1,5 +1,5 @@
 import {
-  AtSign, BookOpen, BriefcaseBusiness, ChartNoAxesCombined, Code2, Coins,
+  AtSign, BookOpen, BriefcaseBusiness, ChartNoAxesCombined, Code2, Coins, Droplets,
   FilePenLine, FolderOpen, Globe, House, Infinity, ListTree, Mail,
   MessageSquareQuote, Monitor, Network, PanelsTopLeft, Search, ShieldCheck,
   Sprout, Store, TrendingUp, Users, Wallet, ReceiptText, type LucideIcon,
@@ -24,6 +24,7 @@ export const APP_ICONS: Readonly<Record<string, LucideIcon>> = {
   IDs: AtSign,
   DNS: Network,
   AMO: Store,
+  Liquidity: Droplets,
   Credit: Coins,
   Wallet,
   WORK: TrendingUp,

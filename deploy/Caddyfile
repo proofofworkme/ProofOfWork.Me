@@ -345,6 +345,14 @@
 	}
 }
 
+(common_liquidity_app) {
+	import common_static_policy
+	handle {
+		root * /var/www/proofofwork-liquidity
+		import seo_static_routes
+	}
+}
+
 (common_search_app) {
 	import common_static_policy
 	handle {
@@ -399,6 +407,7 @@ http://search.proofofwork.me,
 http://code.proofofwork.me,
 http://jobs.proofofwork.me,
 http://pay.proofofwork.me,
+http://liquidity.proofofwork.me,
 http://amo.proofofwork.me,
 http://marketplace.proofofwork.me,
 http://growth.proofofwork.me,
@@ -483,6 +492,10 @@ jobs.proofofwork.me {
 
 pay.proofofwork.me {
 	import common_pay_app
+}
+
+liquidity.proofofwork.me {
+	import common_liquidity_app
 }
 
 amo.proofofwork.me {

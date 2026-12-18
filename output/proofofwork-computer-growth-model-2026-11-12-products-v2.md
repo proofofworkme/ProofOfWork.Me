@@ -59,4 +59,4 @@ Counts are annual executed scenario rates at horizons measured from May 11, not 
 - DNS owner self-payments and linked parts/linkers have no added scenario payment value. DNS trades appear only in AMO.
 - Standalone social payment estimates use direct owner payments; historical Boost registry wording is not current policy.
 
-The JSON contains complete inherited/new assumptions, 24 product allocations, baseline and rows, plus 0%, 1%, 10% and 100% large-content sensitivity cases. The shared pure model source is `src/features/growth/currentGrowthModel.mjs`; run `npm run model:growth:current` to reproduce both files.
+The JSON contains complete inherited/new assumptions, 25 product allocations, baseline and rows, plus 0%, 1%, 10% and 100% large-content sensitivity cases. The shared pure model source is `src/features/growth/currentGrowthModel.mjs`; run `npm run model:growth:current` to reproduce both files.

@@ -184,4 +184,9 @@ export const CURRENT_GROWTH_PRODUCT_COVERAGE = [...GROWTH_PRODUCT_COVERAGE.map(i
   activity: "Public invoices, exact confirmed payments and receipts use ordinary Mail, with WORK transfers when requested.",
   assumption: "No independent Pay usage or payment forecast is assumed. Requested amounts are not economic activity; confirmed underlying transaction value and fees remain in existing accounting once.",
   source: "PAY.md; exact canonical Pay replay; existing Mail / WORK accounting",
+}, {
+  product: "liquidity", name: "Liquidity", role: "read-only", owner: "AMO", modeledLane: "No incremental lane",
+  activity: "WORK buy-back addresses, their balances and the next listing they buy.",
+  assumption: "A buy-back is an ordinary AMO sale funded by fees already counted once. Displaying it adds no payment or value.",
+  source: "MARKETPLACE.md Expanded WORK liquidity; AMO browse snapshot",
 }];

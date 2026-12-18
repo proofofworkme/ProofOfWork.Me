@@ -14,6 +14,7 @@ import {
   JOBS_APP_URL,
   PAY_APP_URL,
   PERMISSION_APP_URL,
+  LIQUIDITY_APP_URL,
   BROWSER_APP_URL,
   COMPUTER_APP_URL,
   DESKTOP_APP_URL,
@@ -30,6 +31,7 @@ import {
   LOCAL_JOBS_APP_URL,
   LOCAL_PAY_APP_URL,
   LOCAL_PERMISSION_APP_URL,
+  LOCAL_LIQUIDITY_APP_URL,
   LOCAL_COMPUTER_APP_URL,
   LOCAL_DESKTOP_APP_URL,
   LOCAL_DNS_APP_URL,
@@ -188,6 +190,10 @@ const LANDING_APP_GROUPS = [
         icon: APP_ICONS.AMO,
         label: "AMO",
         localHref: LOCAL_MARKETPLACE_APP_URL,
+      },
+      {
+        description: "See the WORK buy-back addresses, how far each is filled, and the next listing they buy.",
+        href: LIQUIDITY_APP_URL, icon: APP_ICONS.Liquidity, label: "Liquidity", localHref: LOCAL_LIQUIDITY_APP_URL,
       },
       {
         description:

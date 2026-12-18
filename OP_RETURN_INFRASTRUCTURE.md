@@ -1324,6 +1324,60 @@ and embedded surfaces, and synchronized GitHub main, primary main, preview and
 production source identities. Tests or source support do not establish owner
 approval, successful recovery, publication, activation or wallet completion.
 
+## Liquidity V7 release contract — 2026-12-18
+
+`liquidity.proofofwork.me` is a read-only view of the WORK buy-back described
+in [MARKETPLACE.md](MARKETPLACE.md#work-buy-back). It adds no protocol, API,
+indexer or wallet behaviour: the page reads the existing AMO browse, WORK floor
+and address endpoints through the shared static policy and API proxy.
+
+The UI release family grows by one root. Format `proofofwork-ui-release-v7`
+manages exactly **24 roots**: the V6 23 plus `/var/www/proofofwork-liquidity`,
+built with `VITE_LIQUIDITY_ONLY=1` and `https://liquidity.proofofwork.me`.
+`deploy/publish/build.py --release-format v7` is the default. V3 to V6 archives,
+manifests and rollback roots keep their original families and verification
+rules, and a payload that omits Liquidity cannot replace a live V7 release.
+The historical AMO direct-stage route stays bound to V6 and is not extended.
+
+The stager, publisher, provenance and verified-retention helpers, the storage
+writer, the Publish renderer installer, the lifecycle host check and the
+`deploy/search/install-ui.py` schema `proof-of-work-liquidity-ui-install-v1`
+all recognise the V7 family. The storage writer's new SHA-256 is admitted in
+`deploy/audit30/ui-release-policy.py` beside every historical writer hash.
+
+Compatibility limits follow the prior live family. The first V7 publication
+is judged by the live V6 graph (1,856 paths, 7,424 edges, 1,638,400 raw
+matches). V7 as a prior family has its own bounds in the paired stager and
+publisher: 1,984 paths, 7,808 edges and 1,769,472 raw matches. These are the
+V6 ceilings scaled by 24/23 and rounded up, and they are **provisional**: no
+V7 graph has been built or measured. Before helper promotion, measure the
+current V6 graph and the built V7 candidate on the VPS and replace the
+provisional numbers with measured ones, as the November 15 calibration did.
+
+Order on the UI host: upgrade the installed retention lifecycle package,
+install the hash-bound helper candidates, publish the complete V7 release,
+run the installer's Caddy phase, then collect the HTTPS verification, which
+compares all 24 hosts with the archive. The Caddy phase refuses unless the
+published manifest is the exact V7 release with all 24 roots, so the hostname
+is not served before its root exists. DNS for the hostname already points at the UI
+host; the certificate is issued when Caddy first loads the site block.
+
+The live pair is release `416c2c1e5d99-20261215T221008Z` over rollback
+`0b5182fbb954-20261212T022750Z`. On 2026-12-18 the owner chose the ordinary
+rotation for this publication: it retires the outgoing rollback's archive group
+(`proofofwork-ui-release-0b5182fbb954-20261212T022750Z.tgz` with its `.sha256`
+and `.provenance`) and the rollback root
+`proofofwork-www-pre-416c2c1e5d99-20261215T221008Z`. This candidate adds exactly
+this ordered pair to `deploy/audit30/ui-storage.py` and
+`deploy/publish/publication_admission.py`. The successor storage writer SHA-256
+is `08d1346f5fda030b9ae2d3c1c2032fd91e48680ea93dc867ebcb7b1ddf19c87c`. The 12 December
+preservation hold is unchanged and disjoint from these four paths. As before,
+this is not installation or deletion authority: the installed retention package
+must be upgraded first, and the retirement needs an owner decision at action
+time.
+`scripts/check-liquidity-ui-release.test.mjs` runs the V6 to V7 publication,
+rollback, no-downgrade, V7 to V7 and family-limit fixtures.
+
 ## Pay version-one release contract
 
 The additive [Pay protocol](PAY.md) uses `pwpay1:` metadata within ordinary

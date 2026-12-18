@@ -28,6 +28,7 @@ SURFACES = 'activity boost browser code computer desktop dns growth id inception
 PAGES_SURFACES = [*SURFACES, 'pages']
 PERMISSION_SURFACES = [*PAGES_SURFACES, 'permission']
 PAY_SURFACES = [*PERMISSION_SURFACES, 'pay']
+LIQUIDITY_SURFACES = [*PAY_SURFACES, 'liquidity']
 ENV = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LC_ALL': 'C', 'GIT_OPTIONAL_LOCKS': '0'}
 EVIDENCE_RESERVE = 32*1024**2
 TOTAL_LOG_CEILING = 16*1024**2
@@ -568,11 +569,14 @@ release_format = p.get('releaseFormat', 'proofofwork-ui-release-v3')
 if source_ready and (sys.flags.optimize or not sys.dont_write_bytecode or phase != 'source'
         or release_format != 'proofofwork-ui-release-v6' or 'amoDirectStage' not in p):
     raise ValueError('Source readiness requires an isolated direct AMO source receiver')
-assert release_format in ('proofofwork-ui-release-v3', 'proofofwork-ui-release-v4', 'proofofwork-ui-release-v5', 'proofofwork-ui-release-v6')
+assert release_format in ('proofofwork-ui-release-v3', 'proofofwork-ui-release-v4', 'proofofwork-ui-release-v5', 'proofofwork-ui-release-v6', 'proofofwork-ui-release-v7')
 if 'managedSurfaces' in p:
-    expected_surfaces = PAY_SURFACES if release_format == 'proofofwork-ui-release-v6' else PERMISSION_SURFACES if release_format == 'proofofwork-ui-release-v5' else PAGES_SURFACES if release_format == 'proofofwork-ui-release-v4' else SURFACES
+    expected_surfaces = LIQUIDITY_SURFACES if release_format == 'proofofwork-ui-release-v7' else PAY_SURFACES if release_format == 'proofofwork-ui-release-v6' else PERMISSION_SURFACES if release_format == 'proofofwork-ui-release-v5' else PAGES_SURFACES if release_format == 'proofofwork-ui-release-v4' else SURFACES
     assert set(p['managedSurfaces']) == set(expected_surfaces) and len(p['managedSurfaces']) == len(expected_surfaces)
-if release_format == 'proofofwork-ui-release-v6':
+if release_format == 'proofofwork-ui-release-v7':
+    assert set(p['managedSurfaces']) == set(LIQUIDITY_SURFACES) and len(p['managedSurfaces']) == 24
+    SURFACES = LIQUIDITY_SURFACES
+elif release_format == 'proofofwork-ui-release-v6':
     assert set(p['managedSurfaces']) == set(PAY_SURFACES) and len(p['managedSurfaces']) == 23
     SURFACES = PAY_SURFACES
 elif release_format == 'proofofwork-ui-release-v5':

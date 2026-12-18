@@ -18,7 +18,7 @@ const PUBLIC_ROOTS = {
   Home: ".landing-app", IDs: ".id-launch-app", DNS: ".id-launch-app", Computer: ".computer-shell",
   Desktop: ".desktop-public-app", Browser: ".browser-public-app", Pages: ".pages-public-app",
   Boost: ".boost-public-app", Publish: ".publish-public-app", Search: ".search-standalone-app",
-  Code: ".code-app", Jobs: ".jobs-app", Pay: ".pay-app", Permission: ".permission-app", AMO: ".marketplace-app",
+  Code: ".code-app", Jobs: ".jobs-app", Pay: ".pay-app", Permission: ".permission-app", AMO: ".marketplace-app", Liquidity: ".liquidity-app",
   Credit: ".token-public-app", Wallet: ".token-wallet-public-app", WORK: ".token-public-app",
   Infinity: ".token-wallet-public-app", Inception: ".token-wallet-public-app",
   Log: ".activity-public-app", Growth: ".growth-public-app",

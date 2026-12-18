@@ -1,55 +1,116 @@
 {
   "format": "pow-upgrade-impact-v1",
-  "upgrade": "connected-wallet-display-query",
-  "liveCheck": "scripts/check-work-floor-display-live.mjs",
+  "upgrade": "work-buy-back-liquidity-surface",
+  "liveCheck": "scripts/check-liquidity-surface-live.mjs",
   "ciTests": [
     "scripts/check-upgrade-impact.test.mjs",
-    "scripts/check-wallet-display-query.test.mjs",
-    "scripts/check-wallet-read-snapshot.test.mjs",
-    "scripts/check-wallet-readiness-freshness.test.mjs",
-    "scripts/check-wallet-read-coalescing.test.mjs",
-    "scripts/wallet-proof-readiness-failure.test.mjs",
-    "scripts/wallet-request-readiness.test.mjs",
-    "scripts/check-marketplace-read-budget.test.mjs",
-    "server/work-amo-v8-metadata-readiness.test.mjs",
-    "server/db/shared-batch-evidence.test.mjs",
-    "server/db/work-batch-reader.test.mjs",
-    "server/db/work-mail-batch-reader.test.mjs",
-    "server/http/responses.test.mjs",
-    "scripts/check-pending-discovery-worker.test.mjs",
-    "src/features/work-batch/workBatchSigning.test.mjs"
+    "src/features/liquidity/liquidityRanking.test.mjs",
+    "scripts/check-seo-metadata.test.mjs",
+    "scripts/check-seo-build.test.mjs",
+    "scripts/check-current-growth.test.mjs",
+    "scripts/check-growth-display.test.mjs",
+    "server/amo-browse-snapshot.test.mjs",
+    "src/features/marketplace/marketplaceBrowse.test.mjs",
+    "scripts/check-liquidity-ui-release.test.mjs",
+    "scripts/check-dual-release-qualification.test.mjs"
   ],
   "reviews": [
     {
       "targets": [
-        "wallet",
-        "computer",
-        "nft"
+        "liquidity"
       ],
       "disposition": "affected",
-      "reason": "Standalone Wallet and the Computer workspace, including its NFT compatibility surface, share the connected account summary poller. Its ordinary summary reads use a narrower duplicate-position query. The holder response preserves exact incoming and outgoing Q16 pending deltas alongside the existing balances, listings, history and checkpoint. Connection behavior and homepage discovery remain the same.",
+      "reason": "New read-only standalone surface. It shows the two WORK buy-back addresses, each confirmed balance against the next listing price with pending value separate, the next listing ranked by earliest listing block, highest buyer arb and block position, recent address activity, and the WORK, ID and DNS registry addresses. Unavailable reads are stated and never rendered as zero.",
       "evidence": [
-        "scripts/check-wallet-display-query.test.mjs",
-        "tests/browser/wallet-connection.spec.mjs",
-        "scripts/check-wallet-read-snapshot.test.mjs",
-        "scripts/check-index-recovery-behavior.mjs",
-        "scripts/check-work-floor-display-live.mjs"
+        "src/features/liquidity/LiquidityRoot.tsx",
+        "src/features/liquidity/liquidityApi.ts",
+        "src/features/liquidity/liquidityRanking.test.mjs",
+        "tests/browser/liquidity.spec.mjs",
+        "scripts/check-liquidity-surface-live.mjs"
+      ]
+    },
+    {
+      "targets": [
+        "landing"
+      ],
+      "disposition": "affected",
+      "reason": "The homepage product catalog gains a Liquidity card under Identity & markets and the shared Applications menu gains Liquidity after AMO. Existing cards, order and destinations are unchanged.",
+      "evidence": [
+        "src/features/landing/LandingApp.tsx",
+        "scripts/check-ui-contract.mjs",
+        "tests/browser/product-interface.spec.mjs"
+      ]
+    },
+    {
+      "targets": [
+        "growth"
+      ],
+      "disposition": "affected",
+      "reason": "Growth's current product coverage lists Liquidity as a read-only view owned by AMO with no incremental lane. No metric, scenario or generated historical forecast changes.",
+      "evidence": [
+        "src/features/growth/currentGrowthModel.mjs",
+        "scripts/check-current-growth.test.mjs",
+        "scripts/check-growth-display.test.mjs",
+        "scripts/check-growth-forecast.test.mjs"
+      ]
+    },
+    {
+      "targets": [
+        "accounting"
+      ],
+      "disposition": "compatible",
+      "reason": "A buy-back is an ordinary confirmed AMO sale funded by fees already counted once. The surface adds no value lane, sale volume or network value, and the historical forecast artifacts reproduce unchanged.",
+      "evidence": [
+        "src/features/growth/currentGrowthModel.mjs",
+        "scripts/check-current-growth.test.mjs",
+        "scripts/check-growth-forecast.test.mjs"
+      ]
+    },
+    {
+      "targets": [
+        "activity",
+        "boost",
+        "browser",
+        "code",
+        "computer",
+        "desktop",
+        "dns",
+        "id",
+        "inception",
+        "infinity",
+        "jobs",
+        "marketplace",
+        "nft",
+        "pages",
+        "pay",
+        "permission",
+        "publish",
+        "search",
+        "token",
+        "wallet",
+        "work"
+      ],
+      "disposition": "affected",
+      "reason": "Each standalone product and Computer's footer share the grouped product navigation, which gains the Liquidity link. Routing, workspaces, readers, writers and wallet behavior of these products are unchanged, and Liquidity has no Computer workspace.",
+      "evidence": [
+        "src/app/appLinks.ts",
+        "src/app/routeRegistry.ts",
+        "scripts/check-ui-contract.mjs",
+        "scripts/check-seo-metadata.test.mjs",
+        "tests/browser/product-interface.spec.mjs"
       ]
     },
     {
       "targets": [
         "api"
       ],
-      "disposition": "affected",
-      "reason": "The connected nonfresh token summary preselects positions with duplicate eligible event rows before joining transaction and canonical block evidence. It detects ambiguity from the same confirmed canonical records in one SQL snapshot. WORK-bearing reads continue to use the wallet snapshot and pending and closing checks. The shared holder formatter preserves signed Q16 deltas in Wallet and indexed token reads. Full and explicit fresh reads retain their current checkpoint and admission rules. An error raised after a response has started, such as a canonical summary stream whose worker left mid-build, now logs one line and aborts the unfinished body instead of setting headers after send, which had ended the summary-build process; responses that have not started are written as before. Retry-After is set only on a response that has not started, so a 429 raised after a response began follows the same path; a 429 that has not started keeps its Retry-After value.",
+      "disposition": "compatible",
+      "reason": "The surface reads existing public endpoints only: the AMO browse snapshot with its existing oldest sort, the display WORK floor, and address outputs and transactions. No server file, route, query or response changes.",
       "evidence": [
-        "scripts/check-wallet-display-query.test.mjs",
-        "scripts/check-index-recovery-behavior.mjs",
-        "scripts/check-wallet-read-snapshot.test.mjs",
-        "scripts/check-wallet-readiness-freshness.test.mjs",
-        "scripts/wallet-proof-readiness-failure.test.mjs",
-        "scripts/check-live-data-contract.mjs",
-        "server/http/responses.test.mjs"
+        "server/amo-browse-snapshot.mjs",
+        "server/amo-browse-snapshot.test.mjs",
+        "src/features/liquidity/liquidityApi.ts",
+        "scripts/check-liquidity-surface-live.mjs"
       ]
     },
     {
@@ -57,146 +118,17 @@
         "wire",
         "indexer",
         "backfill-reorg",
-        "local-signing"
-      ],
-      "disposition": "compatible",
-      "reason": "WORK transfers use fresh readiness before local signing and repeat forced checks at broadcast. Admission, recorded events, pending verification, confirmation and replay use the existing rules and data. The wallet query preserves the position, transaction status and block hash checks, so alternate-branch and historical records retain their existing treatment. Summary builds now also time the steps inside the activity and token summary reads, using the existing private phase observer; ordinary reads log nothing new and no result or failure changes. The reviewed one-file node update also accepts the observer source and the shared response writer. The summary token read now starts its Q16 readiness call before its table reads so the audit overlaps them; the precision step's own call, its fingerprint, expiry and exact-checkpoint fences, and every result and refusal are unchanged. The pending WORK stage still clears and rewrites its events in one transaction, and a pending event that is written back now keeps the id and creation time it had, so an unchanged pending set no longer changes the public Log fingerprint or forces a summary rebuild at the same height. Status, validity, event time and payload remain in the fingerprint, and confirmed events are written as before. While a signature request stays open in UniSat for 20 seconds, the status line adds a hint to close the window, lock and unlock UniSat, and retry. The hint is status text only; the request, the checks around it and the broadcast are unchanged.",
-      "evidence": [
-        "scripts/check-wallet-display-query.test.mjs",
-        "scripts/check-ui-contract.mjs",
-        "server/work-amo-v8-metadata-readiness.test.mjs",
-        "scripts/check-pending-stage-closing-fence.test.mjs",
-        "scripts/check-index-recovery-behavior.mjs",
-        "scripts/check-wallet-read-snapshot.test.mjs",
-        "scripts/check-canonical-performance-observation.test.mjs",
-        "deploy/amo-forward-activation/check-helper-update-node.test.py",
-        "scripts/check-summary-precision-readiness-overlap.test.mjs",
-        "scripts/check-pending-discovery-worker.test.mjs",
-        "src/features/work-batch/workBatchSigning.test.mjs"
-      ]
-    },
-    {
-      "targets": [
-        "landing"
-      ],
-      "disposition": "compatible",
-      "reason": "The homepage and product catalog continue to link to the existing Wallet and Computer surfaces. The server query does not change shared navigation, site metadata, icons or product discovery. The release check covers the rendered homepage.",
-      "evidence": [
-        "tests/browser/seo.spec.mjs",
-        "tests/browser/product-interface.spec.mjs",
-        "scripts/check-work-floor-display-live.mjs"
-      ]
-    },
-    {
-      "targets": [
-        "growth",
-        "accounting"
-      ],
-      "disposition": "compatible",
-      "reason": "Growth keeps its existing coverage, workload assumptions, fee inputs and generated reports. Reading wallet state creates no carrier, fee or WORK movement. Exact token values and the canonical ledger remain the accounting inputs, with the existing release check comparing the exact WORK floor and Growth values at one checkpoint.",
-      "evidence": [
-        "scripts/check-current-growth.test.mjs",
-        "scripts/check-growth-forecast.test.mjs",
-        "tests/browser/growth.spec.mjs",
-        "scripts/check-work-floor-display-live.mjs"
-      ]
-    },
-    {
-      "targets": [
-        "activity",
-        "search"
-      ],
-      "disposition": "compatible",
-      "reason": "Log, Activity and Search continue to read their existing indexed and pending projections. The Wallet query keeps the same event history and canonical positions in its response while leaving the index and public projections untouched.",
-      "evidence": [
-        "server/search-projection.test.mjs",
-        "server/db/log-history-transfer-display.test.mjs",
-        "scripts/check-index-recovery-behavior.mjs"
-      ]
-    },
-    {
-      "targets": [
-        "work",
-        "token"
-      ],
-      "disposition": "affected",
-      "reason": "The indexed WORK holder projection used by WORK and Credit returns exact signed Q16 pending deltas. The public floor, token history, canonical positions and exact balance evidence retain their existing rules.",
-      "evidence": [
-        "scripts/check-wallet-display-query.test.mjs",
-        "scripts/check-index-recovery-behavior.mjs",
-        "scripts/check-live-data-contract.mjs",
-        "scripts/check-work-floor-display-live.mjs"
-      ]
-    },
-    {
-      "targets": [
-        "marketplace",
-        "mail"
-      ],
-      "disposition": "compatible",
-      "reason": "AMO and Mail retain their public quotes, settlement checks and attachment verification. Their connected account view can receive exact signed Q16 pending deltas from the shared holder response. Fresh action and broadcast requests retain their existing checks.",
-      "evidence": [
-        "scripts/check-work-floor-display-live.mjs",
-        "scripts/check-marketplace-read-budget.test.mjs",
-        "scripts/check-ui-contract.mjs",
-        "tests/browser/amo-browse.spec.mjs",
-        "tests/browser/mail-compose.spec.mjs",
-        "scripts/check-wallet-read-snapshot.test.mjs"
-      ]
-    },
-    {
-      "targets": [
-        "desktop",
+        "local-signing",
         "files",
+        "mail",
         "notifications"
       ],
       "disposition": "compatible",
-      "reason": "Desktop, Computer Files and notifications retain their current account scope, content and discovery. Reading the connected Wallet summary creates no file, Mail record, notification or local state change outside the existing Wallet polling path.",
+      "reason": "The surface writes no record and connects no wallet, so there is no new carrier, admission, index, replay, reorg, signing, file, mail or notification path. Listings and sales it displays keep their existing V8 rules.",
       "evidence": [
-        "tests/browser/desktop-welcome-ui.spec.mjs",
-        "tests/browser/powcat-files-mail.spec.mjs",
-        "tests/browser/notifications.spec.mjs",
-        "tests/browser/computer-continuity.spec.mjs"
-      ]
-    },
-    {
-      "targets": [
-        "id",
-        "dns",
-        "browser",
-        "pages",
-        "permission"
-      ],
-      "disposition": "compatible",
-      "reason": "ID and DNS retain their existing address, fee and registry rules. Browser and Pages retain their page-record readers, and Permission retains its own authority checks. The new query only changes how the connected Wallet summary filters canonical positions before obtaining the same evidence.",
-      "evidence": [
-        "tests/browser/advanced-dns.spec.mjs",
-        "tests/browser/browser-dns-pages.spec.mjs",
-        "tests/browser/pages.spec.mjs",
-        "tests/browser/permission-ui.spec.mjs",
-        "tests/browser/product-interface.spec.mjs"
-      ]
-    },
-    {
-      "targets": [
-        "boost",
-        "publish",
-        "code",
-        "jobs",
-        "pay",
-        "infinity",
-        "inception"
-      ],
-      "disposition": "compatible",
-      "reason": "These products preserve their existing carriers, local review, balance inputs and fee records. Infinity and Inception account summaries retain their exact bond definitions and pending data through the same connected Wallet response. Products that spend WORK continue using their independent fresh checks.",
-      "evidence": [
-        "tests/browser/boost-tips.spec.mjs",
-        "tests/browser/publish-linked.spec.mjs",
-        "tests/browser/code-ui.spec.mjs",
-        "tests/browser/jobs-ui.spec.mjs",
-        "tests/browser/pay-ui.spec.mjs",
-        "tests/browser/ledger-charts.spec.mjs",
-        "scripts/check-wallet-readiness-freshness.test.mjs"
+        "src/features/liquidity/liquidityApi.ts",
+        "src/features/liquidity/liquidityRanking.mjs",
+        "tests/browser/liquidity.spec.mjs"
       ]
     },
     {
@@ -204,25 +136,16 @@
         "compatibility"
       ],
       "disposition": "compatible",
-      "reason": "The existing query parameters and JSON response shape remain stable for connected and disconnected callers. The duplicate verdict, exact wallet balances and pending state depend on the same canonical transaction positions and repeatable-read snapshot. Standalone Wallet and Computer continue using the same browser poller. The separately reviewed retention transition preserves the two original rollback groups and their receipts. The inherited WORK batch timing commit remains in GitHub main and the UI build source. The node rollout leaves both installed batch readers at their existing receipt-backed hashes. The merge also inherits the next reviewed WORK batch reader source and regression tests from main. Both batch modules retain their existing Wallet-facing interfaces. Wallet activation verifies and preserves the independently installed batch bytes and receipts. The next publication forecast admits only the 0b5182fbb954 release over the a2f7de9792d6 rollback; the four paths it retires are outside the preserved rollback groups. A separate reviewed tool removes verified working files from the staging source checkouts of six superseded releases on the UI host; it keeps folders, Git data and receipts, cannot reach a managed archive or rollback root, only runs on an owner decision, and is pinned to the retention package installed on 17 December. The UI retention guard recognizes the host's 12 December boot-log run through the sealed completion of the last release; its next version proves any such run from the four held log files instead of pinning single runs. The retention verifier now allows 64 package states ahead of its pinned recovery instead of 16, keeps 16 for a direct walk to the original config, and the installer's read-only plan refuses a package that would not fit. None of these changes a page, API or release file.",
+      "reason": "Existing hosts, aliases, preview flags and focused build flags resolve as before. UI release format V7 adds Liquidity as the 24th managed root across the builder, release controller, stager, publisher, provenance, retention and storage helpers; V3 to V6 archives, manifests and rollback roots keep their original families and limits, a payload cannot drop a live Liquidity root, and the historical AMO direct-stage route stays bound to V6. The V7 prior-family limits are provisional until the built graph is measured on the VPS.",
       "evidence": [
-        "scripts/check-wallet-display-query.test.mjs",
-        "scripts/check-wallet-read-snapshot.test.mjs",
-        "scripts/check-index-recovery-behavior.mjs",
-        "scripts/check-wallet-read-coalescing.test.mjs",
-        "tests/browser/wallet-connection.spec.mjs",
-        "deploy/ui-retention/check-publication-completion-bridge.test.py",
-        "deploy/ui-retention/check-wallet-preservation-storage.test.py",
-        "deploy/amo-forward-activation/check-helper-update-node.test.py",
-        "server/db/shared-batch-evidence.test.mjs",
-        "server/db/work-batch-reader.test.mjs",
-        "server/db/work-mail-batch-reader.test.mjs",
-        "deploy/publish/check-preservation-admission.test.py",
-        "deploy/ui-retention/check-scratch-working-files.test.py",
-        "deploy/ui-retention/check-boot-reexecution-storage.test.py",
-        "deploy/ui-retention/check-boot-completion-bridge.test.py",
-        "deploy/audit30/check-ui-storage.test.py",
-        "deploy/ui-retention/check-retirement-package-upgrade.test.py"
+        "src/app/seoMetadata.mjs",
+        "scripts/check-seo-metadata.test.mjs",
+        "scripts/check-seo-build.test.mjs",
+        "deploy/publish/build.py",
+        "scripts/check-liquidity-ui-release.test.mjs",
+        "scripts/check-ui-liquidity-release.py",
+        "scripts/check-ui-compatibility-boundaries.py",
+        "scripts/check-dual-release-qualification.test.mjs"
       ]
     }
   ]

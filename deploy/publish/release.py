@@ -42,6 +42,7 @@ SURFACES = 'activity boost browser code computer desktop dns growth id inception
 PAGES_SURFACES = [*SURFACES, 'pages']
 PERMISSION_SURFACES = [*PAGES_SURFACES, 'permission']
 PAY_SURFACES = [*PERMISSION_SURFACES, 'pay']
+LIQUIDITY_SURFACES = [*PAY_SURFACES, 'liquidity']
 DEPLOYMENT_ONLY_PATHS = frozenset({
     'deploy/proofofwork-ui-release-stage.py',
     'deploy/proofofwork-ui-release-provenance.sh',
@@ -365,20 +366,21 @@ def load_plan(path):
     assert p['releaseId'].startswith(p['commit'][:12] + '-')
     assert re.fullmatch('[a-z0-9][a-z0-9-]{0,30}', p['publicationAttempt'])
     release_format = p.get('releaseFormat', 'proofofwork-ui-release-v3')
-    assert release_format in ('proofofwork-ui-release-v3', 'proofofwork-ui-release-v4', 'proofofwork-ui-release-v5', 'proofofwork-ui-release-v6')
-    if release_format in ('proofofwork-ui-release-v4', 'proofofwork-ui-release-v5', 'proofofwork-ui-release-v6') or 'managedSurfaces' in p:
-        surfaces = PAY_SURFACES if release_format == 'proofofwork-ui-release-v6' else PERMISSION_SURFACES if release_format == 'proofofwork-ui-release-v5' else PAGES_SURFACES if release_format == 'proofofwork-ui-release-v4' else SURFACES
+    assert release_format in ('proofofwork-ui-release-v3', 'proofofwork-ui-release-v4', 'proofofwork-ui-release-v5', 'proofofwork-ui-release-v6', 'proofofwork-ui-release-v7')
+    if release_format in ('proofofwork-ui-release-v4', 'proofofwork-ui-release-v5', 'proofofwork-ui-release-v6', 'proofofwork-ui-release-v7') or 'managedSurfaces' in p:
+        surfaces = LIQUIDITY_SURFACES if release_format == 'proofofwork-ui-release-v7' else PAY_SURFACES if release_format == 'proofofwork-ui-release-v6' else PERMISSION_SURFACES if release_format == 'proofofwork-ui-release-v5' else PAGES_SURFACES if release_format == 'proofofwork-ui-release-v4' else SURFACES
         assert set(p['managedSurfaces']) == set(surfaces) and len(p['managedSurfaces']) == len(surfaces)
     return p, hashlib.sha256(raw).hexdigest(), raw
 
 def closed_input(build, *, private_staging=False):
     """Build a bounded, metadata-only proof from the actual pinned surface archive."""
-    surfaces = PAY_SURFACES if build.get('releaseFormat') == 'proofofwork-ui-release-v6' else PERMISSION_SURFACES
-    if (build.get('releaseFormat') not in ('proofofwork-ui-release-v5', 'proofofwork-ui-release-v6') or
+    surfaces = (LIQUIDITY_SURFACES if build.get('releaseFormat') == 'proofofwork-ui-release-v7' else
+                PAY_SURFACES if build.get('releaseFormat') == 'proofofwork-ui-release-v6' else PERMISSION_SURFACES)
+    if (build.get('releaseFormat') not in ('proofofwork-ui-release-v5', 'proofofwork-ui-release-v6', 'proofofwork-ui-release-v7') or
             sorted(build['surfaces']) != sorted(surfaces) or
             not RELEASE.fullmatch(build['releaseId']) or not HEX40.fullmatch(build['commit']) or
             not HEX40.fullmatch(build['tree']) or not build['releaseId'].startswith(build['commit'][:12]+'-')):
-        raise ValueError('Closed archive input requires an exact full V5 or V6 build')
+        raise ValueError('Closed archive input requires an exact full V5, V6 or V7 build')
     proof = {}
     for key, path in {'publisher': 'deploy/proofofwork-ui-release-publish.sh',
                       'provenance': 'deploy/proofofwork-ui-release-provenance.sh',
@@ -602,9 +604,9 @@ def make_plan(args):
         admission['check_observation'](observation, True, p['privateStageRetention'],
                                        release=b.get('releaseId'), compare=True)
     release_format = b.get('releaseFormat', 'proofofwork-ui-release-v3')
-    assert release_format in ('proofofwork-ui-release-v3', 'proofofwork-ui-release-v4', 'proofofwork-ui-release-v5', 'proofofwork-ui-release-v6')
-    surfaces = PAY_SURFACES if release_format == 'proofofwork-ui-release-v6' else PERMISSION_SURFACES if release_format == 'proofofwork-ui-release-v5' else PAGES_SURFACES if release_format == 'proofofwork-ui-release-v4' else SURFACES
-    if release_format in ('proofofwork-ui-release-v4', 'proofofwork-ui-release-v5', 'proofofwork-ui-release-v6') or 'surfaces' in b:
+    assert release_format in ('proofofwork-ui-release-v3', 'proofofwork-ui-release-v4', 'proofofwork-ui-release-v5', 'proofofwork-ui-release-v6', 'proofofwork-ui-release-v7')
+    surfaces = LIQUIDITY_SURFACES if release_format == 'proofofwork-ui-release-v7' else PAY_SURFACES if release_format == 'proofofwork-ui-release-v6' else PERMISSION_SURFACES if release_format == 'proofofwork-ui-release-v5' else PAGES_SURFACES if release_format == 'proofofwork-ui-release-v4' else SURFACES
+    if release_format in ('proofofwork-ui-release-v4', 'proofofwork-ui-release-v5', 'proofofwork-ui-release-v6', 'proofofwork-ui-release-v7') or 'surfaces' in b:
         assert set(b['surfaces']) == set(surfaces) and len(b['surfaces']) == len(surfaces)
     assert HEX40.fullmatch(b['commit']) and HEX40.fullmatch(b['tree']) and RELEASE.fullmatch(b['releaseId'])
     assert b['releaseId'].startswith(b['commit'][:12] + '-') and p['retentionDeferred'] is True

@@ -156,6 +156,10 @@ class PublicationAdmission(unittest.TestCase):
     def test_signing_hint_publication_forecasts_only_the_exact_0b51_a2f7_rotation(self):
         current, previous = '0b5182fbb954-20261212T022750Z', 'a2f7de9792d6-20261211T202413Z'
         self.assert_exact_rotation(current, previous)
+
+    def test_liquidity_publication_forecasts_only_the_exact_416c_0b51_rotation(self):
+        current, previous = '416c2c1e5d99-20261215T221008Z', '0b5182fbb954-20261212T022750Z'
+        self.assert_exact_rotation(current, previous)
         self.assertLessEqual((HERE / 'publication_admission.py').stat().st_size, 16_384)
         storage = runpy.run_path(str(HERE.parent / 'audit30/ui-storage.py'))
         for pairs in (A['REVIEWED_RETIRED_PAIRS'], storage['REVIEWED_RETIRED_PAIRS']):

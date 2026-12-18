@@ -439,6 +439,7 @@ Future agents must preserve these unless the user explicitly asks for a migratio
   authoritative head before complete Code discovery proves its checkpoint.
 - `amo.proofofwork.me` is the canonical Autonomous Money Organization surface for governed WORK units and the existing ID, DNS, credit, bond, and Boost sale-ticket markets.
 - `marketplace.proofofwork.me` is a retained compatibility hostname for AMO; it is not a separate protocol or state plane.
+- `liquidity.proofofwork.me` is the read-only WORK buy-back view. Buy-back is an operating practice, not a protocol rule: the 25,000-proof and 250,000-proof buy-back addresses each buy the earliest listing block first, highest buyer arb within it. Show it in the open; never present it as new network value or as a guarantee that a listing will be bought.
 - `credit.proofofwork.me` is the standalone credit creation and mint app.
 - `token.proofofwork.me` and `tokens.proofofwork.me` redirect to `https://credit.proofofwork.me/`.
 - `wallet.proofofwork.me` is the standalone credit wallet, transfer, listing, delisting, and sale-history app.

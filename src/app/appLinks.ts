@@ -23,6 +23,7 @@ export const PAY_APP_URL = "https://pay.proofofwork.me";
 export const JOBS_APP_URL = "https://jobs.proofofwork.me";
 export const PERMISSION_APP_URL = "https://permission.proofofwork.me";
 export const MARKETPLACE_APP_URL = "https://amo.proofofwork.me";
+export const LIQUIDITY_APP_URL = "https://liquidity.proofofwork.me";
 export const TOKEN_APP_URL = "https://credit.proofofwork.me";
 export const WALLET_APP_URL = "https://wallet.proofofwork.me";
 export const WORK_TOKEN_APP_URL = "https://work.proofofwork.me";
@@ -46,6 +47,7 @@ export const LOCAL_PAY_APP_URL = "/?pay=1";
 export const LOCAL_JOBS_APP_URL = "/?jobs=1";
 export const LOCAL_PERMISSION_APP_URL = "/?permission-app=1";
 export const LOCAL_MARKETPLACE_APP_URL = "/?marketplace=1";
+export const LOCAL_LIQUIDITY_APP_URL = "/?liquidity=1";
 export const LOCAL_TOKEN_APP_URL = "/?credit=1";
 export const LOCAL_WALLET_APP_URL = "/?wallet=1";
 export const LOCAL_WORK_TOKEN_APP_URL = "/?work=1";
@@ -78,6 +80,7 @@ export const APP_LINKS: AppLink[] = [
     label: "AMO",
     localHref: LOCAL_MARKETPLACE_APP_URL,
   },
+  { href: LIQUIDITY_APP_URL, label: "Liquidity", localHref: LOCAL_LIQUIDITY_APP_URL },
   {
     href: TOKEN_APP_URL,
     label: "Credit",
@@ -150,6 +153,7 @@ export const APP_MENU_GROUPS: AppMenuGroup[] = [
       appMenuLink("Pay", "Pay", "Invoices and confirmed payment receipts"),
       appMenuLink("Wallet", "Wallet", "Balances, transfers and history"),
       appMenuLink("AMO", "AMO", "Listings, seals and markets"),
+      appMenuLink("Liquidity", "Liquidity", "WORK buy-back addresses and next listing"),
       appMenuLink("Credit", "Credit", "Create and mint credits"),
       appMenuLink("WORK", "WORK", "WORK dashboard and floor"),
       appMenuLink("Infinity", "Infinity", "Infinity Bonds and POWB"),

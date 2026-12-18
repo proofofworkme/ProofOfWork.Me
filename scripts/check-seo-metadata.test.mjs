@@ -15,9 +15,9 @@ test("every public product and focused release build has one unique SEO definiti
   const links = readFileSync(new URL("../src/app/appLinks.ts", import.meta.url), "utf8");
   const publicOrigins = [...links.matchAll(/export const [A-Z_]+_APP_URL = "(https:\/\/[^"/]+)\/?";/gu)].map(match => match[1]);
   assert.deepEqual(new Set(publicOrigins), new Set(PUBLIC_SEO_SURFACES.map(item => item.origin)));
-  assert.equal(PUBLIC_SEO_SURFACES.length, 22);
-  assert.equal(new Set(PUBLIC_SEO_SURFACES.map(item => item.title)).size, 22);
-  assert.equal(new Set(PUBLIC_SEO_SURFACES.map(item => item.description)).size, 22);
+  assert.equal(PUBLIC_SEO_SURFACES.length, 23);
+  assert.equal(new Set(PUBLIC_SEO_SURFACES.map(item => item.title)).size, 23);
+  assert.equal(new Set(PUBLIC_SEO_SURFACES.map(item => item.description)).size, 23);
   for (const item of PUBLIC_SEO_SURFACES) {
     assert.ok(item.title.length > 15 && item.title.length <= 80);
     assert.ok(item.description.length >= 80 && item.description.length <= 220);
@@ -34,7 +34,7 @@ test("aliases and focused build flags resolve to the canonical public product", 
   }
   const builder = readFileSync(new URL("../deploy/publish/build.py", import.meta.url), "utf8");
   const builds = [...builder.matchAll(/'([a-z]+)': \('([a-z]+)', (?:'([^']+)'|(None))\)/gu)];
-  assert.equal(builds.length, 22);
+  assert.equal(builds.length, 23);
   for (const [, , hostname, flag] of builds) {
     const surface = resolveSeoSurface({ hostname: `${hostname}.proofofwork.me` });
     assert.equal(resolveSeoSurface({ env: flag ? { [flag]: "1" } : {} }), surface);

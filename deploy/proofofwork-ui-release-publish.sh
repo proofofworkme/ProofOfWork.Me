@@ -404,6 +404,11 @@ v3_surfaces=("${surfaces[@]}")
 pages_surfaces=("${surfaces[@]}" pages)
 permission_surfaces=("${pages_surfaces[@]}" permission)
 pay_surfaces=("${permission_surfaces[@]}" pay)
+liquidity_surfaces=("${pay_surfaces[@]}" liquidity)
+if ((${#liquidity_surfaces[@]} != 24)); then
+  echo "UI V7 publisher surface set must contain exactly 24 entries." >&2
+  exit 70
+fi
 if ((${#pay_surfaces[@]} != 23)); then
   echo "UI V6 publisher surface set must contain exactly 23 entries." >&2
   exit 70
@@ -498,7 +503,12 @@ for surface in "${surfaces[@]}"; do
   surface_seen["${surface}"]=1
 done
 unset surface_seen surface
-if [[ -e "${stage_root}/proofofwork-pay" || -L "${stage_root}/proofofwork-pay" ]]; then
+if [[ -e "${stage_root}/proofofwork-liquidity" || -L "${stage_root}/proofofwork-liquidity" ]]; then
+  surfaces=("${liquidity_surfaces[@]}")
+elif [[ -e "${www_root}/proofofwork-liquidity" || -L "${www_root}/proofofwork-liquidity" ]]; then
+  echo "A candidate cannot drop the live Liquidity product; use verified rollback." >&2
+  exit 1
+elif [[ -e "${stage_root}/proofofwork-pay" || -L "${stage_root}/proofofwork-pay" ]]; then
   surfaces=("${pay_surfaces[@]}")
 elif [[ -e "${www_root}/proofofwork-pay" || -L "${www_root}/proofofwork-pay" ]]; then
   echo "A candidate cannot drop the live Pay product; use verified rollback." >&2
@@ -518,7 +528,10 @@ fi
 verify_prior_asset_compatibility() {
   local -a prior_surfaces=("${surfaces[@]}")
   local -a prior_format=()
-  if [[ -e "${www_root}/proofofwork-pay" || -L "${www_root}/proofofwork-pay" ]]; then
+  if [[ -e "${www_root}/proofofwork-liquidity" || -L "${www_root}/proofofwork-liquidity" ]]; then
+    prior_surfaces=("${liquidity_surfaces[@]}")
+    prior_format=(--liquidity-v7)
+  elif [[ -e "${www_root}/proofofwork-pay" || -L "${www_root}/proofofwork-pay" ]]; then
     prior_surfaces=("${pay_surfaces[@]}")
     prior_format=(--pay-v6)
   elif [[ -e "${www_root}/proofofwork-permission" || -L "${www_root}/proofofwork-permission" ]]; then
@@ -582,20 +595,28 @@ maximum_reference_edges = 5632
 # Earlier families retain the October 26 raw-candidate calibration. Every
 # occurrence still counts, independently of bytes, paths and distinct edges.
 maximum_reference_candidates = 1441792
-if surfaces[:1] in (["--permission-v5"], ["--pay-v6"]):
+if surfaces[:1] in (["--permission-v5"], ["--pay-v6"], ["--liquidity-v7"]):
     # The caller supplies the exact canonical prior family from the live
     # roots, independently of which release is being staged.
-    pay = surfaces[0] == "--pay-v6"
+    liquidity = surfaces[0] == "--liquidity-v7"
+    pay = liquidity or surfaces[0] == "--pay-v6"
     surfaces = surfaces[1:]
-    expected_count = 23 if pay else 22
+    expected_count = 24 if liquidity else 23 if pay else 22
     if (len(surfaces) != expected_count or len(set(surfaces)) != expected_count
-            or "permission" not in surfaces or ("pay" in surfaces) != pay):
-        raise SystemExit("Invalid prior Permission V5 / Pay V6 graph.")
+            or "permission" not in surfaces or ("pay" in surfaces) != pay
+            or ("liquidity" in surfaces) != liquidity):
+        raise SystemExit("Invalid prior Permission V5 / Pay V6 / Liquidity V7 graph.")
     # November 15 measured V5: 1,628 paths / 6,314 edges / 1,442,958 raw.
     # Measured Pay V6: 1,794 paths / 7,245 edges / 1,558,551 raw.
     maximum_dependencies = 1856 if pay else 1664
     maximum_reference_edges = 7424 if pay else 6400
     maximum_reference_candidates = 1638400 if pay else 1507328
+    if liquidity:
+        # Provisional V7: the V6 ceilings scaled by 24/23 and rounded up,
+        # aligned with the stager until the built V7 graph is measured.
+        maximum_dependencies = 1984
+        maximum_reference_edges = 7808
+        maximum_reference_candidates = 1769472
 dependency_count = 0
 reference_edge_count = 0
 reference_candidate_count = 0

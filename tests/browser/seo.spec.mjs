@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { PUBLIC_SEO_SURFACES, resolvePageMetadata } from "../../src/app/seoMetadata.mjs";
 
-const flags = { landing: "landing", "id-launch": "id-launch", "dns-launch": "dns-launch", desktop: "desktop", browser: "browser", pages: "pages", boost: "boost", publish: "publish", search: "search-app", code: "code", jobs: "jobs", permission: "permission-app", marketplace: "marketplace", token: "credit", wallet: "wallet", work: "work", infinity: "infinity", inception: "inception", log: "log", growth: "growth" };
+const flags = { landing: "landing", "id-launch": "id-launch", "dns-launch": "dns-launch", desktop: "desktop", browser: "browser", pages: "pages", boost: "boost", publish: "publish", search: "search-app", code: "code", jobs: "jobs", permission: "permission-app", liquidity: "liquidity", marketplace: "marketplace", token: "credit", wallet: "wallet", work: "work", infinity: "infinity", inception: "inception", log: "log", growth: "growth" };
 
 async function unavailablePublicReads(page) {
   await page.route("**/*", route => {

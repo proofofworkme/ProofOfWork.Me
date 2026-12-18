@@ -15,6 +15,7 @@ export type AppSurface =
   | "permission"
   | "identity-bridge"
   | "marketplace"
+  | "liquidity"
   | "token"
   | "wallet"
   | "work"
@@ -129,6 +130,11 @@ export function isPayRoute() {
 export function isPermissionRoute() {
   return import.meta.env.VITE_PERMISSION_ONLY === "1" ||
     hostname() === "permission.proofofwork.me" || searchFlag("permission-app");
+}
+
+export function isLiquidityRoute() {
+  return import.meta.env.VITE_LIQUIDITY_ONLY === "1" ||
+    hostname() === "liquidity.proofofwork.me" || searchFlag("liquidity");
 }
 
 export function isCodeRoute() {
@@ -250,6 +256,7 @@ export function detectAppSurface(): AppSurface {
   if (isJobsRoute()) return "jobs";
   if (isPayRoute()) return "pay";
   if (isPermissionRoute()) return "permission";
+  if (isLiquidityRoute()) return "liquidity";
   if (isMarketplaceRoute()) return "marketplace";
   if (isTokenRoute()) return "token";
   if (isWalletRoute()) return "wallet";

@@ -28,6 +28,7 @@ def verify_with_publisher(live, candidate, incoming_surfaces=None):
               'pages_surfaces=("${v3_surfaces[@]}" pages)\n' +
               'permission_surfaces=("${pages_surfaces[@]}" permission)\n' +
               'pay_surfaces=("${permission_surfaces[@]}" pay)\n' +
+              'liquidity_surfaces=("${pay_surfaces[@]}" liquidity)\n' +
               function + '\nverify_prior_asset_compatibility\n')
     return subprocess.run(['/usr/bin/bash'], input=script, text=True, capture_output=True, timeout=125)
 
@@ -92,13 +93,15 @@ class FamilyGraphBoundaries(unittest.TestCase):
     FAMILIES = (
         ('v5', stage.PERMISSION_SURFACES, 1664, 6400, 1507328),
         ('v6', stage.PAY_SURFACES, 1856, 7424, 1638400),
+        # Provisional V7: the V6 ceilings scaled by 24/23 and rounded up.
+        ('v7', stage.LIQUIDITY_SURFACES, 1984, 7808, 1769472),
     )
 
     def graph_boundary(self, surfaces, dependencies, edges):
         with tempfile.TemporaryDirectory() as temp:
             live, candidate = Path(temp) / 'live', Path(temp) / 'stage'
-            # An incoming V6 must not lend its larger allowance to a V5 prior.
-            incoming = {s: [{'path': '.', 'kind': 'directory'}] for s in stage.PAY_SURFACES}
+            # A wider incoming family must not lend its larger allowance to an older prior.
+            incoming = {s: [{'path': '.', 'kind': 'directory'}] for s in stage.LIQUIDITY_SURFACES}
             for surface in incoming:
                 (candidate / ('proofofwork-' + surface)).mkdir(parents=True)
             remaining_imports = edges - dependencies
@@ -120,12 +123,12 @@ class FamilyGraphBoundaries(unittest.TestCase):
             self.assertEqual(copy(), (dependencies, counters['total_bytes']))
             for path in live.rglob('*.js'):
                 self.assertEqual(path.read_bytes(), (candidate / path.relative_to(live)).read_bytes())
-            published = verify_with_publisher(live, candidate, stage.PAY_SURFACES)
+            published = verify_with_publisher(live, candidate, stage.LIQUIDITY_SURFACES)
             self.assertEqual(published.returncode, 0, published.stderr)
             def refused(reason):
                 with self.assertRaisesRegex((ValueError, stage.StageError), reason): plan()
                 with self.assertRaisesRegex(stage.StageError, reason): copy()
-                result = verify_with_publisher(live, candidate, stage.PAY_SURFACES)
+                result = verify_with_publisher(live, candidate, stage.LIQUIDITY_SURFACES)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(reason, result.stderr)
             # One extra edge between already admitted files must still refuse.
@@ -147,11 +150,14 @@ class FamilyGraphBoundaries(unittest.TestCase):
     def test_v6_prior_to_v6_uses_v6_path_and_edge_boundaries(self):
         self.graph_boundary(stage.PAY_SURFACES, 1856, 7424)
 
+    def test_v7_prior_to_v7_uses_v7_path_and_edge_boundaries(self):
+        self.graph_boundary(stage.LIQUIDITY_SURFACES, 1984, 7808)
+
     def test_raw_occurrences_enforced_by_model_copy_and_publisher(self):
         for family, surfaces, _, _, raw_limit in self.FAMILIES:
             with self.subTest(family=family), tempfile.TemporaryDirectory() as temp:
                 live, candidate = Path(temp) / 'live', Path(temp) / 'stage'
-                incoming = {s: [{'path': '.', 'kind': 'directory'}] for s in stage.PAY_SURFACES}
+                incoming = {s: [{'path': '.', 'kind': 'directory'}] for s in stage.LIQUIDITY_SURFACES}
                 for surface in incoming:
                     (candidate / ('proofofwork-' + surface)).mkdir(parents=True)
                 for surface in surfaces:
@@ -173,7 +179,7 @@ class FamilyGraphBoundaries(unittest.TestCase):
                                  (len(surfaces), len(surfaces)))
                 self.assertEqual(stage.copy_prior_asset_compatibility(live, candidate, surfaces),
                                  (len(surfaces), counts['total_bytes']))
-                accepted = verify_with_publisher(live, candidate, stage.PAY_SURFACES)
+                accepted = verify_with_publisher(live, candidate, stage.LIQUIDITY_SURFACES)
                 self.assertEqual(accepted.returncode, 0, accepted.stderr)
                 for tree in (live, candidate):
                     (tree / repeated).write_bytes(content + b'"x:" ')
@@ -181,7 +187,7 @@ class FamilyGraphBoundaries(unittest.TestCase):
                     plan()
                 with self.assertRaisesRegex(stage.StageError, 'reference-candidate bound'):
                     stage.copy_prior_asset_compatibility(live, candidate, surfaces)
-                refused = verify_with_publisher(live, candidate, stage.PAY_SURFACES)
+                refused = verify_with_publisher(live, candidate, stage.LIQUIDITY_SURFACES)
                 self.assertNotEqual(refused.returncode, 0)
                 self.assertIn('reference-candidate bound', refused.stderr)
 
@@ -211,7 +217,7 @@ class FamilyGraphBoundaries(unittest.TestCase):
                 with self.subTest(family=family):
                     namespace = {}
                     with patch('sys.argv', ['verify', str(root), str(root),
-                                            '--permission-v5' if family == 'v5' else '--pay-v6', *surfaces]):
+                                            {'v5': '--permission-v5', 'v6': '--pay-v6', 'v7': '--liquidity-v7'}[family], *surfaces]):
                         exec(compile(prefix, '<shipped-publisher-parser>', 'exec'), namespace)
                     self.assertEqual(namespace['maximum_reference_candidates'], candidate_limit)
                     self.assertEqual(namespace['maximum_reference_edges'], edge_limit)
