@@ -872,15 +872,15 @@ package `04cb13120890…`, configuration SHA-256
 revision 442. The previous package and copies of the prior configuration and
 state stay under `cleanup-evidence`. The live pair did not change.
 
-The repair covers this one run. If an automatic update runs `dmesg.service`
-again and a later reload clears the result, the guard will refuse again. It
+The repair covered this one run. The lasting check below replaced it later the
+same day, so a further `dmesg.service` run no longer needs a new pin. It
 grants no installation, publication or deletion authority.
 
-### Lasting boot-log check — drafted 2026-12-17, not installed
+### Lasting boot-log check — installed 2026-12-17
 
 `rsyslog` updates rerun `dmesg.service`, and four runs happened between 1 and
-12 December, so pinning single runs does not last. The next guard version no
-longer recognizes individual runs. While systemd still holds the `savelog` exit
+12 December, so pinning single runs does not last. The guard from commit
+`bae7c6c2` no longer recognizes individual runs. While systemd still holds the `savelog` exit
 status, the guard reads it as before. Once a reload has dropped it, the guard
 proves the rotation from the four held files:
 
@@ -899,9 +899,9 @@ failed renames, for which `savelog` itself still exits 0.
 A changed `savelog` or `dmesg.service` still stops for review, and a check
 during a rotation refuses and can be repeated. The older attestations stay for
 the installer options that cite them. The guard model, its recorded values and
-the held files do not change. Use the ordinary `plan-upgrade-complete` while the
-installed guard still accepts the current run. This grants no installation,
-publication or deletion authority.
+the held files do not change. It reached the host in the `74af3014` package
+described below, through the ordinary `plan-upgrade-complete`. This grants no
+installation, publication or deletion authority.
 
 ### Package chain limit — failed install and restore, 2026-12-17
 
@@ -924,7 +924,7 @@ of the two replaced files and a receipt are in
 unused package and its journal with `verification-failed.json` stay as evidence;
 a later install has a different package hash and does not read them.
 
-The drafted successor, not installed:
+The successor, commit `74af3014`:
 
 - `PACKAGE_CHAIN_LIMIT` in `deploy/ui-retention/retirement_receipt.py` is 64. It
   counts the package states ahead of the 343 recovery. A walk that reaches the
@@ -936,9 +936,21 @@ The drafted successor, not installed:
   `packageChain` with `limit`, `used` and `remaining`. With no place left it
   refuses with `Retirement package upgrade chain has no room for another
   package`. `upgrade` repeats the check under the lock before it writes anything.
-- Run read-only against the host on 2026-12-17, the drafted check reported 16 of
-  64 used, refused with the limit set to 16, and the drafted verifier accepted
-  the saved 17-state revision 444.
+- Run read-only against the host on 2026-12-17 before the commit, the check
+  reported 16 of 64 used, refused with the limit set to 16, and the verifier
+  accepted the saved 17-state revision 444.
+
+With the owner's approval the successor was installed on 2026-12-18 between
+02:18 and 02:55 UTC from a plan that reported `packageChain` 16 of 64 used:
+package `0dccbe69a1f142d182601a38164ab24c1bf08f5f0b20effc5572e2fe978da5dd`,
+config `ce24419257f1d8fcd285cd86b6505ab542f7eb10c6a9a4c0e7105c5d43860e78`,
+state `c8c703300ceb18b2abe91b435578771f513bd9cb243fca808d43da4818a089b1`,
+revision 444. Its own verification passed and wrote `verified.json`, so 17 of
+64 places are used. Four of the 30 package files changed from the `6ff85548`
+package: the storage verifier and policy allowlist for the lasting boot-log
+check, and the installer and retirement verifier for this limit. The live pair
+`416c2c1e5d99-20261215T221008Z` over `0b5182fbb954-20261212T022750Z` did not
+change, and nothing was deleted.
 
 Each package install uses one place, and one full walk takes about one second
 per package state. Before `remaining` nears zero, replace the growing walk with
