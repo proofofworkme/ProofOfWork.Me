@@ -29,6 +29,7 @@ import {
 } from "../server/work-batch-declaration.mjs";
 import { JOBS_ACTIVATION_HEIGHT, JOBS_ACTIVATION_PREVIOUS_BLOCK_HASH } from "../src/shared/protocol/jobs.mjs";
 import { parseBoostTip, parseBoostWorkTip } from "../src/shared/protocol/boostTip.mjs";
+import { boostTweetForIndex } from "../server/boost-tweet.mjs";
 import { verifyCodeTransaction } from "../src/shared/protocol/codeRepository.mjs";
 import { POWCAT_SCAN_ANCHOR, powcatCarrierKind, powcatObservations,
   persistPowcatObservations, reconcilePowcatPending, scanPowcatCoverage } from "../server/powcat-index.mjs";
@@ -5089,6 +5090,8 @@ function boostPostItemFromJson(tx, message, action, post) {
   const media = boostMediaPointer(post?.media ?? post?.attachment);
   const articleDeclared = Object.prototype.hasOwnProperty.call(post ?? {}, "article");
   const article = articleDeclared ? normalizePublishArticleMetadata(post.article) : null;
+  // An unusable snapshot is dropped; it never invalidates the paid post.
+  const tweet = boostTweetForIndex(post?.tweet, { action, media, articleDeclared });
   const quoteTxid = boostTxidText(
     post?.quoteTxid ?? post?.quotedTxid ?? post?.quoteTargetTxid,
   );
@@ -5121,6 +5124,7 @@ function boostPostItemFromJson(tx, message, action, post) {
     targetTxid: parentTxid || undefined,
     text,
     title: article ? "Publish article" : (text ? text.slice(0, 90) : action === "reply" ? "Boost reply" : "Boost post"),
+    tweet: tweet ?? undefined,
     workSignalSubatoms: workSignalSubatoms || undefined,
   };
   if (articleDeclared) {

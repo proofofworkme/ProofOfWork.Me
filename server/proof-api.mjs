@@ -73,6 +73,8 @@ import {
 } from "./dns-subdomain-page-links.mjs";
 import { reviewedIncbReplayBaselineEvidence, reviewedIncbReplayBaselineFromEvidence } from "./incb-replay-baseline.mjs";
 import { boostTextMatchesTag } from "../src/shared/protocol/boostText.mjs";
+import { boostTweetFeedFields, boostTweetSearchValues } from "./boost-tweet-hides.mjs";
+import { createBoostTweetPreview } from "./boost-tweet-preview.mjs";
 import {
   normalizePublishArticleMetadata, publishArticleBodyFromRecords,
   publishArticleMetadataFromPayload,
@@ -1749,6 +1751,7 @@ const TOKEN_READ_CACHE_CONTROL =
   `public, max-age=60, stale-while-revalidate=${HEAVY_READ_STALE_SECONDS}, stale-if-error=${HEAVY_READ_STALE_SECONDS}`;
 const FRESH_READ_CACHE_CONTROL = "no-store, max-age=0, must-revalidate";
 const OUTBOUND_FETCH_USER_AGENT = "ProofOfWork.Me/0.1 (+https://proofofwork.me)";
+const boostTweetPreview = createBoostTweetPreview({ userAgent: OUTBOUND_FETCH_USER_AGENT });
 
 function stripTrailingSlash(value) {
   return String(value).replace(/\/+$/u, "");
@@ -56723,6 +56726,8 @@ function boostEventSearchText(item, state, profileState) {
     profileState?.id,
     profileState?.name,
     state?.ownerAddress,
+    // Keyword search only. Tag pages read the Boost's own text, never a snapshot.
+    ...boostTweetSearchValues(item),
   ]
     .map((value) => String(value ?? "").trim().toLowerCase())
     .filter(Boolean)
@@ -57163,7 +57168,10 @@ function boostFeedItemFromEvent(
     : null;
   const text = boostEventPostText(item);
   const article = boostArticleMetadata(item);
-  const media = Array.isArray(item?.media)
+  const tweetSnapshot = boostTweetFeedFields(item);
+  const media = tweetSnapshot.withholdMedia
+    ? null
+    : Array.isArray(item?.media)
     ? item.media[0]
     : typeof item?.media === "object" && item.media
       ? item.media
@@ -57287,6 +57295,8 @@ function boostFeedItemFromEvent(
     signalUsd: totalSignalUsd,
     targetTxid,
     text,
+    ...(tweetSnapshot.tweet ? { tweet: tweetSnapshot.tweet } : {}),
+    ...(tweetSnapshot.tweetHidden ? { tweetHidden: true } : {}),
     totalSignalQ8: totalSignalQ8.toString(),
     totalSignalSats,
     totalSignalSatsExact: q8ToCanonicalDecimal(totalSignalQ8),
@@ -84648,6 +84658,18 @@ async function handleRequest(request, response) {
         } catch { payload = qualifyPaySearchPayload(payload, [], null, "pay-discovery-unavailable"); }
       }
       jsonResponse(response, 200, payload, "no-store");
+      return;
+    }
+
+    if (url.pathname === "/api/v1/boost/tweet-preview") {
+      // Composer convenience. The answer is X's public text for one numeric
+      // tweet ID and is never indexed, stored or treated as evidence.
+      const preview = await boostTweetPreview.preview(
+        String(url.searchParams.get("id") ?? ""),
+        broadcastClientKey(request),
+      );
+      if (preview.status === "limited") setRetryAfter(response, preview.retryAfterSeconds);
+      jsonResponse(response, preview.status === "limited" ? 429 : 200, preview, "no-store");
       return;
     }
 

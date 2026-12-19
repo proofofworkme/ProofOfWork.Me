@@ -134,11 +134,12 @@ test("missing or pending part is invalid without blocking canonical admission; t
 test("exact production indexer parser requires private admission evidence and stores no full body",async()=>{
   const {readFile}=await import("node:fs/promises"),{default:vm}=await import("node:vm");
   const protocol=await import("../src/shared/protocol/publishArticle.mjs");
+  const {boostTweetForIndex}=await import("./boost-tweet.mjs");
   const {decodeCanonicalOpReturnOutput}=await import("./canonical-op-return.mjs");
   const source=await readFile(new URL("../scripts/backfill-proof-indexer.mjs",import.meta.url),"utf8");
   const start=source.indexOf("function boostPostItemFromJson("),end=source.indexOf("\nfunction boostItemFromMessage(",start);
   const records=tx=>tx.vout.map((o,voutIndex)=>({...decodeCanonicalOpReturnOutput(o),voutIndex}));
-  const context=vm.createContext({...protocol,createHash,linkedArticleEvidenceForTx,linkedArticleEvidenceMatches,
+  const context=vm.createContext({...protocol,createHash,linkedArticleEvidenceForTx,linkedArticleEvidenceMatches,boostTweetForIndex,
     BOOST_ACTION_REGISTRY_FEE_SATS:546,BOOST_POST_MAX_CHARS:140,
     baseProtocolItem:(tx,m,kind)=>({txid:tx.txid,kind,blockHeight:tx.height,blockHash:tx._powBlockHash,protocolVout:m.voutIndex}),
     senderAddressFromTx:()=>"author",boostText:v=>String(v??"").trim(),boostMediaPointer:v=>v??null,

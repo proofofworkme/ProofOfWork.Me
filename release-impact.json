@@ -1,103 +1,39 @@
 {
   "format": "pow-upgrade-impact-v1",
-  "upgrade": "work-buy-back-liquidity-surface",
-  "liveCheck": "scripts/check-liquidity-surface-live.mjs",
+  "upgrade": "boost-tweet-snapshot-node",
+  "liveCheck": "scripts/check-boost-tweet-snapshot-live.mjs",
   "ciTests": [
     "scripts/check-upgrade-impact.test.mjs",
-    "src/features/liquidity/liquidityRanking.test.mjs",
-    "scripts/check-seo-metadata.test.mjs",
-    "scripts/check-seo-build.test.mjs",
-    "scripts/check-current-growth.test.mjs",
-    "scripts/check-growth-display.test.mjs",
-    "server/amo-browse-snapshot.test.mjs",
-    "src/features/marketplace/marketplaceBrowse.test.mjs",
-    "scripts/check-liquidity-ui-release.test.mjs",
-    "scripts/check-dual-release-qualification.test.mjs"
+    "server/boost-tweet.test.mjs",
+    "server/boost-tweet-hides.test.mjs",
+    "server/boost-tweet-preview.test.mjs",
+    "server/search-projection.test.mjs",
+    "server/publish-linked.test.mjs",
+    "server/notification-boost-history.test.mjs"
   ],
   "reviews": [
     {
       "targets": [
-        "liquidity"
+        "wire"
       ],
       "disposition": "affected",
-      "reason": "New read-only standalone surface. It shows the two WORK buy-back addresses, each confirmed balance against the next listing price with pending value separate, the next listing ranked by earliest listing block, highest buyer arb and block position, recent address activity, and the WORK, ID and DNS registry addresses. Unavailable reads are stated and never rendered as zero.",
+      "reason": "pwb1 post and reply JSON may carry one optional tweet object: the poster's own committed copy of a tweet (id, handle, optional name, text up to 2,000 UTF-8 bytes, lang, cut, hasMedia, shot). One shared normalizer defines validity for indexer, API and client. No new pwb1 verb and no payment rule changes.",
       "evidence": [
-        "src/features/liquidity/LiquidityRoot.tsx",
-        "src/features/liquidity/liquidityApi.ts",
-        "src/features/liquidity/liquidityRanking.test.mjs",
-        "tests/browser/liquidity.spec.mjs",
-        "scripts/check-liquidity-surface-live.mjs"
+        "server/boost-tweet.mjs",
+        "server/boost-tweet.test.mjs"
       ]
     },
     {
       "targets": [
-        "landing"
+        "indexer"
       ],
       "disposition": "affected",
-      "reason": "The homepage product catalog gains a Liquidity card under Identity & markets and the shared Applications menu gains Liquidity after AMO. Existing cards, order and destinations are unchanged.",
+      "reason": "The Boost post parser carries a normalized snapshot onto the event. A malformed snapshot is dropped and never invalidates the paid post. A screenshot claim is kept only on an original post whose same-transaction image attachment passes the existing pointer check; replies and articles never carry one.",
       "evidence": [
-        "src/features/landing/LandingApp.tsx",
-        "scripts/check-ui-contract.mjs",
-        "tests/browser/product-interface.spec.mjs"
-      ]
-    },
-    {
-      "targets": [
-        "growth"
-      ],
-      "disposition": "affected",
-      "reason": "Growth's current product coverage lists Liquidity as a read-only view owned by AMO with no incremental lane. No metric, scenario or generated historical forecast changes.",
-      "evidence": [
-        "src/features/growth/currentGrowthModel.mjs",
-        "scripts/check-current-growth.test.mjs",
-        "scripts/check-growth-display.test.mjs",
-        "scripts/check-growth-forecast.test.mjs"
-      ]
-    },
-    {
-      "targets": [
-        "accounting"
-      ],
-      "disposition": "compatible",
-      "reason": "A buy-back is an ordinary confirmed AMO sale funded by fees already counted once. The surface adds no value lane, sale volume or network value, and the historical forecast artifacts reproduce unchanged.",
-      "evidence": [
-        "src/features/growth/currentGrowthModel.mjs",
-        "scripts/check-current-growth.test.mjs",
-        "scripts/check-growth-forecast.test.mjs"
-      ]
-    },
-    {
-      "targets": [
-        "activity",
-        "boost",
-        "browser",
-        "code",
-        "computer",
-        "desktop",
-        "dns",
-        "id",
-        "inception",
-        "infinity",
-        "jobs",
-        "marketplace",
-        "nft",
-        "pages",
-        "pay",
-        "permission",
-        "publish",
-        "search",
-        "token",
-        "wallet",
-        "work"
-      ],
-      "disposition": "affected",
-      "reason": "Each standalone product and Computer's footer share the grouped product navigation, which gains the Liquidity link. Routing, workspaces, readers, writers and wallet behavior of these products are unchanged, and Liquidity has no Computer workspace.",
-      "evidence": [
-        "src/app/appLinks.ts",
-        "src/app/routeRegistry.ts",
-        "scripts/check-ui-contract.mjs",
-        "scripts/check-seo-metadata.test.mjs",
-        "tests/browser/product-interface.spec.mjs"
+        "scripts/backfill-proof-indexer.mjs",
+        "scripts/check-boost-regressions.mjs",
+        "scripts/check-publish-articles.mjs",
+        "server/publish-linked.test.mjs"
       ]
     },
     {
@@ -105,32 +41,107 @@
         "api"
       ],
       "disposition": "affected",
-      "reason": "The surface reads existing public endpoints only: the AMO browse snapshot with its existing oldest sort, the display WORK floor, and address outputs and transactions. It changes no route, query or response. Separately, the WORK buy broadcast gate no longer answers 503 when a buy funds itself with a confirmed coin at the ticket index whose transaction Core shows without any list record; that transaction is not a listing, so the gate resolves no anchor for it and the remaining admission checks decide the buy. A list record the read model has not indexed yet, a row that is not yet canonical, and every Core or position mismatch stay retryable 503s, so AMO, Computer and Liquidity buy-backs keep the same fail-closed rules.",
+      "reason": "Boost feed, detail, quoted and reboosted items emit tweet, or tweetHidden when the first-party hide list module withholds it; a hidden screenshot also withholds its media pointer. The list is validated at import, so a malformed list stops the API from starting. Boost keyword search reads snapshot text, handle and name. New read-only /api/v1/boost/tweet-preview returns X's public text for one numeric tweet ID with caching and rate limits; it is never indexed or treated as evidence.",
       "evidence": [
-        "server/amo-browse-snapshot.mjs",
-        "server/amo-browse-snapshot.test.mjs",
-        "src/features/liquidity/liquidityApi.ts",
-        "scripts/check-liquidity-surface-live.mjs",
         "server/proof-api.mjs",
-        "scripts/check-index-recovery-behavior.mjs"
+        "server/boost-tweet-hides.mjs",
+        "server/boost-tweet-hides.test.mjs",
+        "server/boost-tweet-preview.mjs",
+        "server/boost-tweet-preview.test.mjs",
+        "scripts/check-boost-regressions.mjs",
+        "scripts/check-boost-tweet-snapshot-live.mjs",
+        "server/boost-tweet-hide-list.mjs"
       ]
     },
     {
       "targets": [
-        "wire",
-        "indexer",
-        "backfill-reorg",
-        "local-signing",
-        "files",
-        "mail",
+        "search"
+      ],
+      "disposition": "affected",
+      "reason": "Search already indexes the whole event payload, so snapshot text and handle become keyword-searchable once the indexer carries them. No Search code changes. Tag pages in Boost read only the Boost's own text.",
+      "evidence": [
+        "server/search-projection.test.mjs",
+        "scripts/check-boost-regressions.mjs"
+      ]
+    },
+    {
+      "targets": [
+        "boost",
+        "computer"
+      ],
+      "disposition": "compatible",
+      "reason": "This node release adds no writer and no reader UI. Standalone Boost and Computer Boost render API feed items and do not read the new tweet or tweetHidden fields, so every existing post renders as before. The composer option and tweet card are a later UI release.",
+      "evidence": [
+        "scripts/check-boost-regressions.mjs",
+        "src/features/boost/boostProtocol.ts"
+      ]
+    },
+    {
+      "targets": [
+        "publish"
+      ],
+      "disposition": "compatible",
+      "reason": "Publish article posts never carry a snapshot: the indexer and API both ignore a tweet field on an article root, and the article parser and feed tests pass unchanged.",
+      "evidence": [
+        "scripts/check-publish-articles.mjs",
+        "server/publish-linked.test.mjs"
+      ]
+    },
+    {
+      "targets": [
+        "activity",
         "notifications"
       ],
       "disposition": "compatible",
-      "reason": "The surface writes no record and connects no wallet, so there is no new carrier, admission, index, replay, reorg, signing, file, mail or notification path. Listings and sales it displays keep their existing V8 rules.",
+      "reason": "No new event kind or relation. Log and notifications keep reading boost-post and boost-reply events; a carried snapshot is one more payload field. The hide list applies to Boost API responses only; Log and Search still return the exact indexed payload.",
       "evidence": [
-        "src/features/liquidity/liquidityApi.ts",
-        "src/features/liquidity/liquidityRanking.mjs",
-        "tests/browser/liquidity.spec.mjs"
+        "server/notification-boost-history.test.mjs",
+        "scripts/check-boost-regressions.mjs"
+      ]
+    },
+    {
+      "targets": [
+        "growth",
+        "accounting"
+      ],
+      "disposition": "compatible",
+      "reason": "A snapshot adds no payment, registry fee, signal or revenue lane. Its bytes are ordinary miner fee on an existing Boost post, so Growth observations, forecasts and Boost accounting are unchanged.",
+      "evidence": [
+        "server/boost-growth.mjs",
+        "scripts/check-boost-regressions.mjs"
+      ]
+    },
+    {
+      "targets": [
+        "files",
+        "mail"
+      ],
+      "disposition": "compatible",
+      "reason": "A screenshot is an ordinary same-transaction Mail attachment bound by the existing SHA-256, size, MIME and name pointer check, which is unchanged. Mail compose keeps its own post builder without a snapshot option by owner decision.",
+      "evidence": [
+        "scripts/check-boost-regressions.mjs",
+        "scripts/backfill-proof-indexer.mjs"
+      ]
+    },
+    {
+      "targets": [
+        "local-signing"
+      ],
+      "disposition": "compatible",
+      "reason": "No writer, wallet or signing path changes in this release. The preview endpoint only returns text for the poster to review before a later release lets them sign it.",
+      "evidence": [
+        "server/boost-tweet-preview.test.mjs"
+      ]
+    },
+    {
+      "targets": [
+        "backfill-reorg"
+      ],
+      "disposition": "compatible",
+      "reason": "A read of every indexed boost-post and boost-reply payload through block 980,821 found no tweet key, so no event needs re-indexing. Pending, confirmed and reorg transitions reuse the unchanged post parser path.",
+      "evidence": [
+        "scripts/check-boost-regressions.mjs",
+        "scripts/check-boost-tweet-snapshot-live.mjs"
       ]
     },
     {
@@ -138,18 +149,40 @@
         "compatibility"
       ],
       "disposition": "compatible",
-      "reason": "Existing hosts, aliases, preview flags and focused build flags resolve as before. UI release format V7 adds Liquidity as the 24th managed root across the builder, release controller, stager, publisher, provenance, retention and storage helpers; V3 to V6 archives, manifests and rollback roots keep their original families and limits, a payload cannot drop a live Liquidity root, and the historical AMO direct-stage route stays bound to V6. The V7 prior-family limits are set from the built 1a9b6a49 graph measured on the VPS. Separately, the retention controller's read-only status no longer raises on a lifecycle state that records no completed context; that fix is source only until the next retention package install. The scratch cleanup tool's fixed scope moves to the retired 0b5182fbb954 source checkout by pins alone; it protects the live f130a5bf7ce2 over 416c2c1e5d99 pair and changes no release format.",
+      "reason": "A post without a snapshot parses to a byte-identical item, and a post with one differs only by the tweet field. Production already accepts unknown post keys, so posts written before this release stay valid and the 140-character rule still measures only the Boost's own text. The node's one-file update lists the four new server sources as create-only files; its existing replace, merge and restore behaviour is unchanged.",
       "evidence": [
-        "src/app/seoMetadata.mjs",
-        "scripts/check-seo-metadata.test.mjs",
-        "scripts/check-seo-build.test.mjs",
-        "deploy/publish/build.py",
-        "scripts/check-liquidity-ui-release.test.mjs",
-        "scripts/check-ui-liquidity-release.py",
-        "scripts/check-ui-compatibility-boundaries.py",
-        "scripts/check-dual-release-qualification.test.mjs",
-        "deploy/ui-retention/check-lifecycle-remote.test.py",
-        "deploy/ui-retention/check-scratch-working-files.test.py"
+        "scripts/check-boost-regressions.mjs",
+        "server/boost-tweet.test.mjs",
+        "deploy/amo-forward-activation/helper-update-node.py",
+        "deploy/amo-forward-activation/check-helper-update-node.test.py"
+      ]
+    },
+    {
+      "targets": [
+        "browser",
+        "code",
+        "desktop",
+        "dns",
+        "id",
+        "inception",
+        "infinity",
+        "jobs",
+        "landing",
+        "liquidity",
+        "marketplace",
+        "nft",
+        "pages",
+        "pay",
+        "permission",
+        "token",
+        "wallet",
+        "work"
+      ],
+      "disposition": "compatible",
+      "reason": "These surfaces do not read Boost post bodies or the new feed fields, and no shared navigation, metadata, wallet or protocol code they use changes in this release.",
+      "evidence": [
+        "scripts/check-boost-regressions.mjs",
+        "scripts/check-boost-tweet-snapshot-live.mjs"
       ]
     }
   ]

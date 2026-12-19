@@ -1,3 +1,5 @@
+import { boostTweetForIndex } from "../server/boost-tweet.mjs";
+import { boostTweetFeedFields, boostTweetSearchValues } from "../server/boost-tweet-hides.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -77,7 +79,7 @@ const indexerSource = await readFile(new URL("./backfill-proof-indexer.mjs", imp
 const parserStart = indexerSource.indexOf("function boostPostItemFromJson(");
 const parserEnd = indexerSource.indexOf("\nfunction boostItemFromMessage(", parserStart);
 function indexer() {
-  const context = vm.createContext({ ...articleProtocol, createHash,
+  const context = vm.createContext({ ...articleProtocol, createHash, boostTweetForIndex,
     BOOST_ACTION_REGISTRY_FEE_SATS: 546, BOOST_POST_MAX_CHARS: 140,
     baseProtocolItem: (tx, message, kind) => ({ txid: tx.txid, kind, protocolVout: message.voutIndex }),
     senderAddressFromTx: () => address, boostText: value => String(value ?? "").trim(),
@@ -152,6 +154,7 @@ function api(events, rawTx = transaction("Exact full body.\n"), registryRecords 
   };
   const context = vm.createContext({ console, Buffer, URLSearchParams, createHash, ...projection, ...articleProtocol,
     canonicalProtocolCandidateFromOutput, verifiedBoostTicketClosures, boostTextMatchesTag,
+    boostTweetFeedFields, boostTweetSearchValues,
     decimalValueToQ8, formatWorkSubatoms, q8ToCanonicalDecimal, q8ToNumber, WORK_SUBATOM_UNIT_SCALE,
     WORK_TOKEN_MAX_SUPPLY: 21000000, proofIndexReadFeatureEnabled: () => true,
     proofIndexEventHistoryPayload: read, registryAddressForNetwork: () => "id-registry",
