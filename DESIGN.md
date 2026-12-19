@@ -209,6 +209,14 @@ messages and their indicators; multiline statuses align the indicator to the
 first text line while retaining accessible expansion. External media availability is separate from chain
 verification and does not establish a successful local transaction.
 
+A tweet snapshot card shows the poster's committed copy of a tweet in our own
+typography. Label it as the poster's copy, not checked against X, and link to
+the tweet. Load nothing from X: no script, iframe, avatar or logo. A withheld
+snapshot is stated as hidden, never shown as an empty post. The composer's
+snapshot option shows the exact copy, its size and an estimated miner fee
+before signing; every committed field stays visible and editable, and the
+option is absent when the node cannot keep snapshots.
+
 New first-party Browser and Pages starter templates use neutral light/dark CSS
 through `prefers-color-scheme`, sentence-case labels, and self-contained sans-serif
 system type. These defaults apply only when generating new document source.

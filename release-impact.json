@@ -1,79 +1,105 @@
 {
   "format": "pow-upgrade-impact-v1",
-  "upgrade": "boost-tweet-snapshot-node",
+  "upgrade": "boost-tweet-snapshot-ui",
   "liveCheck": "scripts/check-boost-tweet-snapshot-live.mjs",
   "ciTests": [
     "scripts/check-upgrade-impact.test.mjs",
     "server/boost-tweet.test.mjs",
     "server/boost-tweet-hides.test.mjs",
     "server/boost-tweet-preview.test.mjs",
-    "server/search-projection.test.mjs",
-    "server/publish-linked.test.mjs",
-    "server/notification-boost-history.test.mjs"
+    "src/features/boost/boostTweetDraft.test.mjs",
+    "src/shared/media/tweetLinks.test.mjs",
+    "src/shared/media/youtubeLinks.test.mjs",
+    "scripts/check-seo-build.test.mjs"
   ],
   "reviews": [
+    {
+      "targets": [
+        "boost",
+        "computer"
+      ],
+      "disposition": "affected",
+      "reason": "The Boost post composer, standalone and in Computer, offers Snapshot this tweet when the text links to a tweet: keep the text, a screenshot or both, with the exact copy, its size and an estimated miner fee shown before signing. Feed, post, quote and reboost views render a committed copy as a tweet snapshot card, or a hidden note when the node withholds it. The card loads nothing from X. The reply composer does not offer the option.",
+      "evidence": [
+        "tests/browser/boost-tweet-snapshot.spec.mjs",
+        "src/features/boost/BoostRoot.tsx",
+        "src/features/boost/BoostTweetSnapshotOption.tsx",
+        "src/shared/media/TweetSnapshotCard.tsx"
+      ]
+    },
     {
       "targets": [
         "wire"
       ],
       "disposition": "affected",
-      "reason": "pwb1 post and reply JSON may carry one optional tweet object: the poster's own committed copy of a tweet (id, handle, optional name, text up to 2,000 UTF-8 bytes, lang, cut, hasMedia, shot). One shared normalizer defines validity for indexer, API and client. No new pwb1 verb and no payment rule changes.",
+      "reason": "The first-party post builder may now write the optional tweet object defined by the node release. It passes the draft through the shared normalizer and refuses, before signing, any snapshot the indexer would drop and any screenshot claim without an image attachment. A post without the option is byte-identical to before.",
       "evidence": [
-        "server/boost-tweet.mjs",
-        "server/boost-tweet.test.mjs"
+        "src/features/boost/boostProtocol.ts",
+        "src/features/boost/boostTweetDraft.mjs",
+        "src/features/boost/boostTweetDraft.test.mjs",
+        "scripts/check-boost-regressions.mjs",
+        "tests/browser/boost-tweet-snapshot.spec.mjs"
+      ]
+    },
+    {
+      "targets": [
+        "local-signing"
+      ],
+      "disposition": "affected",
+      "reason": "The signed Boost post transaction can carry a tweet object and a device-made WebP attachment. No signing path, wallet call or broadcast rule changes: the same post flow builds one transaction for the wallet. The browser test decodes the transaction handed to the wallet and checks the snapshot and image bytes in it; a rejected signature keeps the draft and broadcasts nothing.",
+      "evidence": [
+        "tests/browser/boost-tweet-snapshot.spec.mjs",
+        "src/features/boost/boostWallet.ts"
+      ]
+    },
+    {
+      "targets": [
+        "files"
+      ],
+      "disposition": "affected",
+      "reason": "A tweet screenshot is decoded, scaled and re-encoded to WebP in the browser, 560 then 400 pixels wide at falling quality, aiming for 15,000 bytes, and attached through the unchanged same-transaction attachment builder. A Boost still carries one file, so the screenshot control is disabled while another file is attached. Linked files and the 60,000-byte inline limit are unchanged.",
+      "evidence": [
+        "src/shared/media/imageCompress.ts",
+        "src/shared/protocol/mailAttachment.ts",
+        "tests/browser/boost-tweet-snapshot.spec.mjs"
+      ]
+    },
+    {
+      "targets": [
+        "compatibility"
+      ],
+      "disposition": "affected",
+      "reason": "Writers are held until readers work: the composer enables the option only after the node answers its tweet-preview route with a typed answer or a 429. A 404, another status or an unrecognized body turns the option off and the post is signed without a tweet field, so a UI publication ahead of the node install writes nothing the node would drop. The development server passes the one shared module under /server/ that client code re-exports; builds bundle it.",
+      "evidence": [
+        "tests/browser/boost-tweet-snapshot.spec.mjs",
+        "src/features/boost/BoostTweetSnapshotOption.tsx",
+        "scripts/seo-vite-plugin.mjs",
+        "scripts/check-seo-build.test.mjs"
       ]
     },
     {
       "targets": [
         "indexer"
       ],
-      "disposition": "affected",
-      "reason": "The Boost post parser carries a normalized snapshot onto the event. A malformed snapshot is dropped and never invalidates the paid post. A screenshot claim is kept only on an original post whose same-transaction image attachment passes the existing pointer check; replies and articles never carry one.",
+      "disposition": "compatible",
+      "reason": "No indexer change. The indexer from the node release carries the snapshot this composer writes, under the same normalizer the builder uses, so the client cannot sign a snapshot the indexer would reject.",
       "evidence": [
         "scripts/backfill-proof-indexer.mjs",
         "scripts/check-boost-regressions.mjs",
-        "scripts/check-publish-articles.mjs",
-        "server/publish-linked.test.mjs"
+        "server/boost-tweet.test.mjs"
       ]
     },
     {
       "targets": [
         "api"
       ],
-      "disposition": "affected",
-      "reason": "Boost feed, detail, quoted and reboosted items emit tweet, or tweetHidden when the first-party hide list module withholds it; a hidden screenshot also withholds its media pointer. The list is validated at import, so a malformed list stops the API from starting. Boost keyword search reads snapshot text, handle and name. New read-only /api/v1/boost/tweet-preview returns X's public text for one numeric tweet ID with caching and rate limits; it is never indexed or treated as evidence.",
+      "disposition": "compatible",
+      "reason": "No API change. The UI reads the tweet and tweetHidden feed fields and calls the existing tweet-preview route through the same-origin API, with a 500 ms delay per tweet link and one request per tweet or explicit retry, inside the route's 12 requests per minute per client.",
       "evidence": [
         "server/proof-api.mjs",
-        "server/boost-tweet-hides.mjs",
-        "server/boost-tweet-hides.test.mjs",
-        "server/boost-tweet-preview.mjs",
         "server/boost-tweet-preview.test.mjs",
-        "scripts/check-boost-regressions.mjs",
         "scripts/check-boost-tweet-snapshot-live.mjs",
-        "server/boost-tweet-hide-list.mjs"
-      ]
-    },
-    {
-      "targets": [
-        "search"
-      ],
-      "disposition": "affected",
-      "reason": "Search already indexes the whole event payload, so snapshot text and handle become keyword-searchable once the indexer carries them. No Search code changes. Tag pages in Boost read only the Boost's own text.",
-      "evidence": [
-        "server/search-projection.test.mjs",
-        "scripts/check-boost-regressions.mjs"
-      ]
-    },
-    {
-      "targets": [
-        "boost",
-        "computer"
-      ],
-      "disposition": "compatible",
-      "reason": "This node release adds no writer and no reader UI. Standalone Boost and Computer Boost render API feed items and do not read the new tweet or tweetHidden fields, so every existing post renders as before. The composer option and tweet card are a later UI release.",
-      "evidence": [
-        "scripts/check-boost-regressions.mjs",
-        "src/features/boost/boostProtocol.ts"
+        "tests/browser/boost-tweet-snapshot.spec.mjs"
       ]
     },
     {
@@ -81,10 +107,32 @@
         "publish"
       ],
       "disposition": "compatible",
-      "reason": "Publish article posts never carry a snapshot: the indexer and API both ignore a tweet field on an article root, and the article parser and feed tests pass unchanged.",
+      "reason": "Article posts never render a snapshot card and the Publish writer has no snapshot option. Publish reuses the Boost feed component, where the card is skipped for any item with article metadata.",
       "evidence": [
+        "src/features/boost/BoostRoot.tsx",
         "scripts/check-publish-articles.mjs",
         "server/publish-linked.test.mjs"
+      ]
+    },
+    {
+      "targets": [
+        "mail"
+      ],
+      "disposition": "compatible",
+      "reason": "Mail compose keeps its own Boost post builder without a snapshot option, by owner decision. The Mail attachment builder and its limits are imported unchanged.",
+      "evidence": [
+        "src/shared/protocol/mailAttachment.ts",
+        "scripts/check-boost-regressions.mjs"
+      ]
+    },
+    {
+      "targets": [
+        "search"
+      ],
+      "disposition": "compatible",
+      "reason": "No Search code or display change. Snapshot text is keyword-searchable through the unchanged projection once posts carry it; Search results do not render the card.",
+      "evidence": [
+        "server/search-projection.test.mjs"
       ]
     },
     {
@@ -93,7 +141,7 @@
         "notifications"
       ],
       "disposition": "compatible",
-      "reason": "No new event kind or relation. Log and notifications keep reading boost-post and boost-reply events; a carried snapshot is one more payload field. The hide list applies to Boost API responses only; Log and Search still return the exact indexed payload.",
+      "reason": "No new event kind, relation or notification. Log keeps showing the exact indexed payload of a Boost post, which may now include the tweet field.",
       "evidence": [
         "server/notification-boost-history.test.mjs",
         "scripts/check-boost-regressions.mjs"
@@ -105,7 +153,7 @@
         "accounting"
       ],
       "disposition": "compatible",
-      "reason": "A snapshot adds no payment, registry fee, signal or revenue lane. Its bytes are ordinary miner fee on an existing Boost post, so Growth observations, forecasts and Boost accounting are unchanged.",
+      "reason": "A snapshot adds no payment, registry fee, signal or revenue lane. Its bytes are ordinary miner fee on an existing Boost post, and the composer says so in proofs at the selected fee rate.",
       "evidence": [
         "server/boost-growth.mjs",
         "scripts/check-boost-regressions.mjs"
@@ -113,48 +161,13 @@
     },
     {
       "targets": [
-        "files",
-        "mail"
-      ],
-      "disposition": "compatible",
-      "reason": "A screenshot is an ordinary same-transaction Mail attachment bound by the existing SHA-256, size, MIME and name pointer check, which is unchanged. Mail compose keeps its own post builder without a snapshot option by owner decision.",
-      "evidence": [
-        "scripts/check-boost-regressions.mjs",
-        "scripts/backfill-proof-indexer.mjs"
-      ]
-    },
-    {
-      "targets": [
-        "local-signing"
-      ],
-      "disposition": "compatible",
-      "reason": "No writer, wallet or signing path changes in this release. The preview endpoint only returns text for the poster to review before a later release lets them sign it.",
-      "evidence": [
-        "server/boost-tweet-preview.test.mjs"
-      ]
-    },
-    {
-      "targets": [
         "backfill-reorg"
       ],
       "disposition": "compatible",
-      "reason": "A read of every indexed boost-post and boost-reply payload through block 980,821 found no tweet key, so no event needs re-indexing. Pending, confirmed and reorg transitions reuse the unchanged post parser path.",
+      "reason": "No indexed data changes shape in this release and no event needs re-indexing. Pending, confirmed and reorg transitions of a Boost post use the unchanged path.",
       "evidence": [
         "scripts/check-boost-regressions.mjs",
         "scripts/check-boost-tweet-snapshot-live.mjs"
-      ]
-    },
-    {
-      "targets": [
-        "compatibility"
-      ],
-      "disposition": "compatible",
-      "reason": "A post without a snapshot parses to a byte-identical item, and a post with one differs only by the tweet field. Production already accepts unknown post keys, so posts written before this release stay valid and the 140-character rule still measures only the Boost's own text. The node's one-file update lists the four new server sources as create-only files; its existing replace, merge and restore behaviour is unchanged.",
-      "evidence": [
-        "scripts/check-boost-regressions.mjs",
-        "server/boost-tweet.test.mjs",
-        "deploy/amo-forward-activation/helper-update-node.py",
-        "deploy/amo-forward-activation/check-helper-update-node.test.py"
       ]
     },
     {
@@ -179,10 +192,11 @@
         "work"
       ],
       "disposition": "compatible",
-      "reason": "These surfaces do not read Boost post bodies or the new feed fields, and no shared navigation, metadata, wallet or protocol code they use changes in this release.",
+      "reason": "These surfaces import none of the new modules and do not render Boost post bodies. The only shared file changed is the development-server document middleware, which passes one extra module path in development only; built documents, metadata and routing are unchanged.",
       "evidence": [
-        "scripts/check-boost-regressions.mjs",
-        "scripts/check-boost-tweet-snapshot-live.mjs"
+        "scripts/check-seo-build.test.mjs",
+        "scripts/check-ui-contract.mjs",
+        "scripts/seo-vite-plugin.mjs"
       ]
     }
   ]

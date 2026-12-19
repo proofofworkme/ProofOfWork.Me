@@ -725,6 +725,11 @@ test("WORK valuation must bind the same exact checkpoint as complete Boost histo
   }
 });
 
+// The client builder imports the one snapshot normalizer; a data: module
+// cannot resolve that relative path, so it gets the real file's URL.
+const BOOST_TWEET_CLIENT_IMPORT = {
+  '"../../shared/protocol/boostTweet.mjs"': JSON.stringify(new URL("../server/boost-tweet.mjs", import.meta.url).href),
+};
 async function importTs(path, replacements = {}) {
   let source = await readFile(new URL(path, import.meta.url), "utf8");
   for (const [from, to] of Object.entries(replacements)) source = source.replace(from, to);
@@ -1052,6 +1057,7 @@ test("saved legacy profile intents preserve exact embedded address ownership", a
   const mod = await import(await importTs("../src/features/boost/boostProtocol.ts", {
     '"../../shared/utils/encoding"': JSON.stringify(encoding),
     '"./boostNumeric"': JSON.stringify(numeric),
+    ...BOOST_TWEET_CLIENT_IMPORT,
   }));
   const owner = "1KNkUBREnfno2BeV7QsBf8XCWZN6YFfxPH";
   const intent = { address: owner, network: "livenet", id: "owner", signature: "fixture" };
@@ -1074,6 +1080,7 @@ test("Boost composers encode quote posts and direct owner transfers", async () =
   const mod = await import(await importTs("../src/features/boost/boostProtocol.ts", {
     '"../../shared/utils/encoding"': JSON.stringify(encoding),
     '"./boostNumeric"': JSON.stringify(numeric),
+    ...BOOST_TWEET_CLIENT_IMPORT,
   }));
   const quotedTxid = "a".repeat(64);
   const postPayload = mod.buildBoostPostPayload({ message: "quoted proof", proofSignalSats: 546, quoteTxid: quotedTxid });
@@ -1100,6 +1107,22 @@ test("Boost composers encode quote posts and direct owner transfers", async () =
     proofSignalSats: 1,
     workSignalSubatoms: "10000000000000000",
   });
+  const decodePost = payload => JSON.parse(Buffer.from(payload.slice("pwb1:post:".length), "base64url").toString("utf8"));
+  const tweet = { id: "20", handle: "jack", name: "jack", text: "just setting up my twttr", lang: "en" };
+  assert.deepEqual(decodePost(mod.buildBoostPostPayload({ message: "kept", proofSignalSats: 546, tweet: { ...tweet, extra: 1 } })),
+    { v: 1, text: "kept", proofSignalSats: 546, tweet });
+  const shotImage = { mime: "image/webp", name: "tweet-20.webp", sha256: "c".repeat(64), size: 4000 };
+  assert.deepEqual(decodePost(mod.buildBoostPostPayload({
+    attachment: shotImage, message: "", proofSignalSats: 546, tweet: { id: "20", handle: "jack", shot: true },
+  })), {
+    v: 1, text: "", media: { ...shotImage, source: "same-tx-pwm1-attachment" }, proofSignalSats: 546,
+    tweet: { id: "20", handle: "jack", shot: true },
+  });
+  // What the indexer would drop is refused before the poster pays for it.
+  assert.throws(() => mod.buildBoostPostPayload({ message: "x", proofSignalSats: 546, tweet: { id: "20", handle: "not a handle", text: "t" } }), /snapshot is not valid/u);
+  assert.throws(() => mod.buildBoostPostPayload({ message: "x", proofSignalSats: 546, tweet: { id: "20", handle: "jack" } }), /snapshot is not valid/u);
+  assert.throws(() => mod.buildBoostPostPayload({ message: "x", proofSignalSats: 546, tweet: { id: "20", handle: "jack", shot: true } }), /needs its image/u);
+  assert.throws(() => mod.buildBoostPostPayload({ attachment, message: "x", proofSignalSats: 546, tweet: { id: "20", handle: "jack", shot: true } }), /needs its image/u);
   assert.equal(mod.buildBoostTransferPayload(quotedTxid, "bc1qrecipient"), `pwb1:t:${quotedTxid}:bc1qrecipient`);
   assert.throws(() => mod.buildBoostPostPayload({ message: "" }), /Enter a Boost post/u);
   assert.throws(() => mod.buildBoostPostPayload({ message: "exact", proofSignalSats: 1.5 }), /non-negative whole/u);
@@ -1335,6 +1358,7 @@ test("Boost satoshi and outpoint writers reject fractional or unsafe inputs", as
   const protocolUrl = await importTs("../src/features/boost/boostProtocol.ts", {
     '"../../shared/utils/encoding"': JSON.stringify(encoding),
     '"./boostNumeric"': JSON.stringify(numericUrl),
+    ...BOOST_TWEET_CLIENT_IMPORT,
   });
   const protocol = await import(protocolUrl);
   const profilePayload = protocol.buildBoostProfilePayload({ image: { txid, name: "photo.png" }, banner: null });

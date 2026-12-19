@@ -59,6 +59,9 @@ export function seoPlugin(environment = {}, { publishApiOrigin = "http://127.0.0
       const pathname = url.pathname;
       if (/^\/(?:api(?:\/|$)|test-api(?:\/|$)|health(?:\/|$))/u.test(pathname)) return next();
       if (!preview && /^\/(?:@|src\/|node_modules\/|__vite)/u.test(pathname)) return next();
+      // Development only: the one client module kept beside the node sources.
+      // src/shared/protocol/boostTweet.mjs re-exports it; a build bundles it.
+      if (!preview && pathname === "/server/boost-tweet.mjs") return next();
       if (pathname === "/pages-runner.html") {
         response.setHeader("X-Robots-Tag", "noindex, nofollow");
         return next();

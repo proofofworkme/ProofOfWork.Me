@@ -1474,3 +1474,31 @@
 
 .boost-post-permalink { color: var(--text-muted); text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; }
 .boost-post-permalink:hover { text-decoration: underline; }
+/* Tweet snapshot option in the Boost composer. */
+.boost-tweet-snapshot { display: grid; gap: var(--space-3); min-width: 0; margin: 0; padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-md); }
+.boost-tweet-snapshot-legend { padding: 0 var(--space-1); color: var(--text-muted); font-size: var(--text-xs, 12px); }
+.boost-tweet-snapshot > *, .boost-tweet-snapshot-fields > * { min-width: 0; }
+.boost-tweet-snapshot .field-note { margin: 0; }
+.boost-tweet-snapshot-toggle { display: flex; align-items: center; gap: var(--space-2); min-height: 44px; font-size: var(--text-sm); cursor: pointer; }
+/* Shared field rules size every input as a text field; a checkbox keeps its own geometry. */
+.boost-tweet-snapshot-toggle input { flex: 0 0 auto; width: 18px; height: 18px; min-height: 18px; padding: 0; accent-color: var(--text); }
+.boost-tweet-snapshot-fields { display: grid; gap: var(--space-3); }
+.boost-tweet-snapshot-fields label, .boost-tweet-snapshot-author label { display: grid; align-content: start; gap: var(--space-2); min-width: 0; font-size: var(--text-sm); line-height: 1.5; }
+.boost-tweet-snapshot :is(input[type="text"], textarea) { width: 100%; min-width: 0; }
+.boost-tweet-snapshot textarea { min-height: 96px; resize: vertical; }
+.boost-modal-backdrop[data-mobile-composer="true"] .boost-post-composer .boost-tweet-snapshot textarea { min-height: 96px; }
+.boost-tweet-snapshot-author { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: var(--space-3); }
+.boost-tweet-snapshot-status { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--space-2) var(--space-3); }
+.boost-tweet-snapshot-status .field-note { flex: 1 1 200px; min-width: 0; }
+.boost-tweet-snapshot-status button, .boost-tweet-snapshot-shot-result button { min-height: 44px; }
+.boost-tweet-snapshot-shot { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3); }
+.boost-tweet-snapshot-shot .attachment-picker { min-height: 44px; }
+.boost-tweet-snapshot-shot .attachment-picker.disabled { cursor: not-allowed; opacity: .6; }
+.boost-tweet-snapshot-shot > .field-note { flex: 1 1 200px; min-width: 0; }
+.boost-tweet-snapshot-shot-result { display: grid; grid-template-columns: minmax(0, 180px) minmax(0, 1fr); align-items: start; gap: var(--space-3); }
+.boost-tweet-snapshot-shot-result img { display: block; width: 100%; height: auto; max-height: 260px; object-fit: contain; background: #fff; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.boost-tweet-snapshot-shot-result > div { display: grid; gap: var(--space-2); justify-items: start; min-width: 0; }
+.boost-tweet-snapshot-shot-result p { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.boost-tweet-snapshot-shot-result p:not(.field-note) { font-size: var(--text-sm); }
+.boost-tweet-snapshot .tweet-snapshot-card { margin: 0; }
+@container boost-composer (max-width: 400px) { .boost-tweet-snapshot-author, .boost-tweet-snapshot-shot-result { grid-template-columns: minmax(0, 1fr); } }

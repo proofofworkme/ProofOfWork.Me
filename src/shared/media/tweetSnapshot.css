@@ -1,0 +1,18 @@
+.tweet-snapshot-card { display: grid; gap: 8px; margin: 12px 0; padding: 12px; min-width: 0; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-md, 12px); color: var(--text); }
+.tweet-snapshot-head { display: grid; gap: 4px; min-width: 0; }
+.tweet-snapshot-label { color: var(--text-muted); font-size: 12px; }
+.tweet-snapshot-author { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; min-width: 0; font-size: 14px; }
+.tweet-snapshot-author strong { font-weight: 600; overflow-wrap: anywhere; }
+.tweet-snapshot-author span, .tweet-snapshot-author time { color: var(--text-muted); overflow-wrap: anywhere; }
+.tweet-snapshot-author time { font-size: 12px; font-variant-numeric: tabular-nums; }
+.tweet-snapshot-text { margin: 0; padding: 0; border: 0; font-size: 16px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.tweet-snapshot-facts { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; color: var(--text-muted); font-size: 12px; }
+.tweet-snapshot-footer { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; color: var(--text-muted); font-size: 12px; }
+.tweet-snapshot-footer span { flex: 1 1 200px; min-width: 0; }
+.tweet-snapshot-footer a { display: inline-flex; align-items: center; gap: 5px; min-height: 24px; color: var(--text); text-decoration: none; }
+.tweet-snapshot-footer a:hover { text-decoration: underline; }
+.tweet-snapshot-footer a:focus-visible { outline: 2px solid var(--focus-outline, var(--text)); outline-offset: 2px; }
+.tweet-snapshot-hidden { grid-template-columns: auto minmax(0, 1fr); align-items: start; color: var(--text-muted); font-size: 14px; }
+.tweet-snapshot-hidden svg { margin-top: 3px; }
+.tweet-snapshot-hidden p { margin: 0; }
+@media (max-width: 640px) { .tweet-snapshot-footer a { min-height: 44px; } }

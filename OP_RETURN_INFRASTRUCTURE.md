@@ -9262,6 +9262,18 @@ first hide therefore needs `server/boost-tweet-hide-list.mjs` moved from the
 helper's new-file list to its one-file update list in a reviewed change. None
 of this has been installed on the node.
 
+The first-party Boost composer writes snapshots only after
+`/api/v1/boost/tweet-preview` returns one of its typed answers or a 429 for the
+linked tweet. A 404, 405, 501 or an unrecognized body turns the option off and
+the post is signed without a `tweet` field. The API route is merged after the
+indexer in the install order above, so its presence stands for both. A UI
+publication that carries the option may therefore precede the node install
+without writing a snapshot the node would drop. The Vite development server
+serves `/server/boost-tweet.mjs` to the browser because
+`src/shared/protocol/boostTweet.mjs` re-exports it; production builds bundle it
+and serve no path under `/server/`. The Caddy content security policy is
+unchanged: the UI makes no request to X.
+
 ## Launch Rule
 
 For production, ID resolution must use the ProofOfWork API/node path. If the API is unavailable, it is safer to fail closed than to route or register IDs from incomplete public API state.
