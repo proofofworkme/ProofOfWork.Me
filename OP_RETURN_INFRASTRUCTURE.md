@@ -1381,6 +1381,62 @@ time.
 `scripts/check-liquidity-ui-release.test.mjs` runs the V6 to V7 publication,
 rollback, no-downgrade, V7 to V7 and family-limit fixtures.
 
+### Liquidity V7 publication record — 2026-12-19 UTC
+
+With the owner's approval at each step, release
+`f130a5bf7ce2-20261218T212737Z` (commit
+`f130a5bf7ce2005240d51ff77cddd407bc7e8594`, tree
+`b3a03689f6ead6175da79c272491303834570337`) replaced
+`416c2c1e5d99-20261215T221008Z` as the first V7 release. The order on the UI
+host was the one above:
+
+- Retention package, 2026-12-18 21:59 to 22:37 UTC, from a plan that reported
+  `packageChain` 17 of 64 used: package
+  `6d05d60c014c6b3876965456d9e23ff6175a4b728281b644c9a22780e1791ef8`, config
+  `a87d7ebd6326a2a85ca7e12e47978623f087144f86c34de5455a0ff49cf2844e`, revision
+  446. 18 of 64 places are used.
+- Helper candidates, manifest
+  `d13758dd3df536912a5e2933a16a720dfc9e32041ac65ef1995d2ca04eec4738`: stager
+  `29f0ab18086abce7a393d172543512d7fbd681314f3e5a85639c118f6970f3aa`,
+  publisher `b651a13793ae82ea7e9d6800231c8ad5fd63ab9f06adc493ad0dfdb0481bf506`,
+  provenance `bf62264f91a27af0e90b6003e714bf1e43f40bfdcaf48430ebab4d40445c76eb`
+  and verified-retention
+  `4bdedd4aea6f49e0bd452ed6d3441ed73a8b1c43de6a937b00fc2a8478f4546b`.
+- Publication from plan
+  `43325b4d6adeb0e586dc142cccff9a3c77048607bf99bc51cb963ee5bee9ae5a`
+  (`forward-1`, `deploy-scratch-v1`), 01:17 to 01:53 UTC: manifest
+  `247262ed6f98a8e9d626b74185787140f2136f669789bd1dee19a8fa81718fd2`, archive
+  `fbdf78d3a9dc5ed9df6a818e25d0ea93f3fdfce3011e444d24356cee1fa6ed96`, all prior
+  roots preserved, new rollback root
+  `proofofwork-www-pre-f130a5bf7ce2-20261218T212737Z`.
+- Caddy phase at 01:55 UTC installed Caddyfile
+  `e38c13eb448a785e0b1391f2904cc1c57fade6c7bce2d02f026039b7e8a714c8`; Caddy then
+  issued the `liquidity.proofofwork.me` certificate.
+- The HTTPS byte comparison finished at 01:58 UTC with 23 hostnames and 3,141
+  public files matching the archive.
+
+`deploy/publish/collect_verify.py` does not stop after that comparison. It
+runs the lifecycle `complete` step, whose `apply-vps-retention` phase performs
+the ordinary rotation. The owner's action-time decision therefore has to be
+taken before the collector starts, not after publication. On this release the
+collector was started first; the apply phase was frozen with
+`systemctl freeze` from 02:41 to 02:42 UTC, before any deletion, until the
+owner confirmed the rotation. It then retired the three
+`proofofwork-ui-release-0b5182fbb954-20261212T022750Z.tgz` files and
+`proofofwork-www-pre-416c2c1e5d99-20261215T221008Z`, and the cycle completed
+at revision 453. The lifecycle unit has a 90-minute runtime limit that keeps
+counting while frozen.
+
+The Publish renderer carries its own copy of `src/app/seoMetadata.mjs`, which
+this release changed, so `npm run check:release-sync` refused until the
+renderer was reinstalled. Capture it only after the retention cycle has
+completed: a capture taken earlier names the retired rollback root and the
+transfer refuses it. The reinstall from plan
+`f1ee6502d21b37881195284d5be5940fe92b19be05221a2ad39e83698a107049` completed at
+03:26 UTC with receipt
+`/var/backups/proofofwork-ui/publish-render/f130a5bf7ce2-initial`, and the
+release synchronization check then passed for all 24 managed products.
+
 ## Pay version-one release contract
 
 The additive [Pay protocol](PAY.md) uses `pwpay1:` metadata within ordinary
