@@ -834,7 +834,7 @@ folder has SHA-256
 is finished: `apply` refuses to run again while its evidence folder exists, and
 any new scope needs its own review and owner decision.
 
-### Third scope: the `0b5182fbb954` source checkout — inventoried 2026-12-19, not applied
+### Third scope: the `0b5182fbb954` source checkout — applied 2026-12-19
 
 The first V7 release retired `0b5182fbb954-20261212T022750Z`, so its staging
 source checkout is no longer live or rollback. The tool's fixed scope is now
@@ -858,8 +858,20 @@ entries, content hash
 `0a3d2772e032951a76645c6ffe57aa2979e14068e675e3be2a80ffeae146c148`. Evidence
 goes to `cleanup-evidence/ui-scratch-working-files-20261219-0b5182fb-checkout-v1`.
 The commit is on GitHub `main`, so the checkout can be restored with
-`git checkout -- .` and `npm ci`. `check` and `apply` on the host each need an
-owner decision at action time.
+`git checkout -- .` and `npm ci`.
+
+The owner approved `check` and `apply`, and both passed on 2026-12-19 from
+commit `84522841`. `apply` ran from 04:14 to 04:16 UTC and removed 9,812 files
+and 311,332,864 bytes. Free root space rose from 11.52 GiB to 11.81 GiB, which
+is still below the 12 GiB warning. Folders, `.git` data and receipts stayed,
+and the live and rollback releases verified again afterward. The
+`completed.json` receipt in that evidence folder has SHA-256
+`3ab429071749276e76c1e7045b94f8cce389dc37b55d0236f8ff6845c2fe16fe`. This scope
+is finished, and any new scope needs its own review and owner decision.
+
+The first `check` refused with a live reference in a process command line. The
+remote shell that started it also named the checkout path in a later command.
+Start the tool from a command that does not contain a selected path.
 
 ## Boot-log guard repair — 2026-12-17
 
