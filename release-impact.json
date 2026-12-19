@@ -136,7 +136,7 @@
         "compatibility"
       ],
       "disposition": "compatible",
-      "reason": "Existing hosts, aliases, preview flags and focused build flags resolve as before. UI release format V7 adds Liquidity as the 24th managed root across the builder, release controller, stager, publisher, provenance, retention and storage helpers; V3 to V6 archives, manifests and rollback roots keep their original families and limits, a payload cannot drop a live Liquidity root, and the historical AMO direct-stage route stays bound to V6. The V7 prior-family limits are set from the built 1a9b6a49 graph measured on the VPS.",
+      "reason": "Existing hosts, aliases, preview flags and focused build flags resolve as before. UI release format V7 adds Liquidity as the 24th managed root across the builder, release controller, stager, publisher, provenance, retention and storage helpers; V3 to V6 archives, manifests and rollback roots keep their original families and limits, a payload cannot drop a live Liquidity root, and the historical AMO direct-stage route stays bound to V6. The V7 prior-family limits are set from the built 1a9b6a49 graph measured on the VPS. Separately, the retention controller's read-only status no longer raises on a lifecycle state that records no completed context; that fix is source only until the next retention package install.",
       "evidence": [
         "src/app/seoMetadata.mjs",
         "scripts/check-seo-metadata.test.mjs",
@@ -145,7 +145,8 @@
         "scripts/check-liquidity-ui-release.test.mjs",
         "scripts/check-ui-liquidity-release.py",
         "scripts/check-ui-compatibility-boundaries.py",
-        "scripts/check-dual-release-qualification.test.mjs"
+        "scripts/check-dual-release-qualification.test.mjs",
+        "deploy/ui-retention/check-lifecycle-remote.test.py"
       ]
     }
   ]

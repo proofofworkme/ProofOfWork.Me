@@ -957,6 +957,24 @@ per package state. Before `remaining` nears zero, replace the growing walk with
 a sealed checkpoint; do not only raise the number again. This grants no
 installation, publication or deletion authority.
 
+### Status with no completed context — source fix, not installed
+
+Since commit `1431923e` (2026-12-02), `status` in
+`deploy/ui-retention/lifecycle_remote.py` raised `AttributeError` when the
+lifecycle state held `"completedContext": null`. The controller writes that
+null at bootstrap, when a phase begins with no prior state, and when a package
+upgrade supersedes a cycle interrupted at the prepared stage. Three tests in
+`check-lifecycle-remote.test.py` errored on it. `status` now reads the null as
+no recorded guard model, and all 55 tests pass.
+
+The retention package installed for the first V7 release on 2026-12-18
+(`6d05d60c014c…`, built from `f130a5bf`) still has the old line. The host
+state is recorded complete at revision 453, so its `completedContext` is an
+object and the line is not reached; an ordinary cycle never clears it. The fix
+reaches the host with the next retention package install, which uses one place
+in the chain (18 of 64 are used). Do not install a package for this alone. This grants no installation, publication
+or deletion authority.
+
 ## Publication forecast for the 0b5182fbb954 rollback pair — 2026-12-15
 
 The live pair is release `0b5182fbb954-20261212T022750Z` over rollback

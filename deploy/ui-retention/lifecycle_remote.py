@@ -1378,7 +1378,7 @@ class Runtime:
         if pending is not None:
             require(digest == pending['protected']['stateSha256'], 'Scratch pending baseline state changed')
         historical_model=(self.S.ROTATING_LOG_GUARD_MODEL if state and
-            state.get('completedContext',{}).get('guards',{}).get('heldIdentityModel')==self.S.LEGACY_ROTATING_LOG_GUARD_MODEL else None)
+            (state.get('completedContext') or {}).get('guards',{}).get('heldIdentityModel')==self.S.LEGACY_ROTATING_LOG_GUARD_MODEL else None)
         _, context = self.current(guard_model=historical_model)
         unfinished = self.unfinished_intents()
         completion_verification = None
