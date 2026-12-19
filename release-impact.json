@@ -104,13 +104,15 @@
       "targets": [
         "api"
       ],
-      "disposition": "compatible",
-      "reason": "The surface reads existing public endpoints only: the AMO browse snapshot with its existing oldest sort, the display WORK floor, and address outputs and transactions. No server file, route, query or response changes.",
+      "disposition": "affected",
+      "reason": "The surface reads existing public endpoints only: the AMO browse snapshot with its existing oldest sort, the display WORK floor, and address outputs and transactions. It changes no route, query or response. Separately, the WORK buy broadcast gate no longer answers 503 when a buy funds itself with a confirmed coin at the ticket index whose transaction Core shows without any list record; that transaction is not a listing, so the gate resolves no anchor for it and the remaining admission checks decide the buy. A list record the read model has not indexed yet, a row that is not yet canonical, and every Core or position mismatch stay retryable 503s, so AMO, Computer and Liquidity buy-backs keep the same fail-closed rules.",
       "evidence": [
         "server/amo-browse-snapshot.mjs",
         "server/amo-browse-snapshot.test.mjs",
         "src/features/liquidity/liquidityApi.ts",
-        "scripts/check-liquidity-surface-live.mjs"
+        "scripts/check-liquidity-surface-live.mjs",
+        "server/proof-api.mjs",
+        "scripts/check-index-recovery-behavior.mjs"
       ]
     },
     {

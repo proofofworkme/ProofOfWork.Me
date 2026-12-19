@@ -13080,6 +13080,21 @@ async function canonicalWorkMarketplaceListingAnchor(
     indexedListing.canonical !== true ||
     indexedListing.confirmed !== true
   ) {
+    // A buy's own funding input at the ticket index is resolved here too. A
+    // confirmed transaction that Core shows without any list record is not a
+    // listing, so a missing row is final rather than a lagging read model.
+    if (
+      !indexedListing &&
+      !(Array.isArray(listingTx.vout) ? listingTx.vout : []).some((output) =>
+        decodedProtocolMessages([output], TOKEN_PROTOCOL_PREFIX).some(
+          (message) =>
+            message.slice(TOKEN_PROTOCOL_PREFIX.length).split(":")[0] ===
+              TOKEN_LIST_ACTION,
+        ),
+      )
+    ) {
+      return null;
+    }
     throw workMarketplaceListingResolutionUnavailableError(
       txid,
       new Error("Canonical listing read model did not expose the confirmed listing."),

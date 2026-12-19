@@ -3812,6 +3812,78 @@ check("WORK AMO V8 seal listing resolver treats canonical position mismatches as
   );
 });
 
+check("WORK listing resolver treats a confirmed non-listing funding transaction as no listing", async () => {
+  // Mainnet buy 477ff389...dbc91 funded itself with fcc04ea1...96e0:2, the
+  // buyer's own change at the ticket index, and was refused four times.
+  const fundingTxid =
+    "fcc04ea1af77a449dd355fcc903180856fdf87ab4241b74e02bf1c8b8e0e96e0";
+  const dependencyError = isolatedFunction(
+    API_PATH,
+    "workMarketplaceListingResolutionUnavailableError",
+    {
+      errorSummary: (error) =>
+        error instanceof Error && error.message
+          ? error.message
+          : String(error),
+    },
+  );
+  const resolverFor = (vout, indexedListing = null) =>
+    isolatedFunction(API_PATH, "canonicalWorkMarketplaceListingAnchor", {
+      TOKEN_LIST_ACTION: "list5",
+      TOKEN_PROTOCOL_PREFIX: "pwt1:",
+      decodedProtocolMessages: (outputs) =>
+        outputs.flatMap((output) => (output?.message ? [output.message] : [])),
+      fetchTransactionFromBitcoinRpc: async () => ({
+        status: { block_hash: "c".repeat(64), block_height: 980_700, confirmed: true },
+        txid: fundingTxid,
+        vout,
+      }),
+      proofIndexCanonicalWorkListingById: async () => indexedListing,
+      transactionConfirmed: (tx) => tx.status?.confirmed === true,
+      workMarketplaceListingResolutionUnavailableError: dependencyError,
+    });
+  const unavailable = (error) => {
+    assert.equal(error?.statusCode, 503);
+    assert.equal(
+      error?.details?.reasonCode,
+      "work-marketplace-listing-resolution-unavailable",
+    );
+    assert.match(
+      String(error?.details?.cause ?? ""),
+      /did not expose the confirmed listing/u,
+    );
+    return true;
+  };
+  assert.equal(
+    await resolverFor([
+      { value: 546 },
+      { message: "pwb1:follow:fixture" },
+      { value: 4703 },
+    ])(fundingTxid, "livenet"),
+    null,
+  );
+  assert.equal(
+    await resolverFor([{ message: "pwt1:buy5:fixture" }])(fundingTxid, "livenet"),
+    null,
+  );
+  // A list record that the read model has not indexed yet stays retryable.
+  await assert.rejects(
+    () => resolverFor([{}, { message: "pwt1:list5:fixture" }, { value: 546 }])(
+      fundingTxid,
+      "livenet",
+    ),
+    unavailable,
+  );
+  // A row that exists but is not yet canonical stays retryable too.
+  await assert.rejects(
+    () => resolverFor([{ value: 4703 }], { canonical: false, confirmed: true })(
+      fundingTxid,
+      "livenet",
+    ),
+    unavailable,
+  );
+});
+
 check("mail activity timestamps use canonical ISO fallback", () => {
   const dateIso = isolatedFunction(API_PATH, "dateIso");
   const fallback = new Date("2026-07-25T22:30:00.000Z");
