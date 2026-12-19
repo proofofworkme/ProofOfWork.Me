@@ -1,3 +1,5 @@
+import { boostTweetForIndex } from "../server/boost-tweet.mjs";
+import { boostTweetFeedFields, boostTweetSearchValues } from "../server/boost-tweet-hides.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -73,6 +75,9 @@ function server(readPage, overrides = {}) {
     dateIso: (value, fallback) => new Date(value ?? fallback).toISOString(),
     normalizePowId: (value) => String(value).toLowerCase().replace(/@proofofwork\.me$/u, ""),
     compareCanonicalUtf8: (a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)),
+    // The real snapshot readers run against a fixture hide list.
+    boostTweetFeedFields: item => boostTweetFeedFields(item, { isHidden: txid => (overrides.hiddenTweetTxids ?? []).includes(txid) }),
+    boostTweetSearchValues: item => boostTweetSearchValues(item, { isHidden: txid => (overrides.hiddenTweetTxids ?? []).includes(txid) }),
     ...overrides,
   });
   vm.runInContext([definition("BOOST_EVENT_KINDS"), definition("canonicalNonNegativeIntegerText"), definition("workSubatomsValueAtNetworkQ8"), boostSource,
@@ -1156,6 +1161,7 @@ test("Boost WORK signal binds exactly to a canonical same-transaction self-trans
     }),
     senderAddressFromTx: () => author,
     boostText: (value) => String(value ?? "").trim(),
+    boostTweetForIndex,
     boostMediaPointer: () => null,
     boostTxidText: (value) => /^[0-9a-f]{64}$/u.test(String(value ?? "")) ? String(value) : "",
     boostSignalSats: () => 0,
@@ -1848,4 +1854,130 @@ test("WORK tips accumulate exact target and profile signal once while proof fees
   const tipped=await noOriginalWork.boostFeedPayload("livenet",new URLSearchParams());
   assert.equal(floorReads,1);assert.equal(tipped.items[0].workSignalSubatoms,"10000000000000001");
   assert.equal(tipped.items[0].proofSignalSatsExact,"546");
+});
+
+test("tweet snapshots are carried when valid and never invalidate a paid post", async () => {
+  const source = await readFile(new URL("../scripts/backfill-proof-indexer.mjs", import.meta.url), "utf8");
+  const selfSendStart = source.indexOf("function boostSelfSend(");
+  const parserStart = source.indexOf("function boostPostItemFromJson(");
+  const parserEnd = source.indexOf("\nfunction boostItemFromMessage(", parserStart);
+  assert.ok(selfSendStart > 0 && parserStart > selfSendStart && parserEnd > parserStart);
+  const author = "1AuthorTweetSnapshot";
+  const context = vm.createContext({
+    BOOST_ACTION_REGISTRY_FEE_SATS: 546, BOOST_POST_MAX_CHARS: 140, boostTweetForIndex,
+    baseProtocolItem: (rawTx, _message, kind) => ({ amountSats: "546", kind, recipients: rawTx.payments ?? [], txid: rawTx.txid }),
+    senderAddressFromTx: () => author, boostText: value => String(value ?? "").trim(),
+    boostMediaPointer: value => value && typeof value === "object" ? { ...value } : null,
+    boostTxidText: value => /^[0-9a-f]{64}$/u.test(String(value ?? "")) ? String(value) : "",
+    boostSignalSats: () => 546,
+    canonicalWorkSubatomsText: value => /^[1-9][0-9]*$/u.test(String(value ?? "")) ? String(value) : "",
+    normalizedText: value => String(value ?? "").trim(),
+    boostPaymentToAddressSats: (item, sender) => (item.recipients ?? []).reduce(
+      (sum, payment) => sum + (payment.address === sender ? BigInt(payment.amountSats) : 0n), 0n),
+    normalizePublishArticleMetadata: () => null, publishArticleVerification: () => "",
+    invalidProtocolItem: (item, reason) => ({ ...item, kind: `${item.kind}-invalid`, reason, valid: false }),
+    validBoostSocialItem: item => ({ ...item, valid: true }),
+  });
+  vm.runInContext(`${source.slice(selfSendStart, parserEnd)}\nthis.parse = boostPostItemFromJson;`, context);
+  const tx = { txid: "e".repeat(64), payments: [{ address: author, amountSats: "546" }] };
+  const parse = (post, action = "post") => context.parse(tx,
+    { text: action === "reply" ? `pwb1:reply:${"f".repeat(64)}:fixture` : "pwb1:post:fixture" }, action, { v: 1, text: "hello", ...post });
+  const plain = (value) => JSON.parse(JSON.stringify(value ?? null));
+  const tweet = { id: "20", handle: "jack", name: "jack", text: "just setting up my twttr", lang: "en" };
+  const image = { mime: "image/webp", name: "tweet.webp", sha256: "a".repeat(64), size: 9000, source: "same-tx-pwm1-attachment" };
+
+  const baseline = parse({});
+  assert.equal(baseline.valid, true);
+  assert.equal("tweet" in baseline && baseline.tweet !== undefined, false);
+
+  const carried = parse({ tweet: { ...tweet, ignored: "field" } });
+  assert.equal(carried.valid, true);
+  assert.deepEqual(plain(carried.tweet), tweet);
+  // Everything except the snapshot is identical to the same post without one.
+  assert.deepEqual(plain({ ...carried, tweet: undefined }), plain(baseline));
+
+  for (const bad of [null, "x", [], { id: 20, handle: "jack", text: "x" }, { id: "20", handle: "bad handle", text: "x" },
+    { id: "20", handle: "jack" }, { ...tweet, text: "x".repeat(2001) }, { ...tweet, text: "a\u0000b" }]) {
+    const dropped = parse({ tweet: bad });
+    assert.equal(dropped.valid, true, JSON.stringify(bad));
+    assert.deepEqual(plain(dropped), plain(baseline), JSON.stringify(bad));
+  }
+
+  const shot = parse({ tweet: { ...tweet, shot: true }, media: image });
+  assert.equal(shot.valid, true);
+  assert.equal(shot.tweet.shot, true);
+  assert.deepEqual(plain(parse({ tweet: { id: "20", handle: "jack", shot: true }, media: image }).tweet), { id: "20", handle: "jack", shot: true });
+
+  // No image, a non-image, an unverifiable source: the claim is cleared and the text stays.
+  for (const media of [undefined, { ...image, mime: "application/pdf" }, { ...image, mime: "text/html" },
+    { ...image, source: "confirmed-pwm1-attachment" }, { ...image, source: undefined }]) {
+    const cleared = parse({ tweet: { ...tweet, shot: true }, ...(media ? { media } : {}) });
+    assert.equal(cleared.valid, true);
+    assert.deepEqual(plain(cleared.tweet), tweet);
+  }
+  // A screenshot-only snapshot with no verifiable image leaves nothing to carry.
+  assert.equal(parse({ tweet: { id: "20", handle: "jack", shot: true } }).tweet, undefined);
+
+  const reply = parse({ tweet: { ...tweet, shot: true }, media: image }, "reply");
+  assert.equal(reply.valid, true);
+  assert.equal(reply.kind, "boost-reply");
+  assert.deepEqual(plain(reply.tweet), tweet, "replies carry text snapshots and never a screenshot claim");
+
+  // The 140-character rule still measures only the Boost's own text.
+  assert.equal(parse({ text: "x".repeat(140), tweet: { ...tweet, text: "y".repeat(2000) } }).valid, true);
+  assert.equal(parse({ text: "x".repeat(141), tweet }).valid, false);
+  // The existing same-transaction attachment check still owns screenshot bytes.
+  assert.match(source, /item\?\.media\?\.source === "same-tx-pwm1-attachment"[\s\S]{0,900}Boost media pointer does not match one verified same-transaction PWM attachment/u);
+});
+
+test("feed serves tweet snapshots, keeps them out of tag pages and withholds hidden ones", async () => {
+  const tweet = { id: "20", handle: "jack", name: "Jack Dorsey", text: "just setting up my twttr #firsttweet $WORK" };
+  const image = { mime: "image/webp", name: "tweet.webp", sha256: "a".repeat(64), size: 9000, source: "same-tx-pwm1-attachment" };
+  const events = [
+    event(1, "boost-post", { text: "plain post" }),
+    event(2, "boost-post", { text: "archived it", tweet }),
+    event(3, "boost-post", { text: "screenshot", tweet: { ...tweet, shot: true }, media: image }),
+    event(4, "boost-reply", { targetTxid: txid(1), text: "receipt", tweet }),
+    event(5, "boost-post", { text: "malformed", tweet: { id: 20, handle: "jack", text: "twttr" } }),
+    event(6, "boost-post", { text: "quoting", quoteTxid: txid(2) }),
+    event(7, "boost-reboost", { targetTxid: txid(2), text: `reboost ${txid(2)}` }),
+  ];
+  const read = async (overrides, params = {}) => {
+    const payload = await server(reader(events).read, overrides).boostFeedPayload("livenet", new URLSearchParams({ sort: "oldest", ...params }));
+    return new Map(Array.from(payload.items, item => [item.txid, JSON.parse(JSON.stringify(item))]));
+  };
+
+  const open = await read({});
+  assert.equal("tweet" in open.get(txid(1)), false);
+  assert.equal("tweetHidden" in open.get(txid(1)), false);
+  assert.deepEqual(open.get(txid(2)).tweet, tweet);
+  assert.deepEqual(open.get(txid(3)).tweet, { ...tweet, shot: true });
+  assert.equal(open.get(txid(3)).media.sha256, image.sha256);
+  assert.deepEqual(open.get(txid(4)).tweet, tweet);
+  assert.equal("tweet" in open.get(txid(5)), false, "a malformed stored snapshot is never served");
+  assert.deepEqual(open.get(txid(6)).quotedPost.tweet, tweet);
+  assert.deepEqual(open.get(txid(7)).reboostedPost.tweet, tweet);
+
+  // Keyword search reads snapshot text, handle and name; tag pages never do.
+  const ids = async (query, overrides = {}) => [...(await read(overrides, { q: query })).keys()];
+  assert.deepEqual(await ids("twttr"), [txid(2), txid(3), txid(4), txid(7)]);
+  assert.deepEqual(await ids("dorsey"), [txid(2), txid(3), txid(4), txid(7)]);
+  assert.deepEqual(await ids("#firsttweet"), []);
+  assert.deepEqual(await ids("$work"), []);
+
+  const hidden = await read({ hiddenTweetTxids: [txid(2), txid(3)] });
+  for (const id of [2, 3]) {
+    assert.equal("tweet" in hidden.get(txid(id)), false);
+    assert.equal(hidden.get(txid(id)).tweetHidden, true);
+  }
+  assert.equal(hidden.get(txid(2)).text, "archived it", "the Boost itself stays");
+  assert.equal(hidden.get(txid(3)).media, null, "a hidden screenshot withholds its media pointer");
+  assert.deepEqual(hidden.get(txid(4)).tweet, tweet, "a hide applies to one Boost only");
+  assert.equal(hidden.get(txid(6)).quotedPost.tweetHidden, true);
+  assert.equal("tweet" in hidden.get(txid(6)).quotedPost, false);
+  assert.equal(hidden.get(txid(7)).reboostedPost.tweetHidden, true);
+  assert.deepEqual(await ids("twttr", { hiddenTweetTxids: [txid(2), txid(3)] }), [txid(4)], "hidden snapshots are not searchable");
+  // Every other field of every item is unchanged by a hide.
+  const strip = item => { const { tweet: _t, tweetHidden: _h, media: _m, quotedPost: _q, reboostedPost: _r, ...rest } = item; return rest; };
+  for (const [id, item] of open) assert.deepEqual(strip(hidden.get(id)), strip(item));
 });

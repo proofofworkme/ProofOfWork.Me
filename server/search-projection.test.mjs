@@ -241,3 +241,15 @@ test('an observed zero does not certify a generation built before discovery, and
   assert.equal(coverage(typed,typed,[{...rows[0],typed_hash:'2'.repeat(64)}]).ready,false);
   assert.deepEqual(coverage(typed,typed,rows),{...typed.linkedFiles,typedEvents:1});
 });
+
+test('a Boost tweet snapshot is keyword-searchable by its text and handle',()=>{
+  const tweet={id:'20',handle:'jack',name:'Jack',text:'just setting up my twttr'};
+  const withSnapshot=buildSearchDocument(source({protocol:'pwb1',kind:'boost-post',payload:{text:'archived',tweet}}),HASH);
+  const without=buildSearchDocument(source({protocol:'pwb1',kind:'boost-post',payload:{text:'archived'}}),HASH);
+  for (const needle of ['just setting up my twttr','jack']) {
+    assert.ok(withSnapshot.searchText.includes(needle),needle);
+    assert.equal(without.searchText.includes(needle),false,needle);
+  }
+  assert.deepEqual(withSnapshot.payload.tweet,tweet);
+  assert.equal(withSnapshot.record.title,without.record.title);
+});

@@ -9240,6 +9240,28 @@ Clients cancel obsolete reads, reject obsolete responses and show explicit
 loading, unavailable/retry and confirmed-empty states. No schema migration,
 protocol event, registry fee or signing-policy change is required.
 
+`/api/v1/boost/tweet-preview?id=<tweet-id>` is the node's only request to X. It
+builds the upstream URL from the numeric ID alone, sends the standard outbound
+user agent, refuses redirects, caps the response at 64 KiB, times out after six
+seconds, caches answers in memory and limits each client to 12 requests and the
+node to 40 upstream requests per minute. Failures answer
+`{"status":"unavailable"}` with a reason; a limit answers 429 with Retry-After.
+Boost items carry an indexed `tweet` snapshot, or `tweetHidden: true` when
+`server/boost-tweet-hide-list.mjs` lists the Boost txid. The list is validated
+when the API imports it, so a malformed list stops the API from starting. A
+change applies after the file is installed and the API restarts.
+
+`deploy/amo-forward-activation/helper-update-node.py` accepts four new files
+for this release, each created alone with no restart: `server/boost-tweet.mjs`,
+`server/boost-tweet-hide-list.mjs`, `server/boost-tweet-hides.mjs` and
+`server/boost-tweet-preview.mjs`. Create them in that order, because each
+imports only earlier ones, and before the overlay merges of
+`scripts/backfill-proof-indexer.mjs` and `server/proof-api.mjs`, which import
+them. Once created, the helper neither replaces nor merges them. Recording the
+first hide therefore needs `server/boost-tweet-hide-list.mjs` moved from the
+helper's new-file list to its one-file update list in a reviewed change. None
+of this has been installed on the node.
+
 ## Launch Rule
 
 For production, ID resolution must use the ProofOfWork API/node path. If the API is unavailable, it is safer to fail closed than to route or register IDs from incomplete public API state.
