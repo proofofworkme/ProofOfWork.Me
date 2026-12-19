@@ -9259,8 +9259,31 @@ imports only earlier ones, and before the overlay merges of
 `scripts/backfill-proof-indexer.mjs` and `server/proof-api.mjs`, which import
 them. Once created, the helper neither replaces nor merges them. Recording the
 first hide therefore needs `server/boost-tweet-hide-list.mjs` moved from the
-helper's new-file list to its one-file update list in a reviewed change. None
-of this has been installed on the node.
+helper's new-file list to its one-file update list in a reviewed change.
+
+With the owner's approval the release reached the node on 2026-12-19 through
+the helper above, at commit `90bc0c21`. The four new files were created in
+that order with no restart. `scripts/backfill-proof-indexer.mjs` was then
+merged from `71a14395` to `90bc0c21`, starting at 22:46 UTC: installed bytes
+`c4780ae872b1ef09502a103d98cbf85ef24e75e3f1e0dd6e5ff64fe07d6d41d9` became the
+reviewed result
+`393cdf0eb16b609cfddc98de3acc52bc27b4c2dd9c985e9a3f99765af8820ef6`.
+`server/proof-api.mjs` followed at 22:48 UTC:
+`79fa0bf18ff3f882c93979020681e1bf5ea7257239798936104f7cfa5fdb5898` became
+`a686b1b73206ea07449d6217cf1212e16c0b86aaacf5e01c43eea3933a6bc4e3`. Both merges
+completed without a restore, and the API and indexer worker returned active
+after each drained restart. The six receipts are in
+`/var/lib/proofofwork/amo-forward-settings/`, named
+`boost-tweet*-create-20261219T224518Z.json` and
+`tweet-snapshot-{indexer,api}-merge-20261219T224601Z.json`. The accepted
+overlay list was refreshed for the six paths, from 102 overlays to 106, to
+manifest `62bee27b84c31ea46f284112ab1e4fa6b01867cf25b3788c892cb8bd872e1097`,
+with evidence in
+`/data/proofofwork-release-backups/node-tweet-snapshot-receipts-20261219`. The
+runtime archive that followed has SHA-256
+`ff464b0b67b6af9daebc7d501f8ace45e3d6c6e7f99908cfe2b688f2e6a1f864`, and release
+health verified 28 of 28 archives. The preview route answered for tweet 20 and
+`scripts/check-boost-tweet-snapshot-live.mjs` passed.
 
 ## Launch Rule
 
