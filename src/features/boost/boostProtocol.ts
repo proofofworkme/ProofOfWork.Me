@@ -3,6 +3,7 @@ import type { BitcoinNetwork } from "../../shared/bitcoin/networks";
 import type { MailAttachment } from "../../shared/protocol/mailAttachment";
 import { boostListingPriceSats } from "./boostNumeric";
 import type { PublishArticleMetadata } from "../../shared/protocol/publishArticle.mjs";
+import { normalizeBoostTweet, type BoostTweet } from "../../shared/protocol/boostTweet.mjs";
 
 export const BOOST_ACTION_PAYMENT_SATS = 546;
 export const BOOST_LISTING_ANCHOR_VALUE_SATS = 546;
@@ -12,6 +13,10 @@ export const BOOST_PROTOCOL_PREFIX = "pwb1:";
 export const BOOST_PROFILE_INTENT_STORAGE_KEY =
   "proofofwork.boost.profileIntent.v1";
 export const BOOST_SALE_AUTH_VERSION = "pwb-sale-v1";
+/** Image types the indexer accepts behind a tweet snapshot's `shot` claim. */
+export const BOOST_TWEET_SHOT_MIMES: ReadonlySet<string> = new Set([
+  "image/webp", "image/png", "image/jpeg", "image/gif", "image/avif",
+]);
 
 export type BoostPaidAction = "like" | "reboost" | "tip";
 export type BoostFollowAction = "follow" | "unfollow";
@@ -105,6 +110,10 @@ export type BoostFeedItem = {
   totalSignalSats?: number;
   totalSignalSatsExact?: string;
   totalSignalUsd?: number;
+  /** The poster's own committed copy of a tweet. It is not evidence from X. */
+  tweet?: BoostTweet;
+  /** The node withholds this Boost's tweet snapshot under its reader policy. */
+  tweetHidden?: boolean;
   txid: string;
   viewerFollowsAuthor?: boolean;
   viewerLiked?: boolean;
@@ -273,17 +282,28 @@ export function buildBoostPostPayload({
   message,
   proofSignalSats = 0,
   quoteTxid,
+  tweet,
   workSignalSubatoms = "0",
 }: {
   attachment?: MailAttachment;
   message: string;
   proofSignalSats?: number;
   quoteTxid?: string;
+  tweet?: BoostTweet;
   workSignalSubatoms?: string;
 }) {
   const text = boostPostText(message);
   if (!text && !attachment) {
     throw new Error("Enter a Boost post or attach a file.");
+  }
+  // The same rules the indexer applies. A snapshot it would drop is refused
+  // here, before the poster pays for it.
+  const snapshot = tweet === undefined ? null : normalizeBoostTweet(tweet);
+  if (tweet !== undefined && !snapshot) {
+    throw new Error("The tweet snapshot is not valid. Review it and try again.");
+  }
+  if (snapshot?.shot && !BOOST_TWEET_SHOT_MIMES.has((attachment?.mime ?? "").toLowerCase())) {
+    throw new Error("A tweet screenshot needs its image attached to the same Boost.");
   }
   const signalSats = proofSignalSats;
   if (!Number.isSafeInteger(signalSats) || signalSats < 0) {
@@ -313,6 +333,7 @@ export function buildBoostPostPayload({
     ...(signalSats > 0 ? { proofSignalSats: signalSats } : {}),
     ...(BigInt(workSignalSubatoms) > 0n ? { workSignalSubatoms } : {}),
     ...(normalizedQuoteTxid ? { quoteTxid: normalizedQuoteTxid } : {}),
+    ...(snapshot ? { tweet: snapshot } : {}),
   };
   return `${BOOST_PROTOCOL_PREFIX}post:${encodeTextBase64Url(JSON.stringify(post))}`;
 }

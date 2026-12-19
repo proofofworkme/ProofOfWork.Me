@@ -85,6 +85,16 @@ import { boostMediaUrl } from "./boostMedia";
 import { BoostProfileImages, ProfileImage } from "./BoostProfileImages";
 import { BoostText, BoostTextProvider } from "./BoostText";
 import { YouTubeLinkCards } from "../../shared/media/YouTubeLinkCards";
+import { TweetSnapshotCard } from "../../shared/media/TweetSnapshotCard";
+import { tweetLinkFromText } from "../../shared/media/tweetLinks.mjs";
+import { BoostTweetSnapshotOption } from "./BoostTweetSnapshotOption";
+import {
+  EMPTY_BOOST_TWEET_DRAFT,
+  boostTweetDraftForLink,
+  boostTweetDraftHasShot,
+  boostTweetFromDraft,
+  type BoostTweetDraft,
+} from "./boostTweetDraft.mjs";
 import {
   BOOST_WORK_MUTATION_PROOFS,
   BOOST_WORK_REGISTRY_ADDRESS,
@@ -681,6 +691,7 @@ function ReboostedPost({
           {post.article ? <PublishArticleCard item={post} network={network} /> :
             post.text ? <p className="boost-post-text"><BoostText text={post.text} /></p> : null}
           {!post.article && post.text ? <YouTubeLinkCards text={post.text} /> : null}
+          {!post.article ? <TweetSnapshotCard hidden={post.tweetHidden} tweet={post.tweet} /> : null}
           {post.media?.mime && (post.media.mime === POWCAT_MAIL_MIME || /^(?:image|video)\//iu.test(post.media.mime)) ? (
             <BoostMedia item={post} network={network} />
           ) : null}
@@ -734,6 +745,7 @@ function QuotedPost({
       {post.article ? <PublishArticleCard item={post} network={network} /> :
         post.text ? <p><BoostText text={post.text} /></p> : null}
       {!post.article && post.text ? <YouTubeLinkCards text={post.text} /> : null}
+      {!post.article ? <TweetSnapshotCard hidden={post.tweetHidden} tweet={post.tweet} /> : null}
       <a
         className="boost-proof-frame"
         href={explorerTxUrl(post.txid, network)}
@@ -899,6 +911,7 @@ function BoostPost({
               <PublishArticleCard item={item} network={network} embedded={embedded && window.location.search.includes("folder=publish")} /> :
               item.text ? <p className="boost-post-text"><BoostText text={item.text} /></p> : null}
             {!item.article && item.text ? <YouTubeLinkCards text={item.text} /> : null}
+            {!item.article ? <TweetSnapshotCard hidden={item.tweetHidden} tweet={item.tweet} /> : null}
 
             {item.media?.mime && (item.media.mime === POWCAT_MAIL_MIME || /^(?:image|video)\//iu.test(item.media.mime)) ? (
               <BoostMedia item={item} network={network} />
@@ -1185,6 +1198,17 @@ export default function BoostRoot({
   const [postWorkSpendable, setPostWorkSpendable] = useState<bigint | undefined>();
   const [postWorkStatus, setPostWorkStatus] = useState("");
   const [postAttachment, setPostAttachment] = useState<MailAttachment | undefined>();
+  const [postTweetDraft, setPostTweetDraft] = useState<BoostTweetDraft>(EMPTY_BOOST_TWEET_DRAFT);
+  const postTweetLink = useMemo(() => tweetLinkFromText(postText), [postText]);
+  const postTweet = boostTweetFromDraft(postTweetDraft, postTweetLink, postAttachment);
+  // A snapshot draft belongs to one tweet. When the link changes to another
+  // tweet, its fields start over and a screenshot made for the old tweet is
+  // removed, so one tweet's copy is never signed under another tweet's ID.
+  useEffect(() => {
+    if (!postTweetLink || !postTweetDraft.id || postTweetDraft.id === postTweetLink.id) return;
+    if (boostTweetDraftHasShot(postTweetDraft, postAttachment)) setPostAttachment(undefined);
+    setPostTweetDraft(current => boostTweetDraftForLink(current, postTweetLink));
+  }, [postTweetLink?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const [linkedUpload, setLinkedUpload] = useState<{file: File; hash: string; wallet: PublishWallet; address: string; network: BitcoinNetwork}>();
   const linkedUploadScope = useRef({address, network});
   linkedUploadScope.current = {address, network};
@@ -2114,6 +2138,10 @@ export default function BoostRoot({
       setStatus({ tone: "bad", text: "Add Proof or WORK signal to publish a Boost." });
       return;
     }
+    if (postTweet.problem) {
+      setStatus({ tone: "bad", text: postTweet.problem });
+      return;
+    }
     paidActionInFlight.current = true;
     setActionBusy("post");
     composerStateRef.current.busy = true;
@@ -2135,6 +2163,7 @@ export default function BoostRoot({
         message: postText,
         proofSignalSats: signalSats,
         quoteTxid: quoteTarget ? boostItemTxid(quoteTarget) : undefined,
+        tweet: postTweet.tweet,
         workSignalSubatoms: workSubatoms.toString(),
       });
       const attachmentPayloads = postAttachment
@@ -2180,6 +2209,7 @@ export default function BoostRoot({
         setPostSignalSats(546);
         setPostWorkAmount("0");
         setPostAttachment(undefined);
+        setPostTweetDraft(EMPTY_BOOST_TWEET_DRAFT);
       }
     } catch (error) {
       setStatus({
@@ -4102,6 +4132,9 @@ export default function BoostRoot({
                     </button>
                   </div>
                 ) : null}
+                {postTweetLink ? <BoostTweetSnapshotOption attachment={postAttachment} disabled={Boolean(actionBusy)}
+                  draft={postTweetDraft} feeRate={feeRate} link={postTweetLink} network={network}
+                  onAttachment={setPostAttachment} onDraft={setPostTweetDraft} problem={postTweet.problem} tweet={postTweet.tweet} /> : null}
                 <p className="field-note">
                   Add Proof, WORK, or both. Proof signal is a self-send; WORK signal is a verified same-transaction WORK self-transfer. Files can be attached in that transaction. Choose the miner fee rate below.
                 </p>
@@ -4110,6 +4143,7 @@ export default function BoostRoot({
                   <summary>Preview Boost</summary>
                   <p>{postText || "Attachment-only Boost"}</p>
                   <YouTubeLinkCards text={postText} />
+                  <TweetSnapshotCard note="Your copy, saved with this Boost. Not checked against X." tweet={postTweet.tweet} />
                   {postAttachment ? <span>{postAttachment.name} · {formatBytes(postAttachment.size)}</span> : null}
                 </details>
                 <p className="field-note">Review and sign in your wallet. Original posts have no Boost registry fee. A WORK transfer adds its existing {BOOST_WORK_MUTATION_PROOFS}-proof mutation fee, plus the miner fee.</p>
@@ -4119,6 +4153,7 @@ export default function BoostRoot({
                   disabled={
                     Boolean(actionBusy) ||
                     (!postText.trim() && !postAttachment) ||
+                    Boolean(postTweet.problem) ||
                     !address ||
                     !Number.isSafeInteger(postSignalSats) ||
                     postSignalSats < 0 ||

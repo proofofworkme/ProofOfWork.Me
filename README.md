@@ -405,6 +405,24 @@ Playback loads YouTube only after activation, with native controls and an Open o
 YouTube fallback. External video availability is separate from confirmed chain
 evidence. Existing posts acquire this display behavior without new transactions.
 
+A Boost that links to a tweet can keep a permanent copy of it. In the post
+composer, standalone and in Computer, "Snapshot this tweet" appears when the
+text holds a tweet link. The poster can keep the tweet text, a screenshot, or
+both. The text is loaded through this node's preview route, never from X in the
+browser, and stays editable; when X does not return the tweet the poster types
+it. A screenshot is the poster's own image, shrunk on the device to WebP at 560
+or 400 pixels wide, aiming for 15,000 bytes, and attached as the post's one
+file. The composer shows the exact copy, its size and an estimated miner fee
+before signing. It offers the option only after the node answers its preview
+route, so a node that would drop the snapshot is never sent one. The reply
+composer and Mail's Boost option do not offer snapshots.
+
+Feed, post, quote and reboost views show a committed copy as a tweet snapshot
+card: handle, optional name, the time for snowflake IDs, the text, and a link
+to the tweet. The card is labelled as the poster's copy, not checked against X.
+It loads nothing from X: no script, no iframe, no avatar. A Boost the node's
+hide list withholds shows "Tweet snapshot hidden" instead.
+
 ### Computer Focus and Desktop layouts
 
 Computer supports two layouts, **Focus** and **Desktop**, with a visible
