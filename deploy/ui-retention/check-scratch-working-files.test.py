@@ -250,14 +250,12 @@ class ScratchWorkingFiles(unittest.TestCase):
         self.f.tool.run('apply', self.f.context())
         self.assertEqual((other / 'keep.txt').read_text(), 'keep\n')
 
-    def test_production_scope_is_the_six_reviewed_checkouts(self):
+    def test_production_scope_is_the_one_reviewed_checkout(self):
         tool = load()
-        self.assertEqual(sorted(tool.RELEASES), [
-            '1042efea2aa1-20261112T074918Z', '2084747c3f8c-20261118T181547Z', '9b202c66062b-20261204T223002Z',
-            'a2f7de9792d6-20261211T202413Z', 'c22e585baa9d-20261116T013245Z', 'c3969c39c2b2-20261101T051206Z'])
+        self.assertEqual(sorted(tool.RELEASES), ['0b5182fbb954-20261212T022750Z'])
         self.assertFalse(set(tool.RELEASES) & set(tool.EXPECTED_PAIR.values()))
-        self.assertEqual(tool.EXPECTED_PAIR, {'current': '416c2c1e5d99-20261215T221008Z',
-                                              'previous': '0b5182fbb954-20261212T022750Z'})
+        self.assertEqual(tool.EXPECTED_PAIR, {'current': 'f130a5bf7ce2-20261218T212737Z',
+                                              'previous': '416c2c1e5d99-20261215T221008Z'})
         for release, pin in tool.RELEASES.items():
             self.assertTrue(release.startswith(pin['commit'][:12]))
             self.assertRegex(pin['contentSha256'], '^[0-9a-f]{64}$')

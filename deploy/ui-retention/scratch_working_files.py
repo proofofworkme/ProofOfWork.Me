@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Remove verified working files from six superseded UI source checkouts.
+"""Remove verified working files from one superseded UI source checkout.
 
-The scope is fixed in this file: the staging source checkouts of six releases
-that are neither live nor rollback. Folders, each checkout's .git data,
-receipt-named files and every sibling receipt stay. `inventory` and `check` only
-read. `apply` removes, and only after every check below passes under the
-deployment lock. An earlier version cleared two other releases on 2026-12-15.
+The scope is fixed in this file: the staging source checkout of release
+0b5182fbb954, which is neither live nor rollback. Folders, the checkout's .git
+data, receipt-named files and every sibling receipt stay. `inventory` and
+`check` only read. `apply` removes, and only after every check below passes
+under the deployment lock. Earlier versions cleared two other releases on
+2026-12-15 and six more checkouts on 2026-12-17.
 """
 
 import collections
@@ -29,60 +30,25 @@ BACKUPS = pathlib.Path('/var/backups/proofofwork-ui')
 CONFIG = pathlib.Path('/etc/proofofwork-retention/ui-lifecycle.json')
 STATE = pathlib.Path('/var/lib/proofofwork-ui-retention/state.json')
 LOCK = pathlib.Path('/run/proofofwork-ui/deploy.lock')
-CONFIG_SHA = '427c7343dbbe1fbd8cfcfde73d20505d851752e2c65ab10a759ee6ace08fcfe4'
+CONFIG_SHA = 'a87d7ebd6326a2a85ca7e12e47978623f087144f86c34de5455a0ff49cf2844e'
 HOST_ADDRESS = '77.42.91.106'
-EXPECTED_PAIR = {'current': '416c2c1e5d99-20261215T221008Z', 'previous': '0b5182fbb954-20261212T022750Z'}
-EVIDENCE_NAME = 'ui-scratch-working-files-20261217-six-checkouts-v1'
-NOVEMBER = {'sha256': 'ba7c4907f6af316c52cf079efe85785beecb07ba6b5d337b2119a6685c25fe81',
-            'entryCount': 6102, 'regularBytes': 160920686}
+EXPECTED_PAIR = {'current': 'f130a5bf7ce2-20261218T212737Z', 'previous': '416c2c1e5d99-20261215T221008Z'}
+EVIDENCE_NAME = 'ui-scratch-working-files-20261219-0b5182fb-checkout-v1'
 CURRENT = {'sha256': '76749e0eaf3fea00ad548c013ae187990bdc2ce66eaa2d012a361d36afa0c1d2',
            'entryCount': 6615, 'regularBytes': 165362787}
-# Each release: the sealed admission record of the later release that names it,
+# The release: the sealed admission record of the later release that names it,
 # the stream receipt written when its checkout was received, and the exact
-# content of the checkout. Their managed archives are already retired.
+# content of the checkout. Its managed archive was retired on 2026-12-19.
+# `entries` and `contentSha256` come from the read-only host `inventory` of
+# 2026-12-19.
 RELEASES = {
-    'c3969c39c2b2-20261101T051206Z': {
-        'commit': 'c3969c39c2b2f0d8dc927c868dfd52b977ce0a34', 'tree': 'a719c6b8729c1df25fdcc0ed9f94faa6ff7b2758',
-        'record': 'audit30-policy-admission-release-54088ca155bc-20261103T032112Z.json',
-        'recordSha256': '910b4232f582eb0ac4c23411d38cbf3b90d3c095d4ad60cb06d4f1cddf08d8f3',
-        'dependency': NOVEMBER, 'archiveSha256': '76df8014d1b11662589516961c8da067c9c935305802c23065dadad9c4bfcdbb',
-        'compressedBytes': 150020109, 'inode': 554225, 'mode': 0o700, 'entries': 9060,
-        'contentSha256': '0aa038661ab8f258df608b21606d74b58c1e82ce328b4cabee7d27367999c491'},
-    '1042efea2aa1-20261112T074918Z': {
-        'commit': '1042efea2aa141383f5b400d27cc7d3bc3f3d9a1', 'tree': '2e32f602d04d282eca53604caea79d0c62e6a452',
-        'record': 'audit30-policy-admission-release-e2669bc1fd32-20261112T163804Z.json',
-        'recordSha256': '14599bc9f168376980959d1d82e653ff935c01ca404198933da8d275f239dedf',
-        'dependency': NOVEMBER, 'archiveSha256': 'fdc47dd39766b7b79aa7211c13028736c64eeb2f9683f54e8a6a5411c35a16ed',
-        'compressedBytes': 147487032, 'inode': 555418, 'mode': 0o700, 'entries': 9212,
-        'contentSha256': '403ca693d28f860b5445fc807ce8307e38f71ce05ce39a9466bce92de4236cfe'},
-    'c22e585baa9d-20261116T013245Z': {
-        'commit': 'c22e585baa9ddb60aa3ce38a8a117d04a4815fe1', 'tree': '39e9cb661e4c1cbd07ed8c5ff8f2b95ff00e749a',
-        'record': 'audit30-policy-admission-release-1996225ce530-20261116T190348Z.json',
-        'recordSha256': '1271b4bb6110f76a0be15d29dbec6d363e2f00e41c08c8323ad7c9e3e6011bc2',
-        'dependency': CURRENT, 'archiveSha256': 'be2a0cc099cd43f88af5d6bc216a10572dc338eba8cff5708cde6149c242a64a',
-        'compressedBytes': 147157957, 'inode': 538504, 'mode': 0o700, 'entries': 9899,
-        'contentSha256': '8816fd4d9e075de488202886bfb63f91ad85c23e62942ba04c72a744ab903eaf'},
-    '2084747c3f8c-20261118T181547Z': {
-        'commit': '2084747c3f8c2a9928b0698254641b312edf1d1d', 'tree': 'cc5119d6a09c12aa642c901a0183feea40532f34',
-        'record': 'audit30-policy-admission-release-9b202c66062b-20261204T223002Z.json',
-        'recordSha256': '8d7122853fc18a6abd3ab604c33ad620817ece16ebbcc6a8d9ca91e8f5b39afe',
-        'dependency': CURRENT, 'archiveSha256': '87383d620e79b8cf7da73c816d96e8e46d24318d776a4957d86dc3e0c4ebeb7d',
-        'compressedBytes': 147630852, 'inode': 514100, 'mode': 0o700, 'entries': 9946,
-        'contentSha256': '296500993e1b72f9f8cda7b0fc055c411375593795e9c1346cbedf5650008aac'},
-    '9b202c66062b-20261204T223002Z': {
-        'commit': '9b202c66062b29138cdc96033176298af2b1a888', 'tree': '895ba4de7dd951d35ea4b5b403f64f1ad8ac1648',
-        'record': 'audit30-policy-admission-release-11996fcd6b07-20261206T010816Z.json',
-        'recordSha256': '350d0131f61c5658b80accab0d4651466c43f0a0fd912fcc9876d922b6c1ef37',
-        'dependency': CURRENT, 'archiveSha256': '701a3be79d0057f849eafa7ef57bed64af27484d2d74c32d1b8fe1520ba314d0',
-        'compressedBytes': 163617136, 'inode': 528579, 'mode': 0o700, 'entries': 10293,
-        'contentSha256': '7d049982cfa77947b811260f2fc965c31b9b55bb8ca5d5dd99dd7103802ad880'},
-    'a2f7de9792d6-20261211T202413Z': {
-        'commit': 'a2f7de9792d68671fe8e1ff137443441e0cd96c3', 'tree': 'e0581c7bc6230a478d817c89f16047e928b57046',
-        'record': 'audit30-policy-admission-release-0b5182fbb954-20261212T022750Z.json',
-        'recordSha256': '86146a2904a4f736c2fe44ec17deafc814c85bb3d2322b01c1535ac72a83a983',
-        'dependency': CURRENT, 'archiveSha256': 'c76f6d206b1d1e7bf01d5f0cd154d41c19cd79186f893938d76f249baa49b0f4',
-        'compressedBytes': 160535312, 'inode': 543019, 'mode': 0o700, 'entries': 10320,
-        'contentSha256': 'a7f47a0abd90939a279e07f2c92760305c7b9c6d8a846f8986b4121f35cc1822'},
+    '0b5182fbb954-20261212T022750Z': {
+        'commit': '0b5182fbb954f8a9a77d014acf7b2406463261e0', 'tree': '054465c58860492e44ef2dbb43d9c26b556903cf',
+        'record': 'audit30-policy-admission-release-416c2c1e5d99-20261215T221008Z.json',
+        'recordSha256': 'a8ba1d95bdc17633edc9d1fa9aed2693b2cd60ae0e34c262ffee551c5bf6422e',
+        'dependency': CURRENT, 'archiveSha256': '95e6ce18c973f58e9eb738fb4f4328180d9db93ad68b5c07843236fcec3fdb18',
+        'compressedBytes': 157632196, 'inode': 802625, 'mode': 0o700, 'entries': 10322,
+        'contentSha256': '0a3d2772e032951a76645c6ffe57aa2979e14068e675e3be2a80ffeae146c148'},
 }
 READ_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
 DIR_FLAGS = READ_FLAGS | os.O_DIRECTORY
@@ -552,7 +518,7 @@ def run(mode, context):
         require(secure_read(context.config, 65536) == config_before and secure_read(context.state) == state_before,
                 'Lifecycle state changed during qualification')
         manifest = {'schema': 'pow-ui-scratch-working-file-retirement-metadata-v3', 'recordedAt': utc(),
-                    'scope': 'Source checkouts of six superseded releases, except .git and receipt paths. '
+                    'scope': 'Source checkout of superseded release 0b5182fbb954, except .git and receipt paths. '
                              'Directories stay.',
                     'identityFields': IDENTITY_FIELDS, 'entryFields': ['kind', 'identity', 'sha256OrSymlinkTarget'],
                     'protectedPair': before, 'headroomBefore': headroom_before, 'referenceCheck': references,

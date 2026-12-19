@@ -834,6 +834,33 @@ folder has SHA-256
 is finished: `apply` refuses to run again while its evidence folder exists, and
 any new scope needs its own review and owner decision.
 
+### Third scope: the `0b5182fbb954` source checkout — inventoried 2026-12-19, not applied
+
+The first V7 release retired `0b5182fbb954-20261212T022750Z`, so its staging
+source checkout is no longer live or rollback. The tool's fixed scope is now
+that one checkout. The same files stay as before. Its surfaces
+bundle is out of scope, because the managed archive it would be compared with
+is retired.
+
+Only pins changed from the second scope:
+
+- The live and rollback pair is `f130a5bf7ce2` over `416c2c1e5d99`.
+- The configuration pin is the package installed for the V7 release,
+  `a87d7ebd6326a2a85ca7e12e47978623f087144f86c34de5455a0ff49cf2844e`. The tool
+  loads that installed package, so this scope needs no package install.
+- Commit, tree and dependency fingerprint are checked against the sealed
+  `416c2c1e5d99` release admission record, SHA-256
+  `a8ba1d95bdc17633edc9d1fa9aed2693b2cd60ae0e34c262ffee551c5bf6422e`.
+
+The read-only `inventory` on 2026-12-19 measured 311,332,864 bytes to free in
+9,812 files, with 37 receipt-named files kept, and derived the pins: 10,322
+entries, content hash
+`0a3d2772e032951a76645c6ffe57aa2979e14068e675e3be2a80ffeae146c148`. Evidence
+goes to `cleanup-evidence/ui-scratch-working-files-20261219-0b5182fb-checkout-v1`.
+The commit is on GitHub `main`, so the checkout can be restored with
+`git checkout -- .` and `npm ci`. `check` and `apply` on the host each need an
+owner decision at action time.
+
 ## Boot-log guard repair — 2026-12-17
 
 An automatic `rsyslog` update ran `dmesg.service` again on 2026-12-12 at 01:26
