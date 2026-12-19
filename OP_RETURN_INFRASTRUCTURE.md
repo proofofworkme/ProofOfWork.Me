@@ -2080,6 +2080,35 @@ logs the same one line instead of throwing; a 429 that has not started still
 carries its Retry-After value. Install `server/http/responses.mjs` before the
 API merge that imports `setRetryAfter`.
 
+The WORK buy broadcast gate resolves every buy input at output index 2 as a
+listing. A buy that funds itself with a confirmed coin at that index, such as
+the buyer's own change, used to be refused with a retryable 503 because the
+funding transaction has no row in the listing read model. Mainnet buy
+`477ff389` was refused four times that way. Since commit `0a881672` a confirmed
+transaction that Core shows without any list record resolves no anchor, and
+the remaining admission checks decide the buy. A list record the read model
+has not indexed yet, a row that is not yet canonical, and every Core or
+position mismatch stay retryable 503s.
+`scripts/check-index-recovery-behavior.mjs` covers each case.
+
+With the owner's approval the change reached the node on 2026-12-19 as an
+overlay merge of `server/proof-api.mjs` through the helper above, from
+`f130a5bf` to `0a881672`. The merge started at 04:06 UTC and completed without
+a restore: installed bytes
+`140f274addc8efec472ede9f1504ef7bb23b214582c9f78f030bcc8a92a328c8` became the
+reviewed result
+`79fa0bf18ff3f882c93979020681e1bf5ea7257239798936104f7cfa5fdb5898`, and the API
+and indexer worker returned active after the drained restart. The receipt is
+`/var/lib/proofofwork/amo-forward-settings/buy-gate-funding-merge-20261219T040603Z.json`.
+The accepted overlay list was refreshed for that one path, 102 overlays before
+and after, to manifest
+`fdd39911b82b3f191c60a1bc4c3103886e5711b6b1d30dcba4245fc3df739de3`, with
+evidence in
+`/data/proofofwork-release-backups/node-buy-gate-funding-receipts-20261219`.
+The runtime archive that followed has SHA-256
+`f4cc46e793f7620269c16ac52aea0feb96527a11098e17087d81e64cbca54aaf`, and release
+health verified 27 of 27 archives.
+
 The summary token read starts its WORK Q16 readiness call before its
 current-table reads, so the readiness full audit (about 3 s) runs beside them
 instead of after them. The precision step still makes its own unchanged call:
