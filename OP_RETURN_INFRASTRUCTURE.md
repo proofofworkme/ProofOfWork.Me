@@ -1014,6 +1014,31 @@ reaches the host with the next retention package install, which uses one place
 in the chain (18 of 64 are used). Do not install a package for this alone. This grants no installation, publication
 or deletion authority.
 
+## Publication forecast for the f130a5bf7ce2 rollback pair — 2026-12-19
+
+The live pair is release `f130a5bf7ce2-20261218T212737Z` over rollback
+`416c2c1e5d99-20261215T221008Z`. On 2026-12-19 the publication preflight for a
+`d95fda50` candidate refused because this pair was not listed. Nothing was
+staged, published or retired by that preflight. The owner then chose the
+ordinary rotation for the next publication: it retires the outgoing rollback's
+archive group (`proofofwork-ui-release-416c2c1e5d99-20261215T221008Z.tgz` with
+its `.sha256` and `.provenance`) and the rollback root
+`proofofwork-www-pre-f130a5bf7ce2-20261218T212737Z`. This candidate adds
+exactly this ordered pair to `deploy/audit30/ui-storage.py` and
+`deploy/publish/publication_admission.py`. The successor storage writer SHA-256
+is `3cba735253370ffeca50125b242de6b3db43388e4f6164fd840afc6948f85103`;
+`deploy/audit30/ui-release-policy.py` admits it and keeps every historical
+writer hash. One explanatory comment is removed so the admission reader stays
+within its 16,384-byte bound.
+
+The four retired paths are disjoint from the preserved groups, and a forecast
+that names a preserved path, the reversed pair or any later pair is refused.
+As before, this is not installation or deletion authority: the installed
+retention package must be upgraded first, and the retirement needs an owner
+decision at action time. The `d95fda50` build and the retention package
+installed from it on 2026-12-19 (revision 455) predate this pair, so the
+release is rebuilt from the commit that carries it.
+
 ## Publication forecast for the 0b5182fbb954 rollback pair — 2026-12-15
 
 The live pair is release `0b5182fbb954-20261212T022750Z` over rollback
