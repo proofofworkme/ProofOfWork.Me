@@ -216,6 +216,23 @@ class NativeDispatch(unittest.TestCase):
             self.assertIn('helperSha256',first[-1])
             self.assertEqual(second[3:6], [str(HERE.parent/'ui-retention/lifecycle.py'),'--ui-host','complete'])
 
+    def test_status_wait_covers_a_full_package_chain_and_its_dependent_bounds(self):
+        release = load(HERE / 'release.py')
+        receipt = load(HERE.parent / 'ui-retention/retirement_receipt.py')
+        # Measured on the UI host on 2026-12-19: 618s for 20 package states.
+        full_chain = 618 / 20 * receipt.PACKAGE_CHAIN_LIMIT
+        self.assertEqual(life.STATUS_TIMEOUT_SECONDS, 2400)
+        self.assertGreaterEqual(life.STATUS_TIMEOUT_SECONDS, full_chain * 1.2)
+        binding = {'config': {'path': life.CONFIG, 'sha256': 'a' * 64},
+                   'controller': {'path': '/var/backups/proofofwork-ui/cleanup-evidence/ui-lifecycle-tools-' +
+                                  'b' * 64 + '/deploy/ui-retention/lifecycle_remote.py', 'sha256': 'c' * 64}}
+        with patch.object(life, 'remote', return_value={}) as remote:
+            life.call(binding, 'status', {'requireComplete': True})
+        self.assertEqual(remote.call_args.kwargs['timeout'], life.STATUS_TIMEOUT_SECONDS)
+        self.assertEqual(remote.call_args.args[0][-1], 'status')
+        self.assertGreaterEqual(release.CONTROL_UPLOAD_TIMEOUT_SECONDS, life.STATUS_TIMEOUT_SECONDS + 2 * 60)
+        self.assertGreaterEqual(release.PREFLIGHT_TIMEOUT_SECONDS, life.STATUS_TIMEOUT_SECONDS + 900)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -1014,6 +1014,35 @@ reaches the host with the next retention package install, which uses one place
 in the chain (18 of 64 are used). Do not install a package for this alone. This grants no installation, publication
 or deletion authority.
 
+## Retention status read outgrew its 600-second wait — 2026-12-19
+
+The publication preflight for release `9fb4222f31f0-20261220T013902Z` failed
+twice on 2026-12-19 because the retention status read did not return within
+the fixed 600-second wait in `deploy/ui-retention/lifecycle.py`. The read
+walks every installed package state. Timed alone with a longer local wait it
+took 618 seconds at 20 states and returned a complete, healthy cycle whose
+forecast named exactly the four paths of the f130a5bf7ce2 over 416c2c1e5d99
+rotation. The preflight at 19 states had returned just inside the wait, so one
+state costs about 31 seconds; that rate rests on these two readings. Nothing
+was staged, uploaded or changed by either failed preflight or by the timing.
+
+The wait is now the named constant `STATUS_TIMEOUT_SECONDS = 2400`, which
+covers a full chain of 64 states at that rate with a fifth to spare. The
+preflight and both native transports use it. Two bounds in
+`deploy/publish/release.py` that were sized around a 600-second read move with
+it: the compact control upload from 900 to 2,700 seconds and the locked remote
+preflight from 1,500 to 3,300 seconds. These are waits only; no check is
+removed or weakened.
+
+The publication bounds are unchanged: 2,400 seconds for the publisher child
+and 70 minutes for its unit. The 18 December publication ran 35 minutes 50
+seconds at 18 states. By the same rate those bounds hold until a read takes
+roughly 950 seconds, near 30 states; this is an estimate, not a measurement.
+A sealed checkpoint that stops the walk from starting at the origin is the
+lasting fix and is not part of this change. `lifecycle.py` belongs to the
+retention package, so this change reaches the UI host only through a package
+upgrade, which uses the 21st of 64 chain places.
+
 ## Publication forecast for the f130a5bf7ce2 rollback pair — 2026-12-19
 
 The live pair is release `f130a5bf7ce2-20261218T212737Z` over rollback

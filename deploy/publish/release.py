@@ -25,12 +25,14 @@ from pathlib import PurePosixPath
 ROOT = Path(__file__).resolve().parent
 REPO = ROOT.parents[1]
 UI_HOST = False
-# Both compact uploads run a full locked lifecycle status (600s) and two
-# capacity checks (60s each) before writing at most 64 KiB.
-CONTROL_UPLOAD_TIMEOUT_SECONDS = 900
+# Both compact uploads run a full locked lifecycle status (up to 2400s, the
+# bound in ui-retention/lifecycle.py) and two capacity checks (60s each)
+# before writing at most 64 KiB.
+CONTROL_UPLOAD_TIMEOUT_SECONDS = 2700
 # The locked preflight also walks the prior graph, fingerprints retained roots,
-# and runs provenance and capacity checks (180s each).
-PREFLIGHT_TIMEOUT_SECONDS = 1500
+# and runs provenance and capacity checks (180s each): the same 900s beyond
+# one status read that it had when a read was bounded at 600s.
+PREFLIGHT_TIMEOUT_SECONDS = 3300
 SSH = ['ssh', '-i', '/home/sixer/.ssh/proofofwork_me_ed25519',
        '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes', '-o', 'StrictHostKeyChecking=yes',
        '-o', 'ConnectTimeout=10', 'root@77.42.91.106']
