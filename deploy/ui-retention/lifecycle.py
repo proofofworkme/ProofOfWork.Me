@@ -57,6 +57,10 @@ def blob(path):
 
 
 UI_HOST = False
+# A status read walks every installed package state, about 31s each on the UI
+# host: 618s at 20 states on 2026-12-19. This bound covers the full chain of 64
+# with a fifth to spare. It is a local wait only; the read changes nothing.
+STATUS_TIMEOUT_SECONDS = 2400
 
 
 def require_ui_host(repo):
@@ -165,7 +169,7 @@ def call(binding, operation, frame):
                  '--property=CPUQuota=50%','--property=MemoryMax=2G','--property=MemorySwapMax=0',
                  '--property=TasksMax=128','--property=UMask=0077','--property=Nice=15',
                  '/usr/bin/ionice','-c','3',*command]
-    return remote(command, encoded(frame), timeout=5520 if operation!='status' else 600)
+    return remote(command, encoded(frame), timeout=5520 if operation!='status' else STATUS_TIMEOUT_SECONDS)
 
 
 def status(require_complete=False, prospective_release=None):

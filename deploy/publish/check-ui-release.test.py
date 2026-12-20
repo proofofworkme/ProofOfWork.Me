@@ -258,7 +258,7 @@ class ReleaseRefusals(unittest.TestCase):
             with self.assertRaises(subprocess.TimeoutExpired):
                 self.release.preflight(types.SimpleNamespace(closed_request=str(request), output=str(self.base / 'result')))
             self.release.upload_plan(types.SimpleNamespace(plan=str(path)))
-        self.assertEqual([call.kwargs['timeout'] for call in remote.call_args_list], [900, 1500, 900])
+        self.assertEqual([call.kwargs['timeout'] for call in remote.call_args_list], [2700, 3300, 2700])
         self.assertEqual([remote.call_args_list[i].kwargs['data'] for i in (0, 2)], [packed, path.read_bytes()])
         self.assertFalse((self.base / 'result').exists())
 
@@ -3108,7 +3108,7 @@ class ExistingInventoryWrapperTests(unittest.TestCase):
                 script=remote.call_args_list[0].args[0][4]
                 self.assertIn(module.EXISTING_INVENTORY if reuse else module.UPLOAD,script)
                 self.assertEqual(remote.call_args_list[0].kwargs['data'],packed)
-                self.assertEqual([c.kwargs['timeout'] for c in remote.call_args_list],[900,1500])
+                self.assertEqual([c.kwargs['timeout'] for c in remote.call_args_list],[2700,3300])
                 scripts.append(remote.call_args_list[1].kwargs['data'])
             self.assertEqual(*scripts)
             self.assertFalse((Path(directory)/'out').exists())
