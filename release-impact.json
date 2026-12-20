@@ -192,13 +192,14 @@
         "work"
       ],
       "disposition": "compatible",
-      "reason": "These surfaces import none of the new modules and do not render Boost post bodies. The only shared file changed is the development-server document middleware, which passes one extra module path in development only; built documents, metadata and routing are unchanged. The release also lists the f130a5bf7ce2 over 416c2c1e5d99 pair as the next reviewed ordinary rotation in the storage writer and the publication admission reader; this changes no built surface. The retention status read's local wait rises from 600 to 2,400 seconds, with the control upload and remote preflight waits that depend on it; these are operator waits on the UI host and change no built surface.",
+      "reason": "These surfaces import none of the new modules and do not render Boost post bodies. The only shared file changed is the development-server document middleware, which passes one extra module path in development only; built documents, metadata and routing are unchanged. The release also lists the f130a5bf7ce2 over 416c2c1e5d99 pair as the next reviewed ordinary rotation in the storage writer and the publication admission reader; this changes no built surface. The retention status read's local wait rises from 600 to 2,400 seconds, with the control upload and remote preflight waits that depend on it; these are operator waits on the UI host and change no built surface. A one-time operator tool, unadmitted_archive_retirement.py, can remove eleven never-published release archives from the UI host under the deployment lock after the installed controller verifies the live and rollback releases; it is not run by any release path, reads no built surface and changes none.",
       "evidence": [
         "scripts/check-seo-build.test.mjs",
         "scripts/check-ui-contract.mjs",
         "scripts/seo-vite-plugin.mjs",
         "deploy/publish/check-preservation-admission.test.py",
-        "deploy/publish/check-ui-native-dispatch.test.py"
+        "deploy/publish/check-ui-native-dispatch.test.py",
+        "deploy/ui-retention/check-unadmitted-archive-retirement.test.py"
       ]
     }
   ]
