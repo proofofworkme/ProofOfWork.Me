@@ -873,6 +873,101 @@ The first `check` refused with a live reference in a process command line. The
 remote shell that started it also named the checkout path in a later command.
 Start the tool from a command that does not contain a selected path.
 
+## Never-published release archives — applied 2026-12-20
+
+On 2026-12-20 the UI host's root disk had 11,916,820,480 bytes free, below the
+12 GiB warning and about 1.1 GiB above the 10 GiB reserve. Both storage
+monitors reported the warning. A read-only review found eleven release
+archives in `/var/backups/proofofwork-ui/releases/` that the retention
+lifecycle will never retire, because it only retires admitted releases and
+these were never admitted. Each has a `.sha256` file and a transfer record but
+no `.provenance` file, no admission record and no rollback root. They hold
+3,656,794,112 allocated bytes.
+
+None was ever live:
+
+- `1a7aebed17db-20261009T190202Z` and `3cfc794a6d9d-20261014T025158Z` reached
+  the publisher and failed with exit code 1. Their `recovery-publish-*-initial`
+  folders hold the logs and receipts.
+- `56da86069b00-20261123T214728Z`, `31d335e99ad8-20261124T032904Z` and
+  `5058d1b7f1be-20261124T130342Z` were staged on 23 and 24 November and have
+  no publish folder. The `56da86069b00` cutover preflight stopped before
+  switching production.
+- `5b9d16a6bd01-20261128T002402Z`, `11c8fbd994b7-20261128T043308Z`,
+  `af40a18e41fd-20261128T094351Z`, `eb1c7b45063c-20261129T002239Z` and
+  `e60f04e4980d-20261129T232248Z` were staged under the `amo-250k` attempt and
+  have no publish folder.
+- `da08691a1275-20261211T180418Z` was staged on 11 December and has no publish
+  folder.
+
+Every commit is on GitHub `main`. On 2026-12-20 the lifecycle configuration,
+its state and the admission index named none of the eleven, and the completed
+status read listed none as held. The archives of `bffb1db58e8a` and
+`dfc6a98a4de6` are a different case: they are admitted and stay under the
+12 December preservation hold.
+
+`deploy/ui-retention/unadmitted_archive_retirement.py` is a one-time tool with
+that fixed scope. It removes the eleven `.tgz` files only. Each `.sha256` file,
+each `transport-evidence/RELEASE/incoming-receipt.json`, the empty
+`.proofofwork-ui-archive-*` workspace folders, the two failed publish folders
+and everything in `/var/tmp/proofofwork-deploy` stay. It is not release
+pruning and does not change the lifecycle configuration, state or index.
+
+`inventory` reads the archives without the lifecycle or the lock. `check`
+runs every guard and removes nothing. `apply` removes, after all of these pass
+under the deployment lock:
+
+- The installed retention controller verifies the live and rollback releases
+  (`6975e2c9e105` over `f130a5bf7ce2`) before and after, and the lifecycle
+  state is complete with nothing pending. The tool loads the installed
+  package, configuration SHA-256
+  `ceea8c1a6d5abb03bad95f8223323a6c5150e68235602cd9b378ea59939258a3`, so it
+  needs no package install.
+- Each archive is a root-owned regular file with mode 0644 and one link, at
+  its pinned size and inode. Its SHA-256 equals the pin and the content of its
+  `.sha256` file.
+- No archive has a `.provenance` file. The lifecycle configuration, state and
+  admission index name none of the releases.
+- Each transfer record matches its pinned SHA-256 and names the same release,
+  commit and tree.
+- No archive is held by name. The archive folder itself is a held container,
+  which the stock boundary check permits for a candidate inside it.
+- No process, unit, configuration file or web-root link names an archive.
+
+After each removal the tool confirms the removed name was the verified file,
+and that the checksum file and transfer record are unchanged. At the end the
+folder must hold exactly its earlier members less the eleven. Evidence goes to
+`cleanup-evidence/unadmitted-archive-retirement-20261220-v1`: metadata, an
+intent, a started and a completed record per archive, and `completed.json`.
+`apply` refuses to run again once that folder exists. An interrupted run
+writes `interrupted.json` and stops; inspect the folder and the records
+before deciding anything further.
+
+An archive can be rebuilt from its commit, but the rebuilt file would not be
+the same bytes. Running `inventory`, `check` or `apply` on the host needs an
+owner decision at action time. Offline test:
+`python3 -I -B deploy/ui-retention/check-unadmitted-archive-retirement.test.py`.
+
+The owner approved `inventory`, `check` and `apply`, and all three passed on
+2026-12-20 from commit `5d2ecdee`, tool SHA-256
+`75bd4df62d2677db2156aaa12a1bbecbc69239c53eeaf0bfd3755fee9b035e49`. `check`
+took under two minutes and the stock held-boundary check accepted all eleven.
+`apply` ran from 18:08 to 18:11 UTC and removed eleven archives and
+3,656,794,112 allocated bytes. Free root space rose from 11,915,706,368 to
+15,572,340,736 bytes, which cleared the 12 GiB warning; both storage monitors
+then reported `ok`. The eleven checksum files and transfer records stayed, the
+releases folder kept its other seven archives, and the live and rollback
+releases verified again afterward. The `completed.json` receipt in the
+evidence folder has SHA-256
+`4faea14f69fdb2e3b0728128bfb88bdbf8b18c3f9d759d48e30db96acd8702d6`. This scope
+is finished: `apply` refuses to run again while its evidence folder exists, and
+any new scope needs its own review and owner decision.
+
+The leftover staging copies of five of these releases in
+`/var/tmp/proofofwork-deploy`, the four July and August pre-release archives
+and the `416c2c1e5d99` checkout working files were outside this scope and
+remain.
+
 ## Boot-log guard repair — 2026-12-17
 
 An automatic `rsyslog` update ran `dmesg.service` again on 2026-12-12 at 01:26
