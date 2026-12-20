@@ -873,7 +873,7 @@ The first `check` refused with a live reference in a process command line. The
 remote shell that started it also named the checkout path in a later command.
 Start the tool from a command that does not contain a selected path.
 
-## Never-published release archives — tool written 2026-12-20, not run
+## Never-published release archives — applied 2026-12-20
 
 On 2026-12-20 the UI host's root disk had 11,916,820,480 bytes free, below the
 12 GiB warning and about 1.1 GiB above the 10 GiB reserve. Both storage
@@ -948,9 +948,25 @@ the same bytes. Running `inventory`, `check` or `apply` on the host needs an
 owner decision at action time. Offline test:
 `python3 -I -B deploy/ui-retention/check-unadmitted-archive-retirement.test.py`.
 
+The owner approved `inventory`, `check` and `apply`, and all three passed on
+2026-12-20 from commit `5d2ecdee`, tool SHA-256
+`75bd4df62d2677db2156aaa12a1bbecbc69239c53eeaf0bfd3755fee9b035e49`. `check`
+took under two minutes and the stock held-boundary check accepted all eleven.
+`apply` ran from 18:08 to 18:11 UTC and removed eleven archives and
+3,656,794,112 allocated bytes. Free root space rose from 11,915,706,368 to
+15,572,340,736 bytes, which cleared the 12 GiB warning; both storage monitors
+then reported `ok`. The eleven checksum files and transfer records stayed, the
+releases folder kept its other seven archives, and the live and rollback
+releases verified again afterward. The `completed.json` receipt in the
+evidence folder has SHA-256
+`4faea14f69fdb2e3b0728128bfb88bdbf8b18c3f9d759d48e30db96acd8702d6`. This scope
+is finished: `apply` refuses to run again while its evidence folder exists, and
+any new scope needs its own review and owner decision.
+
 The leftover staging copies of five of these releases in
 `/var/tmp/proofofwork-deploy`, the four July and August pre-release archives
-and the `416c2c1e5d99` checkout working files are outside this scope.
+and the `416c2c1e5d99` checkout working files were outside this scope and
+remain.
 
 ## Boot-log guard repair — 2026-12-17
 
