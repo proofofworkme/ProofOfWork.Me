@@ -14,7 +14,16 @@ import {
   explorerTxUrl,
   type BitcoinNetwork,
 } from "../../shared/bitcoin/networks";
-import { fetchProofApiJson, proofApiUrl } from "../../shared/api/proofApiClient";
+import {
+  fetchProofApiJson,
+  isTransientProofApiReadError,
+  proofApiUrl,
+} from "../../shared/api/proofApiClient";
+import {
+  assertCodeCreditReservations,
+  assertCodeRegistryReservations,
+  type CodeReservationPayload,
+} from "../code/codeReservations";
 import { MAX_DATA_CARRIER_BYTES } from "../../shared/bitcoin/protocolLimits";
 import {
   boostPaymentAmountSats,
@@ -1067,6 +1076,51 @@ function uniqueOutpoints(outpoints: Array<BoostSpentOutpoint | null>) {
   return [...byKey.values()];
 }
 
+const RESERVATION_READ_DELAYS_MS = [0, 2_000, 5_000];
+const RESERVATION_READ_TIMEOUT_MS = 45_000;
+
+class UnverifiedReservationError extends Error {}
+
+async function readReservations(
+  paths: string[],
+  network: BitcoinNetwork,
+  verify: (payload: CodeReservationPayload) => void,
+) {
+  let lastError: unknown;
+  for (const [attempt, delayMs] of RESERVATION_READ_DELAYS_MS.entries()) {
+    if (delayMs > 0) {
+      await new Promise((resolve) => globalThis.setTimeout(resolve, delayMs));
+    }
+    try {
+      const payload = await fetchProofApiJson<CodeReservationPayload>(
+        paths[Math.min(attempt, paths.length - 1)],
+        network,
+        { timeoutMs: RESERVATION_READ_TIMEOUT_MS },
+      );
+      try {
+        if (payload.network && payload.network !== network) {
+          throw new Error("The reservation network does not match.");
+        }
+        verify(payload);
+      } catch (error) {
+        throw new UnverifiedReservationError(errorMessage(error, ""));
+      }
+      return payload.listings ?? [];
+    } catch (error) {
+      lastError = error;
+      if (
+        !(error instanceof UnverifiedReservationError) &&
+        !isTransientProofApiReadError(error)
+      ) {
+        break;
+      }
+    }
+  }
+  throw new Error(
+    `Coins reserved for your listings could not be verified. Try again in a moment. ${errorMessage(lastError, "")}`.trim(),
+  );
+}
+
 export async function fetchReservedAmoAnchorOutpoints(
   address: string,
   network: BitcoinNetwork,
@@ -1076,37 +1130,41 @@ export async function fetchReservedAmoAnchorOutpoints(
   if (!normalizedAddress) {
     return [];
   }
-  const registryPayload = await fetchProofApiJson<Record<string, unknown>>(
-    "/api/v1/registry?fresh=1",
-    network,
-  ).catch(() => null);
-  const tokenPayload =
+  const walletPath = `/api/v1/token?${new URLSearchParams({
+    address: address.trim(),
+    wallet: "1",
+  }).toString()}`;
+  // Spending a listing's ticket coin ends the listing, so an unread or
+  // unverified reservation list is never treated as an empty one. The last
+  // credit attempt accepts the verified wallet view of an earlier block.
+  const [registryListings, tokenListings] = await Promise.all([
+    readReservations(
+      ["/api/v1/registry?fresh=1"],
+      network,
+      assertCodeRegistryReservations,
+    ),
     network === "livenet"
-      ? await fetchProofApiJson<Record<string, unknown>>(
-          `/api/v1/token?${new URLSearchParams({
-            address,
-            wallet: "1",
-          }).toString()}`,
+      ? readReservations(
+          [`${walletPath}&fresh=1`, `${walletPath}&fresh=1`, walletPath],
           network,
-        ).catch(() => null)
-      : null;
-  const registryListings = Array.isArray(registryPayload?.listings)
-    ? registryPayload.listings
-    : [];
-  const tokenListings = Array.isArray(tokenPayload?.listings)
-    ? tokenPayload.listings
-    : [];
-  const ownedListings = [...registryListings, ...tokenListings].filter(
-    (listing) =>
-      listing &&
-      typeof listing === "object" &&
-      !Array.isArray(listing) &&
-      String((listing as Record<string, unknown>).sellerAddress ?? "")
-        .trim()
-        .toLowerCase() === normalizedAddress,
-  );
-  return uniqueOutpoints([
-    ...additional,
-    ...ownedListings.map(listingAnchorOutpoint),
+          assertCodeCreditReservations,
+        )
+      : [],
   ]);
+  const ownedAnchors = [...registryListings, ...tokenListings]
+    .filter(
+      (listing) =>
+        String(listing?.sellerAddress ?? "").trim().toLowerCase() ===
+        normalizedAddress,
+    )
+    .map((listing) => {
+      const anchor = listingAnchorOutpoint(listing);
+      if (!anchor) {
+        throw new Error(
+          "A coin reserved for one of your listings could not be identified.",
+        );
+      }
+      return anchor;
+    });
+  return uniqueOutpoints([...additional, ...ownedAnchors]);
 }

@@ -21,7 +21,8 @@ const source = (await readFile(new URL("../src/features/boost/boostWallet.ts", i
   .replace('"../../walletUtxos"', JSON.stringify(moduleStub("export const enrichWalletCuratedUtxoConfirmations = () => {}; export const estimateTxVbytes = () => { throw new Error('Recovery fixture does not prepare transactions'); }; export const normalizeWalletUtxos = () => {}; export const selectUtxos = () => {};")))
   .replace('"../../functions"', JSON.stringify(moduleStub("export const errorMessage = (cause, fallback) => cause instanceof Error ? cause.message : fallback; export const shortAddress = value => value;")))
   .replace('"../../shared/bitcoin/networks"', JSON.stringify(networks))
-  .replace('"../../shared/api/proofApiClient"', JSON.stringify(moduleStub("export const fetchProofApiJson = () => {}; export const proofApiUrl = (path, network) => `https://publish.proofofwork.me${path}?network=${network}`;")))
+  .replace('"../../shared/api/proofApiClient"', JSON.stringify(moduleStub("export const fetchProofApiJson = () => {}; export const isTransientProofApiReadError = () => false; export const proofApiUrl = (path, network) => `https://publish.proofofwork.me${path}?network=${network}`;")))
+  .replace('"../code/codeReservations"', JSON.stringify(moduleStub("export const assertCodeCreditReservations = () => {}; export const assertCodeRegistryReservations = () => {};")))
   .replace('"../../shared/bitcoin/protocolLimits"', JSON.stringify(moduleStub("export const MAX_DATA_CARRIER_BYTES = 100000;")))
   .replace('"./boostNumeric"', JSON.stringify(numeric));
 const { signAndBroadcastBoostPsbt } = await import(dataModule(source, "boostWallet.ts"));

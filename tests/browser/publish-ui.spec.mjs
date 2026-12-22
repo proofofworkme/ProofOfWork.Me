@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { createHash } from "node:crypto";
 import * as bitcoin from "bitcoinjs-lib";
+import { reservationResponse } from "../fixtures/walletReservations.mjs";
 import * as ecc from "@bitcoinerlab/secp256k1";
 import { socialIdentityIntentMessage } from "../../src/features/identity/socialIdentityCore.mjs";
 import { composerAppearance, composerViewports, expectAlignedFields, expectComposerContained, expectFeePresetsContained } from "../fixtures/composerGeometry.mjs";
@@ -72,6 +73,7 @@ async function fixture(page, { wallet = false, alteredBody = false, recovery = f
       return route.fulfill({ json: { network: "livenet", record: { id: "alice", confirmed: true, network: "livenet",
         ownerAddress: identityRead.ownership === "owned" ? address : "1BoatSLRHtKNngkdXEeobR76b53LETtpyT" } } });
     }
+    if (url.pathname === "/api/v1/token") return route.fulfill({ json: reservationResponse(url.pathname) });
     if (url.pathname !== "/api/v1/boost") return route.fulfill({ json: { records: selectedIdentity ? [{ id: "alice", ownerAddress: address, confirmed: true, network: "livenet" }] : [], listings: [] } });
     if (url.searchParams.has("detail")) return route.fulfill({ json: { complete: true, snapshotId: "article-detail", mode: "detail", post: { ...fixturePost, articleBody: alteredBody ? articleBody.slice(0, -2) : articleBody }, items: [], totalCount: 0, hasMore: false, start: 0 } });
     const items = url.searchParams.has("listings") ? [] : [fixturePost];

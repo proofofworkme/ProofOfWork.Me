@@ -1,5 +1,6 @@
 import { test, expect } from "@playwright/test";
 import * as bitcoin from "bitcoinjs-lib";
+import { reservationReadPath, reservationResponse } from "../fixtures/walletReservations.mjs";
 import { createHash } from "node:crypto";
 const owner = "1KNkUBREnfno2BeV7QsBf8XCWZN6YFfxPH", wallet = "1F1zepCJ8VPcPoeMt6G4BPKuE3CYAxCKNY";
 const workToken = "d4e5ebf11d104d6a63fb74e42094364b25a5f7199a09e5c0e71408972466a8b8";
@@ -59,6 +60,7 @@ async function fixture(page, { unknown = false, changeOwner = false, signed = fa
     } });
     if (url.pathname === "/api/v1/work-floor") return route.fulfill({ json: { workAmoV8: { version: "pwt-sale-v8", pinsRequested: true,
       pinsConfigured: true, protocolReady: admission, writeAdmission: admission, activation: { active: true, reached: true, tipVerified: true, evidenceComplete: true } } } });
+    if (reservationReadPath(url.pathname)) return route.fulfill({ json: reservationResponse(url.pathname) });
     if (url.pathname !== "/api/v1/boost") return route.fulfill({ json: { records: [], listings: [] } });
     const post = { txid, boostTxid: txid, authorAddress: owner, currentOwnerAddress: changeOwner && url.searchParams.has("detail") ? wallet : owner,
       confirmed: true, createdAt: "2026-10-06T12:00:00Z", kind: "boost-post", text: article.title,
@@ -309,5 +311,22 @@ for (const surface of ["boost", "publish"]) {
         if (width === 960) await page.screenshot({ path: info.outputPath(`${surface}-${theme}-960.png`), fullPage: true });
       }
     }
+  });
+}
+for (const [label, path, answer] of [
+  ["registry read fails", "/api/v1/registry", { status: 503, json: { error: "Registry unavailable", code: "CANONICAL_INDEX_UNAVAILABLE" } }],
+  ["credit read fails", "/api/v1/token", { status: 503, json: { error: "Wallet unavailable", code: "CANONICAL_WALLET_INDEX_UNAVAILABLE" } }],
+  ["credit read is unverified", "/api/v1/token", { json: { network: "livenet", walletScoped: true, source: "stored-state", listings: [] } }],
+]) {
+  test(`no review or signature when the reserved-coin ${label}`, async ({ page }) => {
+    await fixture(page);
+    await page.route(url => url.pathname === path, route => route.fulfill(answer));
+    await page.goto("/?boost=1");
+    await page.getByRole("button", { name: "Connect UniSat", exact: true }).click();
+    await page.getByRole("button", { name: "Tip, 2 tips" }).click();
+    await page.getByRole("button", { name: "Review tip · 546 proofs" }).click();
+    await expect(page.getByText(/reserved for your listings could not be verified/u).first()).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByRole("dialog", { name: "Review content tip" })).toHaveCount(0);
+    expect(await page.evaluate(() => window.tipPsbtCalls)).toEqual([]);
   });
 }

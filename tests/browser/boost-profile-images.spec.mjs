@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { createHash } from "node:crypto";
+import { reservationReadPath, reservationResponse } from "../fixtures/walletReservations.mjs";
 import { Transaction, Psbt, address as bitcoinAddress } from "bitcoinjs-lib";
 const ADDRESS = "1KNkUBREnfno2BeV7QsBf8XCWZN6YFfxPH";
 const funding = new Transaction();
@@ -21,7 +22,7 @@ async function fixture(page, { confirmed = true, corrupt = false } = {}) {
   }, ADDRESS);
   await page.route("**/api/v1/**", route => {
     const path = new URL(route.request().url()).pathname;
-    let json = { records: [], listings: [] };
+    let json = reservationReadPath(path) ? reservationResponse(path) : { records: [], listings: [] };
     if (path.endsWith("/utxo") || path.endsWith("/utxos")) json = [{ txid: funding.getId(), vout: 0, value: 100_000, status: { confirmed: true } }];
     if (path === `/api/v1/tx/${funding.getId()}/hex`) json = { hex: funding.toHex() };
     if (path === `/api/v1/tx/${funding.getId()}/status`) json = { status: "confirmed" };
