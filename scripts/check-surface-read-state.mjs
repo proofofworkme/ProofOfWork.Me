@@ -797,7 +797,7 @@ for (const outcome of ["success", "failure"]) {
   else h.requests[0].reject(new Error("obsolete Browser failure"));
   await pending;
   assert.equal(h.state.network, "testnet4");
-  assert.equal(h.state.page, h.previous, "manual selection preserves actual displayed page proof");
+  assert.equal(h.state.page, undefined, "manual selection clears the other network's page; the obsolete load cannot restore one");
   assert.equal(h.state.query, h.previous.txid);
   assert.deepEqual(h.routes, [], "obsolete load cannot replace URL");
   assert.equal(h.statuses.length, statusCount);
@@ -851,7 +851,7 @@ for (const outcome of ["success", "failure"]) {
   else h.requests[0].reject(new Error("obsolete Computer Browser failure"));
   await pending;
   assert.equal(h.state.network, "testnet4");
-  assert.equal(h.state.page, h.previous, "Computer keeps the displayed page's actual network proof");
+  assert.equal(h.state.page, undefined, "Computer clears the other network's page; the obsolete load cannot restore one");
   assert.equal(h.state.query, h.previous.txid);
   assert.equal(h.statuses.length, statusCount);
   assert.equal(h.loading.length, loadingCount);
