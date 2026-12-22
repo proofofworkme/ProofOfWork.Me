@@ -4721,16 +4721,8 @@ async function tokenPayloadWithIndexedWalletHolders(
     {
       ...payload,
       holders,
-      indexedAt: holderPages
-        .map((page) => page?.indexedAt)
-        .reduce((latest, value) => newerIso(latest, value), payload?.indexedAt),
-      indexedThroughBlock:
-        Math.max(
-          numericValue(payload?.indexedThroughBlock),
-          ...holderPages.map((page) =>
-            numericValue(page?.indexedThroughBlock),
-          ),
-        ) || payload?.indexedThroughBlock,
+      // The holder rows may be newer than the rest of this payload. Its
+      // checkpoint must keep describing the sales and listings it came with.
       source: mergedSourceLabel(
         payload?.source,
         "proof-indexer-credit-balances-wallet-holders",
@@ -45281,6 +45273,45 @@ async function tokenSummaryPayload(
   return compactTokenSummaryPayload(payload, scope);
 }
 
+// A wallet read that cannot use the verified overlay is rebuilt from a broader
+// stored state. Merges can raise that state's height without its hash, so the
+// pair is checked against Bitcoin Core instead of trusting the height alone.
+async function requireCurrentWalletFallbackBase(payload, network, scope) {
+  if (network !== "livenet") {
+    return;
+  }
+  const height = proofIndexPayloadIndexedThroughBlock(payload);
+  const hash = payloadIndexedThroughBlockHash(payload);
+  if (height > 0 && hash) {
+    const [tipResult, hashResult] = await Promise.all([
+      bitcoinRpc("getblockcount", []),
+      bitcoinRpc("getblockhash", [height]),
+    ]).catch(() => []);
+    const tipHeight = tipResult?.ok ? Number(tipResult.result) : 0;
+    const lagBlocks = tipHeight - height;
+    if (
+      Number.isSafeInteger(tipHeight) &&
+      lagBlocks >= 0 &&
+      lagBlocks <= PROOF_INDEX_CONFIRMED_READ_MAX_LAG_BLOCKS &&
+      hashResult?.ok &&
+      String(hashResult.result ?? "").trim().toLowerCase() === hash
+    ) {
+      return;
+    }
+  }
+  console.error(
+    `Rejected wallet fallback state for ${scope || "all"}: block ${height || "unknown"} is not a current checkpoint.`,
+  );
+  const unavailable = freshDataUnavailableError(
+    `Current wallet credit state is temporarily unavailable for ${scope || "all"}.`,
+  );
+  unavailable.details = {
+    code: "CANONICAL_WALLET_INDEX_UNAVAILABLE",
+    requiredSource: "proof-indexer-wallet-token-overlay",
+  };
+  throw unavailable;
+}
+
 async function walletScopedTokenSummaryPayload(
   network,
   tokenScope = "",
@@ -45347,6 +45378,7 @@ async function walletScopedTokenSummaryPayload(
     });
   }
 
+  await requireCurrentWalletFallbackBase(payload, network, scope);
   let scopedPayload = tokenPayloadScopedToAddresses(
     payload,
     recoveryAddresses,
@@ -45666,6 +45698,7 @@ async function walletScopedTokenPayload(
     });
   }
 
+  await requireCurrentWalletFallbackBase(payload, network, scope);
   let scopedPayload = tokenPayloadScopedToAddresses(
     payload,
     recoveryAddresses,

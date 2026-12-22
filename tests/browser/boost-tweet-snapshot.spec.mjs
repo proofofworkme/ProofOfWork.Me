@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { createHash } from 'node:crypto';
 import * as bitcoin from 'bitcoinjs-lib';
+import { reservationReadPath, reservationResponse } from '../fixtures/walletReservations.mjs';
 
 const address = '1KNkUBREnfno2BeV7QsBf8XCWZN6YFfxPH';
 const funding = new bitcoin.Transaction();
@@ -51,6 +52,7 @@ async function fixture(page, { theme = 'light', layout = 'focus', wallet = false
       if (url.pathname.endsWith('/status')) return route.fulfill({ json: { status: 'confirmed' } });
       if (url.pathname === `/api/v1/tx/${txid(3)}`) return route.fulfill({ json: { attachment: {
         data: tinyWebp.toString('base64url'), mime: shotMedia.mime, name: shotMedia.name, sha256: shotMedia.sha256, size: shotMedia.size } } });
+      if (reservationReadPath(url.pathname)) return route.fulfill({ json: reservationResponse(url.pathname) });
       if (url.pathname !== '/api/v1/boost') return route.fulfill({ json: { records: [], listings: [] } });
       return route.fulfill({ json: { complete: true, network: 'livenet', items, totalCount: items.length,
         hasMore: false, start: 0, indexedAt: '2026-12-19T12:00:00Z' } });

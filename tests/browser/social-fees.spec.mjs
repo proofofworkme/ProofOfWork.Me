@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import * as bitcoin from "bitcoinjs-lib";
+import { reservationReadPath, reservationResponse } from "../fixtures/walletReservations.mjs";
 import { createHash } from "node:crypto";
 
 const wallet = "1F1zepCJ8VPcPoeMt6G4BPKuE3CYAxCKNY";
@@ -60,6 +61,7 @@ async function fixture(page, { coins = 3, theme = "light" } = {}) {
       if (path === "/api/v1/work-floor") return route.fulfill({ json: { workAmoV8: { version: "pwt-sale-v8", pinsRequested: true,
         pinsConfigured: true, protocolReady: true, writeAdmission: true,
         activation: { active: true, reached: true, tipVerified: true, evidenceComplete: true } } } });
+      if (reservationReadPath(path)) return route.fulfill({ json: reservationResponse(path) });
       if (path !== "/api/v1/boost") return route.fulfill({ json: { records: [], listings: [] } });
       const post = { txid: target, boostTxid: target, authorAddress: owner, currentOwnerAddress: owner,
         confirmed: true, createdAt: "2026-10-24T12:00:00Z", kind: "boost-post", text: article.title,

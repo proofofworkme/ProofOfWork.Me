@@ -794,6 +794,37 @@ At block 981175, for 36 seconds between indexing and the published snapshot,
 seven display reads answered 200 with the verified block 981174 quote while
 seven fresh reads answered 503 until the exact snapshot was published.
 
+### Wallet fallback checkpoints and reserved listing coins (2026-12-22)
+
+A wallet read (`wallet=1`) normally comes from one verified database snapshot.
+When that snapshot runs out of time, a non-fresh read is rebuilt from a broader
+stored credit state and patched with current balances. The patch raised
+`indexedThroughBlock` to the current block but kept the old hash, sales and
+closed listings. One observed WORK reply claimed block 981174 with the hash of
+block 968702 and lacked three later sales; its balance and active listings were
+current. From 2026-12-17 to 2026-12-22, 60 of about 5,100 successful non-fresh
+wallet reads took this path. The logs do not show how old each reply was.
+
+The API now checks the stored state's height and hash together against Bitcoin
+Core before patching it. A mismatch, a missing value, an unreachable Core or a
+lag beyond `POW_INDEX_CONFIRMED_READ_MAX_LAG_BLOCKS` returns 503
+`CANONICAL_WALLET_INDEX_UNAVAILABLE`. Adding holder rows no longer changes the
+checkpoint of the payload they join. Verified snapshot replies are unchanged.
+
+Boost used to treat a failed or unverified registry or wallet read as "no coins
+reserved". It now needs a complete registry reply and an authoritative wallet
+reply, tries each up to three times, and otherwise stops the payment. The last
+wallet try accepts the verified non-fresh reply. Node broadcast still refuses to
+spend an active credit listing's ticket coin without its matching action, but
+that check does not cover PowID listings, so this client check protects their
+coins. Code, Jobs, Pay and Permission call the same helper after their own strict
+reads. Mail sends and other Computer payments that fall back to a non-fresh
+wallet listing read now stop when the API refuses it.
+
+The API part reaches production through a node rollout and the Boost part
+through a UI release; each is a separate owner decision. The snapshot time-outs
+themselves are not fixed, so some wallet reads that returned old data now fail.
+
 ## UI staging working-file cleanup — 2026-12-15
 
 The UI host cannot admit another release as it stands. On 2026-12-15 the root

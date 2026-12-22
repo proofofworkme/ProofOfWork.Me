@@ -82,7 +82,7 @@ async function boostFixture({ reservedInputs = [], fundingTransactions = [fundin
     } },
     "../../functions": { errorMessage: (cause, fallback) => cause instanceof Error ? cause.message : fallback, shortAddress: value => value },
     "../../shared/bitcoin/networks": { explorerTxUrl: txid => `https://fixture.invalid/tx/${txid}` },
-    "../../shared/api/proofApiClient": client,
+    "../../shared/api/proofApiClient": client, "../code/codeReservations": {},
     "../../shared/bitcoin/protocolLimits": { MAX_DATA_CARRIER_BYTES: 100000 },
     "./boostNumeric": numeric,
   }, { window, fetch: async (_url, options) => {

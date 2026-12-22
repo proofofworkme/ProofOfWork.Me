@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import * as bitcoin from 'bitcoinjs-lib';
+import { reservationReadPath, reservationResponse } from '../fixtures/walletReservations.mjs';
 
 const address = '1KNkUBREnfno2BeV7QsBf8XCWZN6YFfxPH';
 const funding = new bitcoin.Transaction();
@@ -26,6 +27,7 @@ async function fixture(page, { theme = 'light', layout = 'focus', wallet = false
       if (url.pathname.endsWith('/utxo')) return route.fulfill({ json: [utxo] });
       if (url.pathname.endsWith('/hex')) return route.fulfill({ json: { hex: funding.toHex() } });
       if (url.pathname.endsWith('/status')) return route.fulfill({ json: { status: 'confirmed' } });
+      if (reservationReadPath(url.pathname)) return route.fulfill({ json: reservationResponse(url.pathname) });
       if (url.pathname !== '/api/v1/boost') return route.fulfill({ json: { records: [], listings: [] } });
       const items = empty ? [] : Array.from({ length: 12 }, (_, i) => ({ txid: (i + 1).toString(16).padStart(64, '0'),
         eventId: `mobile-${i}`, authorAddress: address, authorId: 'reader', confirmed: true,

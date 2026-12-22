@@ -49,8 +49,8 @@ export async function codeReservedAnchors(address: string, network: BitcoinNetwo
     ...listingAnchors(registry, address, network), ...credits.flatMap(payload => listingAnchors(payload, address, network)),
     ...boostListingAnchorOutpoints(boost.items.filter(item => sameCodeAddress(item.listing?.sellerAddress ?? item.currentOwnerAddress ?? item.authorAddress, address, network))),
   ];
-  // Reuse the shared reservation helper after strict reads; the verified union
-  // survives the helper's best-effort fallback and covers Boost ticket anchors.
+  // The shared helper adds its own verified reads to this union, which also
+  // covers Boost ticket anchors.
   return fetchReservedAmoAnchorOutpoints(address, network, additional);
 }
 export async function verifyCodeAuthority(plan: CodePlan, address: string, network: BitcoinNetwork, assertCurrent: () => void) {
