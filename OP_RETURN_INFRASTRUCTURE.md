@@ -768,8 +768,31 @@ The display reader then applies its unchanged checks: the snapshot hash must
 match Bitcoin Core at its height, the lag bound is applied again, and the quote
 is labeled `last-good` with write status removed. Fresh reads and every other
 summary route still require the exact published snapshot. The gap itself is not
-shorter. This is an API change only; it reaches production through a node
-rollout, which is a separate owner decision.
+shorter. When two blocks arrive close together the snapshot is two blocks
+behind and the read still answers 503, which is the lag bound working.
+
+With the owner's approval the change reached the node on 2026-12-22 as an
+overlay merge of `server/proof-api.mjs` through
+`deploy/amo-forward-activation/helper-update-node.py`, from `90bc0c21` to
+`64e048c5`. The merge started at 12:39 UTC and completed without a restore:
+installed bytes
+`a686b1b73206ea07449d6217cf1212e16c0b86aaacf5e01c43eea3933a6bc4e3` became the
+reviewed result
+`eedf5382840137c5583aceb03e814401738fc354dd52ebab4fbf1b127d6c1b79`, and the API
+and indexer worker returned active after the drained restart. The receipt is
+`/var/lib/proofofwork/amo-forward-settings/work-floor-display-gap-merge-20261222T123735Z.json`.
+The accepted overlay list was refreshed for that one path, 106 overlays before
+and after, to manifest
+`e807e0a946fa9725b368254f39f40fc992ea4a4e8afc5fd50e08222c0586e88d`, with
+evidence in
+`/data/proofofwork-release-backups/node-work-floor-gap-receipts-20261222`. The
+runtime archive that followed has SHA-256
+`fd343497518c0a6ee62db45965478775ec599791ddb6c5e9b6265de292adc62e`, and release
+health verified 29 of 29 archives.
+`scripts/check-work-floor-display-live.mjs` passed at block 981174.
+At block 981175, for 36 seconds between indexing and the published snapshot,
+seven display reads answered 200 with the verified block 981174 quote while
+seven fresh reads answered 503 until the exact snapshot was published.
 
 ## UI staging working-file cleanup — 2026-12-15
 
