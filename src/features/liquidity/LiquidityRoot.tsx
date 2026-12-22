@@ -16,6 +16,7 @@ import "./liquidity.css";
 
 const REFRESH_MS = 120_000;
 const WORK_SUBATOM_DECIMALS = 16;
+/** WORK stays first: balances are read in reverse, so its slow read is last. */
 const REGISTRIES = [
   { label: "WORK registry", detail: "work@proofofwork.me · WORK mints and AMO fees", address: JOBS_WORK_REGISTRY_ADDRESS },
   { label: "ID registry", detail: "ProofOfWork ID registrations and mutations", address: registryAddressForNetwork("livenet") },
@@ -165,20 +166,32 @@ export default function LiquidityRoot() {
 
   useEffect(() => createVisibleReadLoop(async (signal) => {
     setReading(true);
-    const addresses = [...WORK_AMO_BUY_BACK_BOOKS.map((book) => book.address), ...REGISTRIES.map((registry) => registry.address)];
-    const [floor, books, balances, activity] = await Promise.all([
-      Promise.allSettled([fetchWorkFloorQ8(signal)]),
-      Promise.allSettled(WORK_AMO_BUY_BACK_BOOKS.map((book) => fetchBook(book.unitFaceProofs, signal))),
-      Promise.allSettled(addresses.map((address) => fetchAddressBalance(address, signal))),
-      Promise.allSettled(WORK_AMO_BUY_BACK_BOOKS.map((book) => fetchAddressActivity(book.address, signal))),
+    /** Show one read as soon as it settles; a cancelled cycle changes nothing. */
+    const show = async <T,>(read: Promise<T>, apply: (previous: State, result: PromiseSettledResult<T>) => State) => {
+      const [result] = await Promise.allSettled([read]);
+      if (!signal.aborted) setState((previous) => apply(previous, result));
+    };
+    const showBalance = (address: string) => show(fetchAddressBalance(address, signal), (previous, result) =>
+      ({ ...previous, balances: { ...previous.balances, [address]: settle(previous.balances[address], result) } }));
+    const showActivity = (address: string) => show(fetchAddressActivity(address, signal), (previous, result) =>
+      ({ ...previous, activity: { ...previous.activity, [address]: settle(previous.activity[address], result) } }));
+    const readAddresses = async () => {
+      await Promise.all(WORK_AMO_BUY_BACK_BOOKS.flatMap(({ address }) => [showBalance(address), showActivity(address)]));
+      // Address reads share one node connection, so a long history delays the
+      // reads beside it. Registries wait for the buy-back addresses, and the
+      // WORK registry, the longest history, goes last.
+      for (const { address } of [...REGISTRIES].reverse()) {
+        if (signal.aborted) return;
+        await showBalance(address);
+      }
+    };
+    await Promise.all([
+      show(fetchWorkFloorQ8(signal), (previous, result) => ({ ...previous, floorQ8: settle(previous.floorQ8, result) })),
+      ...WORK_AMO_BUY_BACK_BOOKS.map(({ unitFaceProofs: face }) => show(fetchBook(face, signal), (previous, result) =>
+        ({ ...previous, books: { ...previous.books, [face]: settle(previous.books[face], result) } }))),
+      readAddresses(),
     ]);
     if (signal.aborted) return;
-    setState((previous) => ({
-      floorQ8: settle(previous.floorQ8, floor[0]),
-      books: { 25000: settle(previous.books[25000], books[0]), 250000: settle(previous.books[250000], books[1]) },
-      balances: Object.fromEntries(addresses.map((address, index) => [address, settle(previous.balances[address], balances[index])])),
-      activity: Object.fromEntries(WORK_AMO_BUY_BACK_BOOKS.map((book, index) => [book.address, settle(previous.activity[book.address], activity[index])])),
-    }));
     setReading(false);
   }, REFRESH_MS), [attempt]);
 
