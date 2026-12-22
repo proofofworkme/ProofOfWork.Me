@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { WORK_BATCH_TOKEN_ID } from "../../src/shared/protocol/workBatch.mjs";
+import { JOBS_WORK_REGISTRY_ADDRESS } from "../../src/shared/protocol/jobs.mjs";
 import { WORK_AMO_BUY_BACK_BOOKS } from "../../src/shared/protocol/workAmoBuyBack.mjs";
 
 const HASH = "a".repeat(64);
@@ -77,5 +78,39 @@ test("Liquidity reports unavailable reads without showing a zero balance or a li
   await expect(small.getByText(/^Book unavailable\./u)).toBeVisible();
   await expect(small.getByTestId("liquidity-fill")).toHaveCount(0);
   await expect(small.getByTestId("liquidity-arb")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Refresh", exact: true })).toBeEnabled();
+});
+
+test("Liquidity shows each part as it arrives and reads the WORK registry last", async ({ page }) => {
+  await fixtures(page);
+  const balanceReads = [];
+  const held = new Map();
+  const hold = key => new Promise(resolve => held.set(key, resolve));
+  await page.route("**/api/v1/address/*/utxo*", async route => {
+    const address = new URL(route.request().url()).pathname.split("/").at(-2);
+    balanceReads.push(address);
+    if (address === SMALL.address || address === JOBS_WORK_REGISTRY_ADDRESS) await hold(address);
+    return route.fallback();
+  });
+  await page.goto("/?liquidity=1");
+  const small = page.getByTestId("liquidity-book-25000");
+  const registries = page.getByTestId("liquidity-registry");
+  // The book, floor, activity and other balance do not wait for this balance.
+  await expect(small.getByText(id(3), { exact: true })).toBeVisible();
+  await expect(small.getByText("+8,245 proofs", { exact: true })).toBeVisible();
+  await expect(page.getByTestId("liquidity-book-250000").getByTestId("liquidity-fill")).toHaveText("0.00%");
+  await expect(small.getByText("Reading the address balance…", { exact: true })).toBeVisible();
+  await expect(small.getByTestId("liquidity-fill")).toHaveCount(0);
+  // Registry reads start only after both buy-back addresses settle.
+  expect(new Set(balanceReads)).toEqual(new Set([SMALL.address, LARGE.address]));
+  held.get(SMALL.address)();
+  await expect(small.getByTestId("liquidity-fill")).toHaveText("25.47%");
+  await expect(registries.nth(1).getByText("0 proofs", { exact: true })).toBeVisible();
+  await expect(registries.nth(2).getByText("0 proofs", { exact: true })).toBeVisible();
+  await expect(registries.nth(0).getByText("Reading…", { exact: true })).toBeVisible();
+  await expect.poll(() => balanceReads.at(-1)).toBe(JOBS_WORK_REGISTRY_ADDRESS);
+  expect(new Set(balanceReads).size).toBe(5);
+  held.get(JOBS_WORK_REGISTRY_ADDRESS)();
+  await expect(registries.nth(0).getByText("0 proofs", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Refresh", exact: true })).toBeEnabled();
 });

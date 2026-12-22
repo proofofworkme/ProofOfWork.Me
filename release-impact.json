@@ -1,99 +1,36 @@
 {
   "format": "pow-upgrade-impact-v1",
-  "upgrade": "wallet-fallback-reserved-coins",
-  "liveCheck": "scripts/check-wallet-reservations-live.mjs",
+  "upgrade": "liquidity-progressive-reads",
+  "liveCheck": "scripts/check-liquidity-surface-live.mjs",
   "ciTests": [
     "scripts/check-upgrade-impact.test.mjs",
-    "server/wallet-fallback-checkpoint.test.mjs",
-    "scripts/check-boost-reservations.test.mjs",
-    "scripts/wallet-proof-readiness-failure.test.mjs",
-    "scripts/check-permission-wallet-commitment.test.mjs",
-    "scripts/check-publish-recovery.test.mjs",
-    "scripts/check-code-client.test.mjs"
+    "src/features/liquidity/liquidityRanking.test.mjs",
+    "scripts/check-seo-metadata.test.mjs",
+    "scripts/check-current-growth.test.mjs"
   ],
   "reviews": [
     {
       "targets": [
+        "liquidity"
+      ],
+      "disposition": "affected",
+      "reason": "Each read is shown as soon as it settles instead of after the slowest one. Registry balances start after the buy-back addresses' balances and activity, with the WORK registry last. The endpoints, validation, ranking, units and refresh interval are unchanged. Unavailable reads are still stated and never shown as zero, and a cancelled cycle changes nothing.",
+      "evidence": [
+        "src/features/liquidity/LiquidityRoot.tsx",
+        "tests/browser/liquidity.spec.mjs",
+        "src/features/liquidity/liquidityRanking.test.mjs",
+        "scripts/check-liquidity-surface-live.mjs"
+      ]
+    },
+    {
+      "targets": [
         "api"
       ],
-      "disposition": "affected",
-      "reason": "Wallet-scoped credit and summary reads that cannot use the verified snapshot now require the stored fallback state's height and hash to match Bitcoin Core within the existing lag bound. Otherwise they return 503 CANONICAL_WALLET_INDEX_UNAVAILABLE. Holder rows no longer raise the checkpoint of the payload they join. Verified snapshot and fresh replies are unchanged.",
-      "evidence": [
-        "server/wallet-fallback-checkpoint.test.mjs",
-        "scripts/wallet-proof-readiness-failure.test.mjs",
-        "server/proof-api.mjs"
-      ]
-    },
-    {
-      "targets": [
-        "wallet",
-        "token",
-        "work",
-        "computer",
-        "nft"
-      ],
-      "disposition": "affected",
-      "reason": "No client code changes in these views. A non-fresh balance read that previously returned an old state labeled current can now fail with a transient code the shared client already handles. In Computer, the Infinity and Inception listing fallback used before a payment can also refuse where it previously accepted an old state.",
-      "evidence": [
-        "server/wallet-fallback-checkpoint.test.mjs",
-        "src/shared/api/proofApiReadState.ts",
-        "src/App.tsx"
-      ]
-    },
-    {
-      "targets": [
-        "boost",
-        "publish"
-      ],
-      "disposition": "affected",
-      "reason": "Payments need a complete ID registry reply and an authoritative wallet credit reply before coins are chosen, with up to three tries each. A failed, unverified or incomplete list stops the payment before the wallet opens, and the repeat check before broadcast can stop a signed payment from being sent. Standalone and Computer views share this code.",
-      "evidence": [
-        "scripts/check-boost-reservations.test.mjs",
-        "tests/browser/boost-tips.spec.mjs",
-        "tests/browser/publish-ui.spec.mjs",
-        "scripts/check-wallet-reservations-live.mjs"
-      ]
-    },
-    {
-      "targets": [
-        "code",
-        "jobs",
-        "permission",
-        "pay"
-      ],
-      "disposition": "affected",
-      "reason": "These surfaces reserve coins through Code's helper, which already required strict fresh reads. The shared Boost helper it calls next now also fails closed instead of ignoring an error, so preparation or the repeat check before broadcast can stop where it previously continued with the strict set alone. The payment builder and signer are unchanged.",
-      "evidence": [
-        "scripts/check-code-client.test.mjs",
-        "scripts/check-jobs-client.test.mjs",
-        "scripts/check-pay-client.test.mjs",
-        "scripts/check-permission-wallet-commitment.test.mjs",
-        "src/features/code/codeWallet.ts"
-      ]
-    },
-    {
-      "targets": [
-        "local-signing"
-      ],
-      "disposition": "affected",
-      "reason": "No transaction encoding, input signing or fee rule changes. Fewer coins are eligible only when a listing reserves them, and an unidentified reserved coin stops preparation.",
-      "evidence": [
-        "scripts/check-boost-reservations.test.mjs",
-        "scripts/check-permission-wallet-commitment.test.mjs",
-        "scripts/check-publish-recovery.test.mjs"
-      ]
-    },
-    {
-      "targets": [
-        "wire",
-        "indexer",
-        "backfill-reorg"
-      ],
       "disposition": "compatible",
-      "reason": "No protocol record, scan, replay or stored row changes. Matching the height and hash against Core also refuses a stored state from a block that a reorg replaced.",
+      "reason": "No server code or route changes. The page sends the same address, AMO browse and WORK floor requests, with fewer address reads in flight at once.",
       "evidence": [
-        "server/wallet-fallback-checkpoint.test.mjs",
-        "scripts/check-index-recovery-behavior.mjs"
+        "src/features/liquidity/liquidityApi.ts",
+        "tests/browser/liquidity.spec.mjs"
       ]
     },
     {
@@ -102,78 +39,71 @@
         "accounting"
       ],
       "disposition": "compatible",
-      "reason": "No value, fee, supply or model input is computed or stored differently, and Growth does not use wallet-scoped reads.",
+      "reason": "Liquidity stays a read-only view owned by AMO with no value lane. No metric, model input or total changes.",
       "evidence": [
-        "server/canonical-credit-aggregates.test.mjs",
-        "scripts/check-index-recovery-behavior.mjs"
+        "scripts/check-current-growth.test.mjs",
+        "src/features/liquidity/liquidityRanking.test.mjs"
       ]
     },
     {
       "targets": [
-        "mail"
-      ],
-      "disposition": "affected",
-      "reason": "No client code changes. Mail sends that may use a non-fresh wallet listing read when the fresh read fails now receive a refusal instead of an old state, and then stop before the wallet opens. Verified non-fresh replies still work, and messages, attachments and encoding are unchanged.",
-      "evidence": [
-        "server/wallet-fallback-checkpoint.test.mjs",
-        "src/App.tsx"
-      ]
-    },
-    {
-      "targets": [
-        "marketplace"
+        "landing"
       ],
       "disposition": "compatible",
-      "reason": "AMO settlement keeps its fresh authoritative reads and the node broadcast check for credit listing coins. The WORK holder history route already falls back to indexed holder rows when a wallet read is refused.",
+      "reason": "The product catalog, navigation, metadata and Liquidity's route are unchanged.",
       "evidence": [
-        "scripts/check-live-data-contract.mjs",
-        "server/proof-api.mjs"
+        "scripts/check-ui-contract.mjs",
+        "scripts/check-seo-metadata.test.mjs"
       ]
     },
     {
       "targets": [
-        "activity",
-        "search",
-        "notifications",
-        "files",
-        "desktop"
+        "local-signing",
+        "wire",
+        "indexer",
+        "backfill-reorg",
+        "compatibility"
       ],
       "disposition": "compatible",
-      "reason": "Log, Search, notification and file reads do not use wallet-scoped credit state, and their routes are unchanged.",
+      "reason": "The change is display order inside one read-only page. No record, encoding, scan, replay, signing or stored data changes, and it works with the current node.",
       "evidence": [
-        "scripts/check-live-data-contract.mjs",
+        "src/features/liquidity/LiquidityRoot.tsx",
         "scripts/check-ui-contract.mjs"
       ]
     },
     {
       "targets": [
-        "landing",
+        "wallet",
+        "token",
+        "work",
+        "computer",
+        "nft",
+        "boost",
+        "publish",
+        "code",
+        "jobs",
+        "permission",
+        "pay",
+        "mail",
+        "marketplace",
+        "activity",
+        "search",
+        "notifications",
+        "files",
+        "desktop",
         "id",
         "dns",
         "browser",
         "pages",
-        "liquidity",
         "infinity",
         "inception"
       ],
       "disposition": "compatible",
-      "reason": "No route, link, metadata, product catalog or listing format changes. Boost now requires the existing registry reply to be complete, which the registry already reports. The release also lists the 6975e2c9e105 over f130a5bf7ce2 pair as the next reviewed ordinary rotation in the storage writer and the publication admission reader; this changes no built surface.",
+      "reason": "No code used by these surfaces changes. Liquidity has no Computer workspace, and the shared visible read loop and API client are unchanged.",
       "evidence": [
-        "scripts/check-ui-contract.mjs",
-        "scripts/check-boost-reservations.test.mjs",
-        "deploy/publish/check-preservation-admission.test.py"
-      ]
-    },
-    {
-      "targets": [
-        "compatibility"
-      ],
-      "disposition": "compatible",
-      "reason": "The refusal uses an existing status and code. An older client handles it as a temporary failure, and a new client works with an older node because it checks the authoritative marker that node already sends.",
-      "evidence": [
-        "server/wallet-fallback-checkpoint.test.mjs",
-        "scripts/check-boost-reservations.test.mjs",
-        "src/shared/api/proofApiReadState.ts"
+        "src/features/liquidity/LiquidityRoot.tsx",
+        "scripts/check-client-read-containment.mjs",
+        "scripts/check-ui-contract.mjs"
       ]
     }
   ]
