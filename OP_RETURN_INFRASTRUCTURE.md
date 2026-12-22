@@ -1211,6 +1211,28 @@ reaches the host with the next retention package install, which uses one place
 in the chain (18 of 64 are used). Do not install a package for this alone. This grants no installation, publication
 or deletion authority.
 
+## Publication forecast for the 6975e2c9e105 rollback pair — 2026-12-22
+
+The live pair is release `6975e2c9e105-20261220T041546Z` over rollback
+`f130a5bf7ce2-20261218T212737Z`. The next publication carries the Boost
+reserved-coin check. In the ordinary rotation it retires the outgoing
+rollback's archive group
+(`proofofwork-ui-release-f130a5bf7ce2-20261218T212737Z.tgz` with its `.sha256`
+and `.provenance`) and the rollback root
+`proofofwork-www-pre-6975e2c9e105-20261220T041546Z`. This candidate adds
+exactly this ordered pair to `deploy/audit30/ui-storage.py` and
+`deploy/publish/publication_admission.py`. The successor storage writer SHA-256
+is `87a8598fb0671ee5eff19d6d8e9ae4675d55bc6bb7358f88c0473c3cdff337be`;
+`deploy/audit30/ui-release-policy.py` admits it and keeps every historical
+writer hash. One explanatory comment is removed so the admission reader stays
+within its 16,384-byte bound.
+
+The four retired paths are disjoint from the preserved groups, and a forecast
+that names a preserved path, the reversed pair or any later pair is refused.
+This is not installation or deletion authority: the installed retention package
+must be upgraded first, which uses the 22nd of 64 chain places, and the
+retirement needs an owner decision at action time.
+
 ## Retention status read outgrew its 600-second wait — 2026-12-19
 
 The publication preflight for release `9fb4222f31f0-20261220T013902Z` failed

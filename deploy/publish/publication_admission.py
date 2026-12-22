@@ -20,7 +20,6 @@ REVIEWED_RETIRED_PAIRS = (
     ('d5075ab88cdc-20261115T185350Z', 'a2a7be66bf49-20261115T031513Z'),
     # Proposed successor scope: live installation/rotation awaits explicit owner approval.
     ('c22e585baa9d-20261116T013245Z', 'd5075ab88cdc-20261115T185350Z'),
-    # Exact R3/C successor forecast only; no installation or deletion authority.
     ('1996225ce530-20261116T190348Z', 'c22e585baa9d-20261116T013245Z'),
     ('a4d2d88cd0b0-20261117T045327Z', '1996225ce530-20261116T190348Z'),
     ('9f18a0ce7032-20261118T004519Z', 'a4d2d88cd0b0-20261117T045327Z'),
@@ -35,6 +34,7 @@ REVIEWED_RETIRED_PAIRS = (
     ('0b5182fbb954-20261212T022750Z', 'a2f7de9792d6-20261211T202413Z'),
     ('416c2c1e5d99-20261215T221008Z', '0b5182fbb954-20261212T022750Z'),
     ('f130a5bf7ce2-20261218T212737Z', '416c2c1e5d99-20261215T221008Z'),
+    ('6975e2c9e105-20261220T041546Z', 'f130a5bf7ce2-20261218T212737Z'),
 )
 RETIREMENT_BASE = '/var/backups/proofofwork-ui'
 RETIREMENT_EVIDENCE = RETIREMENT_BASE + '/cleanup-evidence/older-backup-retirement-6fd05dc1e04e'

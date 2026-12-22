@@ -157,10 +157,11 @@
         "inception"
       ],
       "disposition": "compatible",
-      "reason": "No route, link, metadata, product catalog or listing format changes. Boost now requires the existing registry reply to be complete, which the registry already reports.",
+      "reason": "No route, link, metadata, product catalog or listing format changes. Boost now requires the existing registry reply to be complete, which the registry already reports. The release also lists the 6975e2c9e105 over f130a5bf7ce2 pair as the next reviewed ordinary rotation in the storage writer and the publication admission reader; this changes no built surface.",
       "evidence": [
         "scripts/check-ui-contract.mjs",
-        "scripts/check-boost-reservations.test.mjs"
+        "scripts/check-boost-reservations.test.mjs",
+        "deploy/publish/check-preservation-admission.test.py"
       ]
     },
     {
