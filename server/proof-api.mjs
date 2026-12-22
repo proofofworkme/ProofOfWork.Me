@@ -83405,6 +83405,29 @@ function canonicalSummarySnapshotReadGateApplies(pathname) {
   ]).has(String(pathname ?? ""));
 }
 
+// A new block is indexed before its summary snapshot is published. In that gap
+// the display-only floor may use the previous snapshot. This only admits the
+// read: workFloorDisplayResponsePayload still binds that snapshot to Core,
+// bounds its lag again and labels it last-good. Fresh reads never use this.
+function canonicalGateCanUseLastGoodSummaryDisplay(gate) {
+  const snapshot = gate?.summarySnapshot;
+  const indexedThroughBlock = Number(gate?.indexedThroughBlock);
+  const snapshotHeight = Number(snapshot?.indexedThroughBlock);
+  const lagBlocks = indexedThroughBlock - snapshotHeight;
+  return (
+    gate?.ok === true &&
+    gate.available === true &&
+    gate.atTip === true &&
+    snapshot?.eligible === true &&
+    Number.isSafeInteger(indexedThroughBlock) &&
+    Number.isSafeInteger(snapshotHeight) &&
+    snapshotHeight > 0 &&
+    /^[0-9a-f]{64}$/u.test(String(snapshot.blockHash ?? "").trim().toLowerCase()) &&
+    lagBlocks > 0 &&
+    lagBlocks <= CANONICAL_FRESH_LAST_GOOD_MAX_LAG_BLOCKS
+  );
+}
+
 function canonicalFreshReadCanUseLastGood(url, gate) {
   const pathname = String(url?.pathname ?? "");
   if (!canonicalGateCanUseBoundedLastGood(gate)) {
@@ -84018,7 +84041,8 @@ async function handleRequest(request, response) {
       if (
         checkpointedRead &&
         canonicalSummarySnapshotReadGateApplies(url.pathname) &&
-        !gate.summarySnapshotOk
+        !gate.summarySnapshotOk &&
+        !(workFloorDisplayRead && canonicalGateCanUseLastGoodSummaryDisplay(gate))
       ) {
         errorResponse(
           response,

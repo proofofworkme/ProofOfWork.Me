@@ -25,3 +25,54 @@ test('failed WORK reads preserve the error and a subsequent request retries all 
  const results=await Promise.allSettled([api.read('livenet'),api.read('livenet')]);assert.equal(attempts,1);assert.ok(results.every(r=>r.status==='rejected'&&r.reason===failure));assert.equal(api.calls.length,0);
  assert.equal((await api.read('livenet')).floorQ8,'1');assert.equal(attempts,2);assert.equal(api.calls.length,2);
 });
+const HASH_PREVIOUS='a'.repeat(64),HASH_TIP='b'.repeat(64);
+// The request gate as handleRequest runs it, followed by the display reader's own checkpoint proof.
+function requestGate(gate){const context=vm.createContext({URL,Number,String,CANONICAL_FRESH_LAST_GOOD_MAX_LAG_BLOCKS:1,
+ canonicalPublicReadGate:async()=>gate,normalizeTokenScope:value=>String(value??''),WORK_TOKEN_ID:'work',
+ errorResponse:(response,status,message,details)=>{response.status=status;response.code=details?.code;}});
+ vm.runInContext(['function canonicalGateCanUseBoundedLastGood('].map(name=>extract(name,'\n}\n')+'\n}\n').join('')+
+  extract('function canonicalPublicReadGateApplies(','\nconst ').split('\nasync function ')[0]+
+  '\nthis.run=async(href)=>{const url=new URL(href),network="livenet",response={},permissionInspectionRead=false,authenticatedLoopbackRead=false;'+
+  'const freshRead=url.searchParams.get("fresh")==="1";'+extract('const workFloorDisplayRead = !freshRead','\n    if (workFloorDisplayRead &&')+
+  '\nconst checkpointedRead=freshRead||workFloorDisplayRead;'+
+  extract('let canonicalReadGate = null;','\n    if (url.pathname === "/api/v1/internal/registry-parity")')+'\nreturn {admitted:true,serveFreshLastGood};};',context);
+ return async query=>{let refused;const run=context.run;context.errorResponse=(_response,status,_message,details)=>{refused={status,code:details?.code};};
+  const result=await run(`https://work.proofofwork.me${query}`);return result?.admitted?{admitted:true}:refused;};}
+function publishingGate(overrides={}){return {ok:true,available:true,atTip:true,ready:true,indexedThroughBlock:200,tipHeight:200,lagBlocks:0,
+ canonicalHash:HASH_TIP,storedHash:HASH_TIP,summarySnapshotOk:false,
+ summarySnapshot:{eligible:true,indexedThroughBlock:199,blockHash:HASH_PREVIOUS,snapshotId:'previous'},...overrides};}
+const DISPLAY='/api/v1/work-floor?view=display',UNAVAILABLE={status:503,code:'CANONICAL_SUMMARY_UNAVAILABLE'};
+test('the display floor is admitted while the next summary snapshot is being published',async()=>{
+ assert.deepEqual(await requestGate(publishingGate())(DISPLAY),{admitted:true});
+});
+test('fresh reads and every other summary route stay closed until the exact snapshot is published',async()=>{
+ const read=requestGate(publishingGate());
+ for(const path of ['/api/v1/work-floor?fresh=1','/api/v1/work-floor?view=display&fresh=1','/api/v1/work-summary?fresh=1','/api/v1/growth-summary?fresh=1','/api/v1/marketplace-summary?fresh=1'])
+  assert.deepEqual(await read(path),UNAVAILABLE,path);
+});
+test('the display floor stays closed for an unusable, older or future snapshot',async()=>{
+ const snapshot=publishingGate().summarySnapshot;
+ for(const change of [{eligible:false},{indexedThroughBlock:198},{indexedThroughBlock:200},{indexedThroughBlock:201},{indexedThroughBlock:0},{indexedThroughBlock:null},{blockHash:''},{blockHash:'zz'}])
+  assert.deepEqual(await requestGate(publishingGate({summarySnapshot:{...snapshot,...change}}))(DISPLAY),UNAVAILABLE,JSON.stringify(change));
+ assert.deepEqual(await requestGate(publishingGate({summarySnapshot:null}))(DISPLAY),UNAVAILABLE);
+ assert.equal((await requestGate(publishingGate({ok:false}))(DISPLAY)).code,'CANONICAL_INDEX_UNAVAILABLE');
+ assert.equal((await requestGate(publishingGate({atTip:false,lagBlocks:1}))(DISPLAY)).code,'CANONICAL_INDEX_CATCHING_UP');
+});
+function displayReader({coreHash=HASH_PREVIOUS,height=199}={}){
+ const context=vm.createContext({CANONICAL_FRESH_LAST_GOOD_MAX_LAG_BLOCKS:1,assertCanonicalCreditAggregateResponse(){},
+  cachedWorkFloorPayload:async()=>({floorQ8:'7',indexedThroughBlock:height,indexedThroughBlockHash:HASH_PREVIOUS,snapshotId:'previous',workAmoV8:{ready:true}}),
+  canonicalPublicReadGate:async()=>publishingGate(),canonicalBlockHashAtHeight:async()=>coreHash,
+  freshDataUnavailableError:message=>Object.assign(new Error(message),{statusCode:503}),payloadSnapshotId:payload=>payload.snapshotId,
+  payloadIndexedThroughBlockHash:payload=>payload.indexedThroughBlockHash,proofIndexPayloadIndexedThroughBlock:payload=>payload.indexedThroughBlock,
+  summaryPayloadRequiredComponents:payload=>[['workFloor',payload]]});
+ vm.runInContext('const IN_FLIGHT_SUMMARY_READS = new Map();\n'+extract('async function deduplicatedSummaryRead(','\nserver.headersTimeout')+'\n'+
+  extract('async function verifiedSummaryPayloadCheckpoint(','\nfunction growthSummaryPayloadFromLedger(')+'\n'+
+  extract('function workFloorWithoutWriteStatus(','\nasync function fastLivenetWorkSummaryPayload')+'\nthis.read=workFloorDisplayResponsePayload;',context);
+ return ()=>context.read('livenet');}
+test('the admitted display floor is labelled last-good, bound to Core and carries no write status',async()=>{
+ const quote=await displayReader()();
+ assert.equal(quote.provenance.served,'last-good');assert.equal(quote.provenance.ready,false);assert.equal(quote.provenance.lagBlocks,1);
+ assert.equal(quote.indexedThroughBlock,199);assert.equal(quote.indexedThroughBlockHash,HASH_PREVIOUS);assert.equal('workAmoV8' in quote,false);
+ await assert.rejects(displayReader({coreHash:'c'.repeat(64)})(),error=>error.statusCode===503&&error.details.code==='CANONICAL_SUMMARY_CHECKPOINT_MISMATCH');
+ await assert.rejects(displayReader({height:198})(),error=>error.statusCode===503&&error.details.code==='CANONICAL_WORK_FLOOR_DISPLAY_STALE');
+});

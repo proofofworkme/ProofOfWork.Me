@@ -1,150 +1,67 @@
 {
   "format": "pow-upgrade-impact-v1",
-  "upgrade": "boost-tweet-snapshot-ui",
-  "liveCheck": "scripts/check-boost-tweet-snapshot-live.mjs",
+  "upgrade": "work-floor-display-publish-gap",
+  "liveCheck": "scripts/check-work-floor-display-live.mjs",
   "ciTests": [
     "scripts/check-upgrade-impact.test.mjs",
-    "server/boost-tweet.test.mjs",
-    "server/boost-tweet-hides.test.mjs",
-    "server/boost-tweet-preview.test.mjs",
-    "src/features/boost/boostTweetDraft.test.mjs",
-    "src/shared/media/tweetLinks.test.mjs",
-    "src/shared/media/youtubeLinks.test.mjs",
-    "scripts/check-seo-build.test.mjs"
+    "server/work-floor-response.test.mjs",
+    "scripts/check-marketplace-read-budget.test.mjs",
+    "scripts/check-summary-transition-freshness.test.mjs"
   ],
   "reviews": [
     {
       "targets": [
-        "boost",
-        "computer"
-      ],
-      "disposition": "affected",
-      "reason": "The Boost post composer, standalone and in Computer, offers Snapshot this tweet when the text links to a tweet: keep the text, a screenshot or both, with the exact copy, its size and an estimated miner fee shown before signing. Feed, post, quote and reboost views render a committed copy as a tweet snapshot card, or a hidden note when the node withholds it. The card loads nothing from X. The reply composer does not offer the option.",
-      "evidence": [
-        "tests/browser/boost-tweet-snapshot.spec.mjs",
-        "src/features/boost/BoostRoot.tsx",
-        "src/features/boost/BoostTweetSnapshotOption.tsx",
-        "src/shared/media/TweetSnapshotCard.tsx"
-      ]
-    },
-    {
-      "targets": [
-        "wire"
-      ],
-      "disposition": "affected",
-      "reason": "The first-party post builder may now write the optional tweet object defined by the node release. It passes the draft through the shared normalizer and refuses, before signing, any snapshot the indexer would drop and any screenshot claim without an image attachment. A post without the option is byte-identical to before.",
-      "evidence": [
-        "src/features/boost/boostProtocol.ts",
-        "src/features/boost/boostTweetDraft.mjs",
-        "src/features/boost/boostTweetDraft.test.mjs",
-        "scripts/check-boost-regressions.mjs",
-        "tests/browser/boost-tweet-snapshot.spec.mjs"
-      ]
-    },
-    {
-      "targets": [
-        "local-signing"
-      ],
-      "disposition": "affected",
-      "reason": "The signed Boost post transaction can carry a tweet object and a device-made WebP attachment. No signing path, wallet call or broadcast rule changes: the same post flow builds one transaction for the wallet. The browser test decodes the transaction handed to the wallet and checks the snapshot and image bytes in it; a rejected signature keeps the draft and broadcasts nothing.",
-      "evidence": [
-        "tests/browser/boost-tweet-snapshot.spec.mjs",
-        "src/features/boost/boostWallet.ts"
-      ]
-    },
-    {
-      "targets": [
-        "files"
-      ],
-      "disposition": "affected",
-      "reason": "A tweet screenshot is decoded, scaled and re-encoded to WebP in the browser, 560 then 400 pixels wide at falling quality, aiming for 15,000 bytes, and attached through the unchanged same-transaction attachment builder. A Boost still carries one file, so the screenshot control is disabled while another file is attached. Linked files and the 60,000-byte inline limit are unchanged.",
-      "evidence": [
-        "src/shared/media/imageCompress.ts",
-        "src/shared/protocol/mailAttachment.ts",
-        "tests/browser/boost-tweet-snapshot.spec.mjs"
-      ]
-    },
-    {
-      "targets": [
-        "compatibility"
-      ],
-      "disposition": "affected",
-      "reason": "Writers are held until readers work: the composer enables the option only after the node answers its tweet-preview route with a typed answer or a 429. A 404, another status or an unrecognized body turns the option off and the post is signed without a tweet field, so a UI publication ahead of the node install writes nothing the node would drop. The development server passes the one shared module under /server/ that client code re-exports; builds bundle it.",
-      "evidence": [
-        "tests/browser/boost-tweet-snapshot.spec.mjs",
-        "src/features/boost/BoostTweetSnapshotOption.tsx",
-        "scripts/seo-vite-plugin.mjs",
-        "scripts/check-seo-build.test.mjs"
-      ]
-    },
-    {
-      "targets": [
-        "indexer"
-      ],
-      "disposition": "compatible",
-      "reason": "No indexer change. The indexer from the node release carries the snapshot this composer writes, under the same normalizer the builder uses, so the client cannot sign a snapshot the indexer would reject.",
-      "evidence": [
-        "scripts/backfill-proof-indexer.mjs",
-        "scripts/check-boost-regressions.mjs",
-        "server/boost-tweet.test.mjs"
-      ]
-    },
-    {
-      "targets": [
         "api"
       ],
-      "disposition": "compatible",
-      "reason": "No API change. The UI reads the tweet and tweetHidden feed fields and calls the existing tweet-preview route through the same-origin API, with a 500 ms delay per tweet link and one request per tweet or explicit retry, inside the route's 12 requests per minute per client.",
+      "disposition": "affected",
+      "reason": "The request gate admits the display-only WORK floor view while the summary snapshot for a newly indexed block is being published. It requires an available index at the tip and an eligible, hash-bound snapshot within the existing last-good lag bound. The display reader still binds the snapshot to Bitcoin Core and labels it last-good. Fresh reads and every other summary route keep refusing until the exact snapshot is published.",
       "evidence": [
-        "server/proof-api.mjs",
-        "server/boost-tweet-preview.test.mjs",
-        "scripts/check-boost-tweet-snapshot-live.mjs",
-        "tests/browser/boost-tweet-snapshot.spec.mjs"
+        "server/work-floor-response.test.mjs",
+        "scripts/check-live-data-contract.mjs",
+        "server/proof-api.mjs"
       ]
     },
     {
       "targets": [
-        "publish"
+        "wallet",
+        "work",
+        "token",
+        "computer",
+        "nft"
       ],
-      "disposition": "compatible",
-      "reason": "Article posts never render a snapshot card and the Publish writer has no snapshot option. Publish reuses the Boost feed component, where the card is skipped for any item with article metadata.",
+      "disposition": "affected",
+      "reason": "No client code changes. These views already accept a last-good display quote and name its verified block; they now receive one in the publication gap instead of a 503, so a newly opened page can show the floor. Action readiness keeps its separate fresh read.",
       "evidence": [
-        "src/features/boost/BoostRoot.tsx",
-        "scripts/check-publish-articles.mjs",
-        "server/publish-linked.test.mjs"
+        "src/App.tsx",
+        "scripts/check-ui-contract.mjs",
+        "scripts/check-marketplace-read-budget.test.mjs",
+        "scripts/check-work-floor-display-live.mjs"
       ]
     },
     {
       "targets": [
-        "mail"
+        "liquidity"
       ],
-      "disposition": "compatible",
-      "reason": "Mail compose keeps its own Boost post builder without a snapshot option, by owner decision. The Mail attachment builder and its limits are imported unchanged.",
+      "disposition": "affected",
+      "reason": "No client code changes. Liquidity reads the same display view for its floor reference and now receives the previous verified block in the publication gap instead of an error. It does not label the quote last-good, which was already true of the quote served before a new block is indexed. The surface signs nothing with it.",
       "evidence": [
-        "src/shared/protocol/mailAttachment.ts",
-        "scripts/check-boost-regressions.mjs"
+        "src/features/liquidity/liquidityApi.ts",
+        "scripts/check-liquidity-surface-live.mjs"
       ]
     },
     {
       "targets": [
-        "search"
+        "wire",
+        "indexer",
+        "backfill-reorg",
+        "local-signing"
       ],
       "disposition": "compatible",
-      "reason": "No Search code or display change. Snapshot text is keyword-searchable through the unchanged projection once posts carry it; Search results do not render the card.",
+      "reason": "No encoding, scan, snapshot build, replay or signing path changes. A snapshot whose hash no longer matches Bitcoin Core at its height is still refused after admission, so a reorg cannot surface a stale quote. Preparation and broadcast use fresh reads, which the new condition never admits.",
       "evidence": [
-        "server/search-projection.test.mjs"
-      ]
-    },
-    {
-      "targets": [
-        "activity",
-        "notifications"
-      ],
-      "disposition": "compatible",
-      "reason": "No new event kind, relation or notification. Log keeps showing the exact indexed payload of a Boost post, which may now include the tweet field.",
-      "evidence": [
-        "server/notification-boost-history.test.mjs",
-        "scripts/check-boost-regressions.mjs"
+        "server/work-floor-response.test.mjs",
+        "scripts/check-index-recovery-behavior.mjs",
+        "server/work-amo-v8-metadata-readiness.test.mjs"
       ]
     },
     {
@@ -153,53 +70,73 @@
         "accounting"
       ],
       "disposition": "compatible",
-      "reason": "A snapshot adds no payment, registry fee, signal or revenue lane. Its bytes are ordinary miner fee on an existing Boost post, and the composer says so in proofs at the selected fee rate.",
+      "reason": "The quote is the previously published verified floor. No value, fee, supply or model input is computed or stored, and Growth summary reads keep the exact snapshot gate.",
       "evidence": [
-        "server/boost-growth.mjs",
-        "scripts/check-boost-regressions.mjs"
+        "server/work-floor-response.test.mjs",
+        "scripts/check-current-growth.test.mjs",
+        "scripts/check-work-floor-display-live.mjs"
       ]
     },
     {
       "targets": [
-        "backfill-reorg"
-      ],
-      "disposition": "compatible",
-      "reason": "No indexed data changes shape in this release and no event needs re-indexing. Pending, confirmed and reorg transitions of a Boost post use the unchanged path.",
-      "evidence": [
-        "scripts/check-boost-regressions.mjs",
-        "scripts/check-boost-tweet-snapshot-live.mjs"
-      ]
-    },
-    {
-      "targets": [
-        "browser",
-        "code",
-        "desktop",
-        "dns",
-        "id",
-        "inception",
-        "infinity",
-        "jobs",
-        "landing",
-        "liquidity",
         "marketplace",
-        "nft",
-        "pages",
-        "pay",
-        "permission",
-        "token",
-        "wallet",
-        "work"
+        "mail"
       ],
       "disposition": "compatible",
-      "reason": "These surfaces import none of the new modules and do not render Boost post bodies. The only shared file changed is the development-server document middleware, which passes one extra module path in development only; built documents, metadata and routing are unchanged. The release also lists the f130a5bf7ce2 over 416c2c1e5d99 pair as the next reviewed ordinary rotation in the storage writer and the publication admission reader; this changes no built surface. The retention status read's local wait rises from 600 to 2,400 seconds, with the control upload and remote preflight waits that depend on it; these are operator waits on the UI host and change no built surface. A one-time operator tool, unadmitted_archive_retirement.py, can remove eleven never-published release archives from the UI host under the deployment lock after the installed controller verifies the live and rollback releases; it is not run by any release path, reads no built surface and changes none.",
+      "reason": "AMO browsing uses its own verified snapshot and AMO settlement and Mail WORK attachments use fresh admission reads. Marketplace summary fresh reads stay closed in the gap, which the gate test asserts.",
       "evidence": [
-        "scripts/check-seo-build.test.mjs",
-        "scripts/check-ui-contract.mjs",
-        "scripts/seo-vite-plugin.mjs",
-        "deploy/publish/check-preservation-admission.test.py",
-        "deploy/publish/check-ui-native-dispatch.test.py",
-        "deploy/ui-retention/check-unadmitted-archive-retirement.test.py"
+        "server/work-floor-response.test.mjs",
+        "scripts/check-marketplace-read-budget.test.mjs"
+      ]
+    },
+    {
+      "targets": [
+        "activity",
+        "search",
+        "notifications",
+        "files",
+        "desktop"
+      ],
+      "disposition": "compatible",
+      "reason": "Log, Search, notifications and file reads do not use the display floor view, and their gates are unchanged.",
+      "evidence": [
+        "scripts/check-live-data-contract.mjs",
+        "scripts/check-index-recovery-behavior.mjs"
+      ]
+    },
+    {
+      "targets": [
+        "landing",
+        "id",
+        "dns",
+        "browser",
+        "pages",
+        "permission",
+        "boost",
+        "publish",
+        "code",
+        "jobs",
+        "pay",
+        "infinity",
+        "inception"
+      ],
+      "disposition": "compatible",
+      "reason": "No route, link, metadata, catalog or read used by these surfaces changes. The new condition applies only to the explicit display view of the WORK floor endpoint.",
+      "evidence": [
+        "server/work-floor-response.test.mjs",
+        "scripts/check-ui-contract.mjs"
+      ]
+    },
+    {
+      "targets": [
+        "compatibility"
+      ],
+      "disposition": "compatible",
+      "reason": "The response contract is unchanged: last-good was already a documented value of the display provenance, and existing clients validate it. An older node keeps answering 503 in the gap and clients retain their existing handling.",
+      "evidence": [
+        "server/work-floor-response.test.mjs",
+        "src/App.tsx",
+        "scripts/check-live-data-contract.mjs"
       ]
     }
   ]

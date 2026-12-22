@@ -749,6 +749,28 @@ Release verification must compare the two floor responses and Growth at one
 checkpoint, then inspect the rendered homepage, Growth, and standalone and
 embedded consumers. Production publication remains pending.
 
+### Display reads while a summary snapshot is being published (2026-12-21)
+
+A new block is committed to the index before its canonical summary snapshot is
+published. Over 103 blocks on 2026-12-21 that gap had a median of 50 seconds:
+7.5 before the summary build request, 30.8 for the build and 11.6 after it.
+During the gap the index is at the tip and the stored snapshot is one block
+behind, so the request gate answered `view=display` with
+`CANONICAL_SUMMARY_UNAVAILABLE` before the last-good path could run. Before the
+block was indexed the same read was served as last-good. A probe at block
+981128 saw three display reads refused while default reads seconds apart
+returned the verified block 981127 quote.
+
+The gate now admits a `view=display` read in that gap when the index is
+available and at the tip, and the stored snapshot is eligible, hash-bound and
+behind by no more than `POW_API_FRESH_LAST_GOOD_MAX_LAG_BLOCKS` (default 1).
+The display reader then applies its unchanged checks: the snapshot hash must
+match Bitcoin Core at its height, the lag bound is applied again, and the quote
+is labeled `last-good` with write status removed. Fresh reads and every other
+summary route still require the exact published snapshot. The gap itself is not
+shorter. This is an API change only; it reaches production through a node
+rollout, which is a separate owner decision.
+
 ## UI staging working-file cleanup — 2026-12-15
 
 The UI host cannot admit another release as it stands. On 2026-12-15 the root
