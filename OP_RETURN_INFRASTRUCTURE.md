@@ -821,9 +821,35 @@ coins. Code, Jobs, Pay and Permission call the same helper after their own stric
 reads. Mail sends and other Computer payments that fall back to a non-fresh
 wallet listing read now stop when the API refuses it.
 
-The API part reaches production through a node rollout and the Boost part
-through a UI release; each is a separate owner decision. The snapshot time-outs
-themselves are not fixed, so some wallet reads that returned old data now fail.
+The Boost part reaches production through a UI release, which is a separate
+owner decision. The snapshot time-outs themselves are not fixed, so some wallet
+reads that returned old data now fail.
+
+With the owner's approval the API part reached the node on 2026-12-22 as an
+overlay merge of `server/proof-api.mjs` through
+`deploy/amo-forward-activation/helper-update-node.py`, from `64e048c5` to
+`0e76377a`. The merge started at 14:37 UTC and completed without a restore:
+installed bytes
+`eedf5382840137c5583aceb03e814401738fc354dd52ebab4fbf1b127d6c1b79` became the
+reviewed result
+`d139fcf8a337310cc416d23744200cc257b6e05ab2f9b68c69261c3ac8c26ddf`, and the API
+and indexer worker returned active after the drained restart. The receipt is
+`/var/lib/proofofwork/amo-forward-settings/wallet-fallback-checkpoint-merge-20261222T150000Z.json`;
+the time in its name is a label, not the start time. The accepted overlay list
+was refreshed for that one path, 106 overlays before and after, to manifest
+`bdb39ad2e745b89f91df4d3a3385e53cb95090309f41926ccec90ca2a33c783b`, with
+evidence in
+`/data/proofofwork-release-backups/node-wallet-fallback-receipts-20261222`. The
+runtime archive that followed has SHA-256
+`da2972cbb600a2c5f143a553443cb1b90f4754924f380498dd3abf64dffb9640`, and release
+health verified 30 of 30 archives.
+
+The node sets the lag bound to 6 blocks, so a stored state up to six blocks old
+can still be served, labeled with its own block.
+`scripts/check-wallet-reservations-live.mjs` passed at block 981184. No wallet
+read had taken the fallback path when this was recorded, so the refusal has not
+been observed in production. When it happens, the API log shows
+`Rejected wallet fallback state`.
 
 ## UI staging working-file cleanup — 2026-12-15
 
