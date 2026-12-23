@@ -1,13 +1,13 @@
 {
   "format": "pow-upgrade-impact-v1",
-  "upgrade": "readiness-audit-read-cost",
+  "upgrade": "transition-read-cost",
   "liveCheck": "scripts/check-work-floor-display-live.mjs",
   "ciTests": [
     "scripts/check-upgrade-impact.test.mjs",
+    "scripts/check-transition-read-cost.test.mjs",
+    "scripts/check-pending-stage-closing-fence.test.mjs",
     "scripts/check-readiness-audit-read-cost.test.mjs",
-    "scripts/check-pending-readiness-diagnostics.test.mjs",
-    "scripts/check-wallet-readiness-freshness.test.mjs",
-    "scripts/check-wallet-read-coalescing.test.mjs"
+    "server/work-amo-v8-metadata-readiness.test.mjs"
   ],
   "reviews": [
     {
@@ -15,11 +15,9 @@
         "api"
       ],
       "disposition": "affected",
-      "reason": "The WORK readiness audit behind summaries, wallets and broadcast no longer fetches the closing WORK projection, which it never reads, and does not hash the closing token state a second time after the boundary check has proved it. Every predicate, fence, time limit and response field is unchanged.",
+      "reason": "The Expanded Liquidity check, its pending checkpoint and the two batch status reads load a block transition without its six large states, which they never use. Row selection, payload verification, every check and every response field are unchanged.",
       "evidence": [
-        "scripts/check-readiness-audit-read-cost.test.mjs",
-        "scripts/check-pending-readiness-diagnostics.test.mjs",
-        "scripts/check-index-recovery-behavior.mjs",
+        "scripts/check-transition-read-cost.test.mjs",
         "server/db/proof-index-reader.mjs"
       ]
     },
@@ -31,9 +29,9 @@
         "indexer"
       ],
       "disposition": "compatible",
-      "reason": "No encoding, scan, reorg, indexing or signing path changes. The indexer runs its own readiness queries, which are not touched.",
+      "reason": "No encoding, scan, reorg, indexing or signing path changes. Replay and every read that validates or hashes a state still load the complete transition.",
       "evidence": [
-        "scripts/check-readiness-audit-read-cost.test.mjs",
+        "scripts/check-transition-read-cost.test.mjs",
         "scripts/check-index-recovery-behavior.mjs"
       ]
     },
@@ -69,11 +67,9 @@
         "pages"
       ],
       "disposition": "compatible",
-      "reason": "These surfaces receive the same readiness verdict and the same published data. No client code, route or gate changes.",
+      "reason": "These surfaces receive the same WORK, Expanded Liquidity and batch status. No client code, route or gate changes.",
       "evidence": [
-        "scripts/check-readiness-audit-read-cost.test.mjs",
-        "scripts/check-wallet-readiness-freshness.test.mjs",
-        "scripts/check-wallet-read-coalescing.test.mjs"
+        "scripts/check-transition-read-cost.test.mjs"
       ]
     },
     {
@@ -83,7 +79,7 @@
       "disposition": "compatible",
       "reason": "No schema or stored format changes. The previous API reads the same rows, so either version can follow the other.",
       "evidence": [
-        "scripts/check-readiness-audit-read-cost.test.mjs",
+        "scripts/check-transition-read-cost.test.mjs",
         "scripts/check-index-recovery-behavior.mjs"
       ]
     }
