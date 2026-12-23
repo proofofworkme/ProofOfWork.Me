@@ -769,9 +769,27 @@ unchanged after one second 65 percent of the time, so sharing is partial. The
 summary build and the replay bridge are unchanged.
 
 This does not bound the number of different builds, lower the cost of one
-build, or shorten the time a large result holds the API thread. It is an API
-change only; it reaches production through a node rollout, which is a separate
-owner decision.
+build, or shorten the time a large result holds the API thread.
+
+With the owner's approval it reached the node on 2026-12-23 UTC, after the WORK
+floor change, as an overlay merge of `server/db/proof-index-reader.mjs` from
+`835bd232` to `4344aaa2`. The merge started at 02:07 UTC and completed without a
+restore: installed bytes
+`6d5bfb0f6e053d865bce7fb5ddd1b107157e8bf60bf1a51097dfe2cd2f8e31fa` became the
+reviewed result
+`b64c3e315459996c049a7112eaa15e90f33ef818d04bc8dff793b257302a2850`. The receipt
+is
+`/var/lib/proofofwork/amo-forward-settings/shared-token-reads-merge-20261223T010000Z.json`.
+One refresh of the accepted overlay list covered both files, 106 overlays before
+and after, to manifest
+`8192d01fdedd304ce871b905a3201240b658ded4576fd77e211ca6705912e813`, with evidence
+in
+`/data/proofofwork-release-backups/node-floor-and-shared-reads-receipts-20261223`.
+The runtime archive that followed has SHA-256
+`d0901f8e3142b2e539e28c877bfe70c6207ba116f9cef87dbe312653bdb5ff11`, and release
+health verified 31 of 31 archives. The wallet, ledger, mail and marketplace
+checks passed. The effect on slow queries and gate time-outs had not been
+measured when this was recorded.
 
 ### Display reads while a summary snapshot is being published (2026-12-21)
 
@@ -832,9 +850,22 @@ catching up, because a second block passes through both states before the first
 block's snapshot is published. The snapshot must not be newer than the index,
 and the reader's hash, coherence and labeling checks are unchanged. At three
 blocks the read answers 503 again. Fresh reads, other summary routes and
-`POW_API_FRESH_LAST_GOOD_MAX_LAG_BLOCKS` are unchanged. This is an API change
-only; it reaches production through a node rollout, which is a separate owner
-decision.
+`POW_API_FRESH_LAST_GOOD_MAX_LAG_BLOCKS` are unchanged.
+
+With the owner's approval it reached the node on 2026-12-23 UTC as an overlay
+merge of `server/proof-api.mjs` through
+`deploy/amo-forward-activation/helper-update-node.py`, from `0e76377a` to
+`4344aaa2`. The merge started at 02:06 UTC and completed without a restore:
+installed bytes
+`d139fcf8a337310cc416d23744200cc257b6e05ab2f9b68c69261c3ac8c26ddf` became the
+reviewed result
+`22ea560b6db6fcc876ecbbc15039590c47e6983dc22f40c1028bb32fd2aab7fe`, and the API
+and indexer worker returned active after the drained restart. The receipt is
+`/var/lib/proofofwork/amo-forward-settings/work-floor-two-block-merge-20261223T010000Z.json`;
+the time in its name is a label, not the start time. The list refresh, archive
+and release health are recorded once under "Shared token-state builds".
+`scripts/check-work-floor-display-live.mjs` passed at block 981259. The
+two-block case had not been observed in production when this was recorded.
 
 ### Wallet fallback checkpoints and reserved listing coins (2026-12-22)
 
