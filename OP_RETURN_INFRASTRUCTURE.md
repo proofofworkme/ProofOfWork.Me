@@ -794,6 +794,13 @@ At block 981175, for 36 seconds between indexing and the published snapshot,
 seven display reads answered 200 with the verified block 981174 quote while
 seven fresh reads answered 503 until the exact snapshot was published.
 
+At 23:40 UTC on 2026-12-22 the read answered 503 while blocks 981243 and 981244
+were indexed. Every display read sampled between 23:40:45 and 23:41:37 UTC was
+refused, first as `CANONICAL_INDEX_CATCHING_UP` and then as
+`CANONICAL_SUMMARY_UNAVAILABLE`; the read was working again by 23:42:17. This
+fits the close-together case above, but the stored snapshot height was not
+captured, so the cause is not confirmed.
+
 ### Wallet fallback checkpoints and reserved listing coins (2026-12-22)
 
 A wallet read (`wallet=1`) normally comes from one verified database snapshot.
@@ -821,8 +828,8 @@ coins. Code, Jobs, Pay and Permission call the same helper after their own stric
 reads. Mail sends and other Computer payments that fall back to a non-fresh
 wallet listing read now stop when the API refuses it.
 
-The Boost part reaches production through a UI release, which is a separate
-owner decision. The snapshot time-outs themselves are not fixed, so some wallet
+The Boost part reached production on 2026-12-22 in release
+`835bd2326e2c-20261222T202214Z`. The snapshot time-outs themselves are not fixed, so some wallet
 reads that returned old data now fail.
 
 With the owner's approval the API part reached the node on 2026-12-22 as an
@@ -1210,6 +1217,63 @@ object and the line is not reached; an ordinary cycle never clears it. The fix
 reaches the host with the next retention package install, which uses one place
 in the chain (18 of 64 are used). Do not install a package for this alone. This grants no installation, publication
 or deletion authority.
+
+## Boost reserved coins and Liquidity reads publication record — 2026-12-22
+
+With the owner's approval at each step, release
+`835bd2326e2c-20261222T202214Z` (commit
+`835bd2326e2cae0efcfcbcaa4468a3a4086ed116`, tree
+`15194837a7034aceb8d677a64e36d17cd69ee729`) replaced
+`6975e2c9e105-20261220T041546Z`. It carries the client part of `0e76377a`, which
+stops a payment when the reserved coins cannot be confirmed, and `835bd232`,
+which shows each Liquidity read as soon as it arrives.
+
+A build of `227e27fc` was made first and never published. `835bd232` merged
+while that release was in progress, and the owner moved the release to it. The
+unused build stays on the node.
+
+- Retention package, 19:48 to 20:32 UTC, from a plan that reported
+  `packageChain` 21 of 64 used: package
+  `583de04acb0e00049f9fef3a75148d7b176490ee2dca90ffb86404f994168036`, config
+  `f8c2d5c71f6407fb544fe922899048c2d4ef94804e424598573d4036ddb05006`, state
+  `e8f8cdad819af2344d1efa009564dd1b2472f9e64bfabe02a6b0c76c326fe7ac`, revision
+  468. 22 of 64 places are used. The package was built from `227e27fc`. The
+  preflight for `835bd232` accepted it because the packaged files are identical
+  in both commits, so no second install was needed.
+- Preflight, 20:32 to 21:10 UTC, SHA-256
+  `9bbb5342f0cabd18f1a0e88b0dd94194a2fd56e80c371f2d4c1995c774414905`. Its forecast
+  named exactly the four paths listed in the forecast section below.
+- Publication from plan
+  `1fca25fc187b584809ed01e4c9307fe487d3b5f5d6de0d3a709ebe2015cc5ba9`
+  (`forward-1`, `deploy-scratch-v1`), 22:54 to 23:33 UTC: manifest
+  `b961c0dee2b013b01efe164ec600d93c3aa3bbcb0fa1deb8a6d9c7d13fd8c2d0`, archive
+  `168fab3e037a001746124ab74656dbace98f717eaaae1b4f8459987a8fee3d76`, all prior
+  roots preserved, new rollback root
+  `proofofwork-www-pre-835bd2326e2c-20261222T202214Z`.
+- The publisher child ran 27 minutes 1 second of its 40-minute bound at 22
+  package states. It took 26 minutes 33 seconds at 21 states and 25 minutes 9
+  seconds at 18.
+- The HTTPS byte comparison finished at 23:49 UTC with 23 hostnames and 2,967
+  public files matching the archive.
+- The owner approved the rotation before the collector started. It retired the
+  three `proofofwork-ui-release-f130a5bf7ce2-20261218T212737Z.tgz` files and
+  `proofofwork-www-pre-6975e2c9e105-20261220T041546Z`, and the cycle completed
+  at revision 475 at 01:23 UTC on 2026-12-23. The live pair is now
+  `835bd2326e2c-20261222T202214Z` over `6975e2c9e105-20261220T041546Z`. A
+  listing of the backup folders taken before and after went from 105 to 101
+  entries, and those four paths were the only difference.
+
+After publication, 23 hostnames served source provenance for `835bd232`.
+`scripts/check-wallet-reservations-live.mjs`,
+`scripts/check-liquidity-surface-live.mjs` and `npm run check:release-sync`
+passed. The first release sync run refused because the local preview on port 4175
+still served the previous build; `npm run build` refreshed it. The second failed
+during the WORK floor gap described under "Display reads while a summary
+snapshot is being published".
+
+In three page loads the next Liquidity listings appeared after about 2 seconds,
+and the WORK registry balance after 11 to 14 seconds. No real payment was made,
+so the new stop before payment has not been observed in production.
 
 ## Publication forecast for the 6975e2c9e105 rollback pair — 2026-12-22
 
