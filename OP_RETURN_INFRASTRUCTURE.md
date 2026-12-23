@@ -2482,6 +2482,49 @@ marks are synchronous, never throw, and cannot change a write or a failure.
 Reading them needs one caution: `blocks.indexed_at` is the block transaction's
 start, not its commit, so it is earlier than the moment readers see the block.
 
+With the owner's approval the timing lines reached the node on 2026-12-23
+UTC in two steps through `deploy/amo-forward-activation/helper-update-node.py`,
+both from commit `3825631d`. The helper went first, because the new indexer
+does not load without it. `server/wallet-read-observation.mjs` was replaced at
+03:21:28 UTC:
+`a834b6770d76c7caaa12301c124374ec6a785c6bbb9e0cb327a55bd84324819a` became
+`85873bb9c6d8c4eeeffc9294c392fbe3bd3c1e01e7f4a3f66bf79b7218d51b98`.
+`scripts/backfill-proof-indexer.mjs` was merged from `4344aaa2` to `3825631d` at
+03:22:35 UTC: installed bytes
+`393cdf0eb16b609cfddc98de3acc52bc27b4c2dd9c985e9a3f99765af8820ef6` became the
+reviewed result
+`63aaa49c49fbff55a07745f7a7d253b8656ba796dd6159d744f43607d625034e`.
+Both completed without a restore.
+The receipts are `after-block-timing-helper-20261223T030000Z.json` and
+`after-block-timing-indexer-merge-20261223T030000Z.json` in
+`/var/lib/proofofwork/amo-forward-settings/`; the times in their names are
+labels, not start times.
+
+One refresh of the accepted overlay list covered both files, 106
+overlays before and after, to manifest
+`242cb7c14bd2117530d907bd8c2b75a10ea42507cb4e63bef84d769083f0abd7`, with
+evidence in
+`/data/proofofwork-release-backups/node-after-block-timing-receipts-20261223`.
+The runtime archive that followed has SHA-256
+`5d8ba82397d1b80bab66661377ac1fea77d0a143ef29da7a14b1706c3b77b4ae`, and release
+health verified 32 of 32 archives. The WORK floor display, wallet reservation,
+ledger and mail checks passed. The marketplace check failed twice while blocks
+981265 to 981267 were landing, once on its 10-second lookup limit and once on a
+wallet read that stayed unavailable for about 50 seconds after the last snapshot
+was published, and passed on a third run. That wallet read was not traced.
+
+To remove the timing lines, roll back the indexer only. The helper then holds one
+unused export. Removing the helper under the new indexer would stop indexing.
+
+The first timed block was 981265, published, with a total of 78,538 ms: startup
+177, block-read 4,826, block-rows 3,914, credit-balances 11,480, block-commit 27,
+scan-finish 76, repairs 1,400, checks-before-build 9,459, build 34,878,
+checks-after-build 6,371, store 2,004 and prune 3,925. One block shows the line
+works; it is not a typical timing.
+
+This install does not include the new-block priority described next, which was
+merged later and was not on the node when this was recorded.
+
 A new block takes priority over two kinds of work that it makes obsolete. While
 the best-effort pending scan runs, the worker polls Core once a second. When Core
 extends the confirmed checkpoint, the worker stops the scan, defers the cycle
