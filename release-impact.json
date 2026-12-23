@@ -1,36 +1,67 @@
 {
   "format": "pow-upgrade-impact-v1",
-  "upgrade": "liquidity-progressive-reads",
-  "liveCheck": "scripts/check-liquidity-surface-live.mjs",
+  "upgrade": "work-floor-display-two-block-gap",
+  "liveCheck": "scripts/check-work-floor-display-live.mjs",
   "ciTests": [
     "scripts/check-upgrade-impact.test.mjs",
-    "src/features/liquidity/liquidityRanking.test.mjs",
-    "scripts/check-seo-metadata.test.mjs",
-    "scripts/check-current-growth.test.mjs"
+    "server/work-floor-response.test.mjs",
+    "scripts/check-marketplace-read-budget.test.mjs",
+    "scripts/check-summary-transition-freshness.test.mjs"
   ],
   "reviews": [
+    {
+      "targets": [
+        "api"
+      ],
+      "disposition": "affected",
+      "reason": "The display-only WORK floor view may use a stored snapshot up to two blocks behind the Bitcoin Core tip, with the index at the tip or still catching up. It was one block, and only with the index at the tip. The snapshot must be eligible, hash-bound and no newer than the index; the display reader still binds it to Bitcoin Core and labels it last-good. Fresh reads and every other summary route keep their gates and their bound.",
+      "evidence": [
+        "server/work-floor-response.test.mjs",
+        "scripts/check-live-data-contract.mjs",
+        "server/proof-api.mjs"
+      ]
+    },
+    {
+      "targets": [
+        "wallet",
+        "work",
+        "token",
+        "computer",
+        "nft"
+      ],
+      "disposition": "affected",
+      "reason": "No client code changes. These views already accept a last-good display quote and name its verified block. They now also receive one when a second block lands before the first is summarized, instead of a 503. Action readiness keeps its separate fresh read.",
+      "evidence": [
+        "src/App.tsx",
+        "scripts/check-ui-contract.mjs",
+        "scripts/check-marketplace-read-budget.test.mjs",
+        "scripts/check-work-floor-display-live.mjs"
+      ]
+    },
     {
       "targets": [
         "liquidity"
       ],
       "disposition": "affected",
-      "reason": "Each read is shown as soon as it settles instead of after the slowest one. Registry balances start after the buy-back addresses' balances and activity, with the WORK registry last. The endpoints, validation, ranking, units and refresh interval are unchanged. Unavailable reads are still stated and never shown as zero, and a cancelled cycle changes nothing.",
+      "reason": "No client code changes. Liquidity reads the same display view for its floor reference, which can now be up to two blocks old instead of unavailable. It does not label the quote last-good, which was already true at one block. The surface signs nothing with it.",
       "evidence": [
-        "src/features/liquidity/LiquidityRoot.tsx",
-        "tests/browser/liquidity.spec.mjs",
-        "src/features/liquidity/liquidityRanking.test.mjs",
+        "src/features/liquidity/liquidityApi.ts",
         "scripts/check-liquidity-surface-live.mjs"
       ]
     },
     {
       "targets": [
-        "api"
+        "wire",
+        "indexer",
+        "backfill-reorg",
+        "local-signing"
       ],
       "disposition": "compatible",
-      "reason": "No server code or route changes. The page sends the same address, AMO browse and WORK floor requests, with fewer address reads in flight at once.",
+      "reason": "No encoding, scan, snapshot build, replay or signing path changes. A snapshot whose hash no longer matches Bitcoin Core at its height is still refused after admission, so a reorg cannot surface a stale quote. Preparation and broadcast use fresh reads, which the new condition never admits.",
       "evidence": [
-        "src/features/liquidity/liquidityApi.ts",
-        "tests/browser/liquidity.spec.mjs"
+        "server/work-floor-response.test.mjs",
+        "scripts/check-index-recovery-behavior.mjs",
+        "server/work-amo-v8-metadata-readiness.test.mjs"
       ]
     },
     {
@@ -39,71 +70,73 @@
         "accounting"
       ],
       "disposition": "compatible",
-      "reason": "Liquidity stays a read-only view owned by AMO with no value lane. No metric, model input or total changes.",
+      "reason": "The quote is the previously published verified floor. No value, fee, supply or model input is computed or stored, and Growth summary reads keep the exact snapshot gate.",
       "evidence": [
+        "server/work-floor-response.test.mjs",
         "scripts/check-current-growth.test.mjs",
-        "src/features/liquidity/liquidityRanking.test.mjs"
+        "scripts/check-work-floor-display-live.mjs"
       ]
     },
     {
       "targets": [
-        "landing"
-      ],
-      "disposition": "compatible",
-      "reason": "The product catalog, navigation, metadata and Liquidity's route are unchanged.",
-      "evidence": [
-        "scripts/check-ui-contract.mjs",
-        "scripts/check-seo-metadata.test.mjs"
-      ]
-    },
-    {
-      "targets": [
-        "local-signing",
-        "wire",
-        "indexer",
-        "backfill-reorg",
-        "compatibility"
-      ],
-      "disposition": "compatible",
-      "reason": "The change is display order inside one read-only page. No record, encoding, scan, replay, signing or stored data changes, and it works with the current node.",
-      "evidence": [
-        "src/features/liquidity/LiquidityRoot.tsx",
-        "scripts/check-ui-contract.mjs"
-      ]
-    },
-    {
-      "targets": [
-        "wallet",
-        "token",
-        "work",
-        "computer",
-        "nft",
-        "boost",
-        "publish",
-        "code",
-        "jobs",
-        "permission",
-        "pay",
-        "mail",
         "marketplace",
+        "mail"
+      ],
+      "disposition": "compatible",
+      "reason": "AMO browsing uses its own verified snapshot and AMO settlement and Mail WORK attachments use fresh admission reads. Marketplace summary fresh reads stay closed in the gap, which the gate test asserts.",
+      "evidence": [
+        "server/work-floor-response.test.mjs",
+        "scripts/check-marketplace-read-budget.test.mjs"
+      ]
+    },
+    {
+      "targets": [
         "activity",
         "search",
         "notifications",
         "files",
-        "desktop",
+        "desktop"
+      ],
+      "disposition": "compatible",
+      "reason": "Log, Search, notifications and file reads do not use the display floor view, and their gates are unchanged.",
+      "evidence": [
+        "scripts/check-live-data-contract.mjs",
+        "scripts/check-index-recovery-behavior.mjs"
+      ]
+    },
+    {
+      "targets": [
+        "landing",
         "id",
         "dns",
         "browser",
         "pages",
+        "permission",
+        "boost",
+        "publish",
+        "code",
+        "jobs",
+        "pay",
         "infinity",
         "inception"
       ],
       "disposition": "compatible",
-      "reason": "No code used by these surfaces changes. Liquidity has no Computer workspace, and the shared visible read loop and API client are unchanged.",
+      "reason": "No route, link, metadata, catalog or read used by these surfaces changes. The new condition applies only to the explicit display view of the WORK floor endpoint.",
       "evidence": [
-        "src/features/liquidity/LiquidityRoot.tsx",
-        "scripts/check-client-read-containment.mjs",
+        "server/work-floor-response.test.mjs",
         "scripts/check-ui-contract.mjs"
+      ]
+    },
+    {
+      "targets": [
+        "compatibility"
+      ],
+      "disposition": "compatible",
+      "reason": "The response contract is unchanged: last-good was already a documented value of the display provenance, and existing clients validate it. An older node keeps answering 503 in the gap and clients retain their existing handling.",
+      "evidence": [
+        "server/work-floor-response.test.mjs",
+        "src/App.tsx",
+        "scripts/check-live-data-contract.mjs"
       ]
     }
   ]
