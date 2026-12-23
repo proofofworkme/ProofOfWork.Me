@@ -6902,6 +6902,45 @@ audit uses that commitment instead of hashing the same state again; otherwise it
 hashes it as before. Every predicate, fence, time limit and the 30-second cache
 lifetime are unchanged.
 
+With the owner's approval this change reached the node on 2026-12-23 UTC, from
+commit `b0953821`, through `deploy/amo-forward-activation/helper-update-node.py`.
+`server/db/proof-index-reader.mjs` was merged from `3874b7d4` to `b0953821` at
+18:56:28 UTC with one gateway, API and worker restart, and needed no restore:
+`b64c3e315459996c049a7112eaa15e90f33ef818d04bc8dff793b257302a2850` became
+`6249e45454b7995cbef7e8ec059556604d3aff9345cf5fc69faa3d4144639542`. The receipt is
+`readiness-read-cost-reader-20261223T200000Z.json` in
+`/var/lib/proofofwork/amo-forward-settings/`; the time in its name is a label.
+`proofofwork-api-summary-build` was not restarted and still runs the earlier
+reader, whose verdicts are the same.
+
+The accepted overlay list was refreshed for this one file, 106 overlays before
+and after, to manifest
+`880bf2abe8d0df6ab2b7249801f3563294ffc1b05f8e7152c88c4b046bd176cb`, with evidence
+in `/data/proofofwork-release-backups/node-readiness-read-cost-receipts-20261223`.
+The runtime archive that followed has SHA-256
+`ccb4894f8deb313c5c68a9829d1a01b4e71f95e744aa8b95246128d4f991378c`, and release
+health verified 34 of 34 archives. The WORK floor display, wallet reservation,
+marketplace, mail and ledger checks all passed after the install. The install
+tool did not change, so earlier rollback commands still run. Roll this file back
+before the shared token-state change to the same file.
+
+Timings from the API log, six hours before against the first 62 minutes after
+(ms):
+
+| Phase | Before: runs, median, p90, max | After: runs, median, p90, max |
+| --- | --- | --- |
+| `full-audit-execution` | 664, 4,101, 5,653, 14,476 | 113, 3,039, 3,480, 5,881 |
+| `full-audit-queue-wait` | 674, 0, 3,193, 10,981 | 112, 0, 1,702, 3,089 |
+| `snapshot-assembly` | 933, 3,475, 7,263, 22,318 | 167, 2,915, 4,489, 11,559 |
+
+The summary route check did not fail less often: 4 of 12 checks failed in that
+hour, against 24 of 72 in the six hours before. Two were 503s while blocks 981340
+and 981341 were being indexed. The other two were Marketplace answers of 10,569
+and 14,480 ms, over the 10,000 ms limit, away from a block. Median route times
+were 5,704 ms for WORK (7,790 before) and 7,331 ms for Marketplace (7,963
+before). Twelve checks are too few to measure a change in the failure rate, but
+the audit was not the only cause of these failures.
+
 Deployment sequence:
 
 1. Build and test the exact release with every V7/V8 pin empty and both gates
