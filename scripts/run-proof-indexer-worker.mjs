@@ -385,6 +385,9 @@ const CHILD_LINE_BUFFER_CHARS = 16_384;
 const CHILD_ERROR_MAX_CHARS = 4_096;
 const CHILD_STOP_GRACE_MS = 5_000;
 const PENDING_CHILD_STOP_GRACE_MS = 1_000;
+// A new block may stop the pending scan, but only this many times in a row, so
+// a run of close blocks cannot keep the pending scan from ever finishing.
+export const MAX_CONSECUTIVE_PENDING_INTERRUPTS = 2;
 export const CANONICAL_TX_CONTENT_FAILURE_CODE =
   "POW_CANONICAL_TX_CONTENT_INVARIANT";
 export const CANONICAL_TX_CONTENT_FAILURE_CLASS =
@@ -402,6 +405,7 @@ export function createWorkerRuntime(network = NETWORK) {
     childStopTimer: null,
     network: String(network ?? ""),
     noProgress: null,
+    pendingInterrupts: 0,
     stopping: false,
     wakeSleep: null,
     workPrecision: null,
@@ -2219,6 +2223,47 @@ async function throwIfWorkerCoreTipAdvanced(
   if (retainedHash === before.blockHash) {
     throw workerCoreTipAdvancedError(before, after, phase);
   }
+}
+
+// Resolves with the ordinary tip-advance error once Core extends the given
+// checkpoint, or null when stopped. A replaced checkpoint (a reorg) or a failed
+// poll never resolves it: those keep their existing guarded paths.
+export async function watchWorkerCoreTipAdvance(
+  checkpointValue,
+  signal,
+  {
+    pollMs = IDLE_TIP_POLL_MS,
+    readTip = readWorkerCoreWakeTip,
+    assertNotAdvanced = throwIfWorkerCoreTipAdvanced,
+  } = {},
+) {
+  const checkpoint = normalizedCheckpoint(checkpointValue);
+  const before = {
+    blockHash: checkpoint.checkpointHash,
+    height: checkpoint.checkpointHeight,
+  };
+  while (!signal.aborted) {
+    await new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", done);
+        resolve();
+      };
+      const timer = setTimeout(done, pollMs);
+      signal.addEventListener("abort", done, { once: true });
+    });
+    if (signal.aborted) {
+      break;
+    }
+    try {
+      await assertNotAdvanced(before, await readTip(), "pending-scan");
+    } catch (error) {
+      if (workerCoreTipAdvanceFromError(error)) {
+        return error;
+      }
+    }
+  }
+  return null;
 }
 
 async function assertWorkerPendingCheckpointCoversCoreTip(progress) {
@@ -5336,12 +5381,16 @@ export function runScript(
   envOverrides = {},
   {
     forceKillGraceMs = CHILD_STOP_GRACE_MS,
+    interruptSignal = null,
     runtime = null,
     timeoutMs = BACKFILL_CHILD_TIMEOUT_MS,
   } = {},
 ) {
   if (runtime?.stopping) {
     return Promise.reject(workerStoppingError());
+  }
+  if (interruptSignal?.aborted) {
+    return Promise.reject(interruptSignal.reason);
   }
   return new Promise((resolve, reject) => {
     let timedOut = false;
@@ -5374,11 +5423,25 @@ export function runScript(
     if (runtime) {
       runtime.activeChild = child;
     }
+    const onInterrupt = () => {
+      if (childClose || timedOut) {
+        return;
+      }
+      child.kill("SIGTERM");
+      clearTimeout(forceKillTimer);
+      forceKillTimer = setTimeout(
+        () => child.kill("SIGKILL"),
+        forceKillAfterMs,
+      );
+      forceKillTimer.unref?.();
+    };
+    interruptSignal?.addEventListener("abort", onInterrupt, { once: true });
     const finish = (callback, value) => {
       if (settled) {
         return;
       }
       settled = true;
+      interruptSignal?.removeEventListener("abort", onInterrupt);
       clearTimeout(timeout);
       clearTimeout(forceKillTimer);
       if (runtime?.activeChild === child) {
@@ -5423,6 +5486,10 @@ export function runScript(
       }
       if (code === 0) {
         finish(resolve);
+        return;
+      }
+      if (interruptSignal?.aborted && signal) {
+        finish(reject, interruptSignal.reason);
         return;
       }
       const error = new Error(
@@ -5491,17 +5558,38 @@ export async function runBestEffortPendingBackfill(
   runtime,
   {
     args = [],
+    checkpoint = null,
     forceKillGraceMs = PENDING_CHILD_STOP_GRACE_MS,
     scriptName = "backfill-proof-indexer.mjs",
     timeoutMs = PENDING_BACKFILL_CHILD_TIMEOUT_MS,
+    watchTipAdvance = watchWorkerCoreTipAdvance,
   } = {},
 ) {
+  const interrupt = new AbortController();
+  const watch = new AbortController();
+  const interruptible =
+    checkpoint !== null &&
+    (runtime?.pendingInterrupts ?? 0) < MAX_CONSECUTIVE_PENDING_INTERRUPTS;
+  void Promise.resolve(
+    interruptible ? watchTipAdvance(checkpoint, watch.signal) : null,
+  ).then(
+    (advance) => {
+      if (advance) {
+        interrupt.abort(advance);
+      }
+    },
+    () => {},
+  );
   try {
     await runScript(scriptName, args, envOverrides, {
       forceKillGraceMs,
+      interruptSignal: interrupt.signal,
       runtime,
       timeoutMs,
     });
+    if (runtime) {
+      runtime.pendingInterrupts = 0;
+    }
     return {
       attempted: true,
       error: null,
@@ -5512,12 +5600,23 @@ export async function runBestEffortPendingBackfill(
     if (runtime?.stopping || error?.code === "POW_INDEX_WORKER_STOPPING") {
       throw workerStoppingError();
     }
+    const interrupted = Boolean(workerCoreTipAdvanceFromError(error));
+    if (runtime) {
+      runtime.pendingInterrupts = interrupted
+        ? (runtime.pendingInterrupts ?? 0) + 1
+        : 0;
+    }
+    if (interrupted) {
+      throw error;
+    }
     return {
       attempted: true,
       error: cappedChildError(error?.message ?? error),
       ok: false,
       timedOut: error?.code === "POW_INDEX_CHILD_TIMEOUT",
     };
+  } finally {
+    watch.abort();
   }
 }
 
@@ -6629,6 +6728,7 @@ async function runCycle(pool, lastSuccess, runtime) {
       pendingBackfill = await runBestEffortPendingBackfill(
         backfillEnv,
         runtime,
+        { checkpoint: canonicalProgress },
       );
       if (!pendingBackfill.ok) {
         console.error(

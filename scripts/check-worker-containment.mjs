@@ -270,6 +270,10 @@ if (fixtureMode === "poison-exit") {
     process.exit(0);
   });
   await delay(2_147_483_647);
+} else if (fixtureMode === "plain-wait") {
+  // No SIGTERM handler, like the real indexer child.
+  setInterval(() => {}, 1_000);
+  await delay(2_147_483_647);
 } else if (fixtureMode === "ignore-term") {
   setInterval(() => {}, 1_000);
   process.on("SIGTERM", () => {});

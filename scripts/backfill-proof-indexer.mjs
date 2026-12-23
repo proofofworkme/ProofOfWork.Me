@@ -3817,6 +3817,9 @@ async function readJson(requestedUrl, options = {}) {
       ? Math.max(1, Number(options.timeoutMs))
       : REQUEST_TIMEOUT_MS;
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
+    const signal = options.signal
+      ? AbortSignal.any([controller.signal, options.signal])
+      : controller.signal;
     try {
       const internalVerifier = url.pathname.startsWith("/api/v1/internal/");
       const loopbackApi = ["127.0.0.1", "::1", "[::1]", "localhost"].includes(
@@ -3847,7 +3850,7 @@ async function readJson(requestedUrl, options = {}) {
           allowNotFound: options.allowNotFound,
           headers,
           maxBytes: CANONICAL_SUMMARY_RESPONSE_MAX_BYTES,
-          signal: controller.signal,
+          signal,
         });
         return assertInternalReplayVerifierResponseBinding(payload, url);
       }
@@ -3857,7 +3860,7 @@ async function readJson(requestedUrl, options = {}) {
           : { body: JSON.stringify(options.body) }),
         headers: Object.keys(headers).length > 0 ? headers : undefined,
         method: options.method ?? "GET",
-        signal: controller.signal,
+        signal,
       });
       if (response.status === 404 && options.allowNotFound === true) {
         return assertInternalReplayVerifierResponseBinding({ items: [] }, url);
@@ -20099,6 +20102,45 @@ async function lockCanonicalSummaryPublicationCheckpoint(client, height, blockHa
   }
 }
 
+// The summary API refuses a live build whose Core tip moved while it ran. This
+// notices the move first, so the caller can stop waiting for that refusal. Only
+// an extension of the exact indexed block counts; a reorg or a failed poll
+// leaves the build to its own final check.
+function watchForNextBlock(
+  { blockHash, height },
+  { pollMs = 1_000, rpc = bitcoinRpc } = {},
+) {
+  const controller = new AbortController();
+  let stopped = false;
+  let timer = null;
+  const poll = async () => {
+    try {
+      if (Number(await rpc("getblockcount")) > height) {
+        const retained = String(await rpc("getblockhash", [height]))
+          .trim()
+          .toLowerCase();
+        if (!stopped && retained === blockHash) {
+          stopped = true;
+          controller.abort();
+        }
+      }
+    } catch {
+      // The build's own checkpoint fence still decides.
+    }
+    if (!stopped) {
+      timer = setTimeout(poll, pollMs);
+    }
+  };
+  timer = setTimeout(poll, pollMs);
+  return {
+    signal: controller.signal,
+    stop() {
+      stopped = true;
+      clearTimeout(timer);
+    },
+  };
+}
+
 async function storeCanonicalSummarySnapshot(client, options = {}) {
   const latestCheckpoint = await latestBlockScanCheckpoint(client, {
     useStoredCheckpoint: true,
@@ -20254,6 +20296,7 @@ async function storeCanonicalSummarySnapshot(client, options = {}) {
   }
 
   let canonicalBundle;
+  let nextBlockWatch = null;
   try {
     const canonicalSummaryUrl = unpagedEndpoint(
       "/api/v1/internal/canonical-summary",
@@ -20274,17 +20317,32 @@ async function storeCanonicalSummarySnapshot(client, options = {}) {
       canonicalSummaryUrl.searchParams.set("pendingLogHash", currentPublicLogFingerprint.pendingHash);
     }
     options.timing?.mark("checks-before-build");
+    nextBlockWatch = checkpointRequired
+      ? null
+      : options.watchForNextBlock?.({
+          blockHash: latestIndexedThroughBlockHash,
+          height: latestIndexedHeight,
+        }) ?? null;
     canonicalBundle = await readJson(
       canonicalSummaryUrl,
       {
         retries: 0,
+        signal: nextBlockWatch?.signal,
         summaryBuild: true,
         timeoutMs: CANONICAL_SUMMARY_REFRESH_TIMEOUT_MS,
       },
     );
     options.timing?.mark("build");
-  } catch (error) {
+  } catch (buildError) {
     options.timing?.mark("build");
+    const error = nextBlockWatch?.signal.aborted
+      ? Object.assign(
+          new Error(
+            "Stopped waiting for a summary build: its block is not exactly at the Bitcoin Core tip.",
+          ),
+          { statusCode: 503 },
+        )
+      : buildError;
     const notAtTip = canonicalSummaryRefreshNotAtTip(error);
     const catchupDependency =
       canonicalSummaryRefreshCatchupDependency(error);
@@ -20350,6 +20408,8 @@ async function storeCanonicalSummarySnapshot(client, options = {}) {
       skipped: true,
       snapshotId: previousPayload.snapshotId ?? null,
     };
+  } finally {
+    nextBlockWatch?.stop();
   }
   const ledger = objectPayload(canonicalBundle?.ledger);
   if (priorPendingSnapshotId) {
@@ -39912,6 +39972,7 @@ try {
                   requiredCheckpoint: canonicalSummaryRequiredCheckpoint,
                   refreshPendingLog: CANONICAL_SUMMARY_ONLY_BACKFILL && Boolean(canonicalSummaryRequiredCheckpoint),
                   timing: afterBlockTiming,
+                  watchForNextBlock,
                 })
               : null;
           if (canonicalSummarySnapshot?.skipped === false) {

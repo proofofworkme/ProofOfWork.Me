@@ -2482,6 +2482,20 @@ marks are synchronous, never throw, and cannot change a write or a failure.
 Reading them needs one caution: `blocks.indexed_at` is the block transaction's
 start, not its commit, so it is earlier than the moment readers see the block.
 
+A new block takes priority over two kinds of work that it makes obsolete. While
+the best-effort pending scan runs, the worker polls Core once a second. When Core
+extends the confirmed checkpoint, the worker stops the scan, defers the cycle
+through its existing tip-advance path and indexes the block. A stopped scan is
+not a failure: its open transaction rolls back, as it does when the service
+stops. At most two scans in a row can be stopped this way, so close blocks
+cannot keep the pending scan from finishing. While a live summary build runs,
+the indexer watches Core the same way and stops waiting once the block it is
+summarizing has a successor. The API would refuse that build at its final
+checkpoint check: over 137 blocks on 2026-12-22 all 16 such builds were refused,
+a median of 14 seconds after the new block arrived. The API may still finish the
+abandoned build. A reorg, a failed poll or an exact-checkpoint build changes
+nothing here. The confirmed scan itself is never stopped.
+
 The shared JSON writer in `server/http/responses.mjs` never sets headers on a
 response that has already started, ended or been destroyed. An error raised
 after a response began, such as a canonical summary stream whose indexer
