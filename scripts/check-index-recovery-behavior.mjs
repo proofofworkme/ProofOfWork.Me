@@ -44459,6 +44459,13 @@ check("complete canonical token replay publishes conserved balances", async () =
       if (text.includes("sum(confirmed_balance)")) {
         return { rows: [{ confirmed_supply: "10", token_id: tokenId }] };
       }
+      if (text.includes("AS stored_confirmed")) {
+        return { rows: [
+          { address: "alice", stored_confirmed: "10", stored_pending: "0", token_id: tokenId },
+          { address: "carol", stored_confirmed: "2", stored_pending: "0", token_id: tokenId },
+          { address: "erin", stored_confirmed: "1", stored_pending: "0", token_id: tokenId },
+        ] };
+      }
       writes.push({ params: Array.from(params ?? []), sql: text });
       return { rows: [] };
     },
@@ -44468,13 +44475,18 @@ check("complete canonical token replay publishes conserved balances", async () =
   const inserts = writes.filter((write) =>
     write.sql.includes("INSERT INTO proof_indexer.credit_balances"),
   );
-  assert.equal(writes.filter((write) => write.sql.includes("DELETE FROM")).length, 1);
+  const deletes = writes.filter((write) => write.sql.includes("DELETE FROM"));
+  assert.equal(deletes.length, 1);
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(deletes[0].params)),
+    ["livenet", [tokenId, tokenId], ["alice", "erin"]],
+    "only a changed and a vanished balance leave the table",
+  );
   assert.deepEqual(
     inserts.map((write) => [write.params[2], write.params[3]]),
     [
       ["alice", "5"],
       ["bob", "3"],
-      ["carol", "2"],
     ],
   );
 });
@@ -44711,6 +44723,9 @@ check("scoped canonical token replay preserves pending deltas", async () => {
             }],
           };
         }
+        if (text.includes("AS stored_confirmed")) {
+          return { rows: [{ address: "alice", stored_confirmed: "10", stored_pending: "-2", token_id: tokenId }] };
+        }
         writes.push({ params: Array.from(params), sql: text });
         return { rows: [] };
       },
@@ -44730,7 +44745,7 @@ check("scoped canonical token replay preserves pending deltas", async () => {
   );
   assert.equal(
     JSON.stringify(deleteWrite?.params),
-    JSON.stringify(["livenet", [tokenId]]),
+    JSON.stringify(["livenet", [tokenId], ["alice"]]),
   );
   const aliceInsert = writes.find(
     (write) =>
@@ -44792,6 +44807,9 @@ check("stored supply can decrease only in the explicit scoped INCB repair", asyn
         return {
           rows: [{ confirmed_supply: "20", token_id: tokenId }],
         };
+      }
+      if (text.includes("AS stored_confirmed")) {
+        return { rows: [{ address: "alice", stored_confirmed: "20", stored_pending: "0", token_id: tokenId }] };
       }
       writes.push({ params: Array.from(params), sql: text });
       return { rows: [] };

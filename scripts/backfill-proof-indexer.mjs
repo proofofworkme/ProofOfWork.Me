@@ -8829,15 +8829,92 @@ async function seedCanonicalBondDefinition(client, bondTag, options = {}) {
   return true;
 }
 
-async function verifiedWorkBatchFamilyEventIds(client, rows) {
+async function verifiedWorkBatchFamilyEventIds(client, rows, evidence = null) {
   const mailBatchRows = rows.filter(row =>
     row.payload?.transferVersion === "mailbatch1" || row.payload?.amountVersion === "mailbatch1" ||
     String(row.payload?.payload ?? "").startsWith("pwt1:mailbatch1:"));
   const mailBatchRowSet = new Set(mailBatchRows);
   return new Set([
-    ...await verifiedWorkBatchEventIds(client, rows.filter(row => !mailBatchRowSet.has(row)), NETWORK),
-    ...await verifiedWorkMailBatchEventIds(client, mailBatchRows, NETWORK),
+    ...await verifiedWorkBatchEventIds(client, rows.filter(row => !mailBatchRowSet.has(row)), NETWORK, evidence?.batch),
+    ...await verifiedWorkMailBatchEventIds(client, mailBatchRows, NETWORK, evidence?.mail),
   ]);
+}
+
+// Names the exact stored version of every row the batch evidence is read from.
+// Any later insert, update or delete of one of them changes the digest. The
+// chunked transition frames behind a row are bound to it by its own hash.
+async function workBatchEvidenceVersion(queryable, parentIds) {
+  const { rows } = await queryable.query(`
+    /* work_batch_evidence_version */
+    WITH parent AS MATERIALIZED (
+      SELECT network, txid, block_height FROM proof_indexer.events
+      WHERE network = $1 AND event_id = ANY($2::bigint[])
+    ), family_tx AS (SELECT DISTINCT network, txid FROM parent
+    ), family_block AS (SELECT DISTINCT network, block_height FROM parent
+    ), version(entry) AS (
+      SELECT concat_ws(':', 'event', e.event_id, e.xmin, e.ctid)
+      FROM family_tx f JOIN proof_indexer.events e ON e.network = f.network AND e.txid = f.txid
+      UNION ALL
+      SELECT concat_ws(':', 'transaction', tx.txid, tx.xmin, tx.ctid)
+      FROM family_tx f JOIN proof_indexer.transactions tx ON tx.network = f.network AND tx.txid = f.txid
+      UNION ALL
+      SELECT concat_ws(':', 'block', b.height, b.block_hash, b.xmin, b.ctid)
+      FROM family_block f JOIN proof_indexer.blocks b ON b.network = f.network AND b.height = f.block_height
+      UNION ALL
+      SELECT concat_ws(':', 'transition', t.block_height, t.block_hash, t.xmin, t.ctid)
+      FROM family_block f JOIN proof_indexer.work_amo_block_transitions t
+        ON t.network = f.network AND t.block_height = f.block_height
+    )
+    SELECT encode(sha256(convert_to(COALESCE(string_agg(entry, ',' ORDER BY entry COLLATE "C"), ''), 'UTF8')), 'hex') AS version
+    FROM version
+  `, [NETWORK, parentIds]);
+  const version = rows.length === 1 ? String(rows[0].version ?? "") : "";
+  if (!/^[0-9a-f]{64}$/u.test(version)) {
+    throw new Error("WORK batch evidence version is unavailable.");
+  }
+  return version;
+}
+
+// Reads and qualifies every confirmed batch family while the next block is
+// still being fetched, on the pool's idle connections. This only saves time:
+// it never rejects, and the block transaction uses the result only when every
+// source row is still the same version. Otherwise it reads them all itself.
+async function readWorkBatchEvidenceEarly(pool) {
+  const started = performance.now();
+  try {
+    const { rows } = await pool.query(`
+      /* work_batch_early_parents */
+      SELECT event_id, kind, payload
+      FROM proof_indexer.events
+      WHERE network = $1 AND protocol = 'pwt1' AND kind = 'token-transfer-batch'
+        AND status = 'confirmed' AND valid = true
+      ORDER BY event_id
+    `, [NETWORK]);
+    if (!rows.length) return null;
+    const parentIds = rows.map((row) => Number(row.event_id));
+    // The version is taken first, so a change during the read is also caught.
+    const version = await workBatchEvidenceVersion(pool, parentIds);
+    const evidence = { batch: new Map(), mail: new Map(), parentIds, version };
+    await verifiedWorkBatchFamilyEventIds(pool, rows, evidence);
+    evidence.readMs = Math.round(performance.now() - started);
+    return evidence;
+  } catch (error) {
+    console.error(JSON.stringify({
+      phase: "work-batch-early-read", used: false, reason: "read-failed",
+      error: String(error?.message ?? error),
+    }));
+    return null;
+  }
+}
+
+async function currentWorkBatchEvidence(client, evidence) {
+  const used =
+    await workBatchEvidenceVersion(client, evidence.parentIds) === evidence.version;
+  console.log(JSON.stringify({
+    phase: "work-batch-early-read", used, families: evidence.parentIds.length,
+    readMs: evidence.readMs, ...(used ? {} : { reason: "rows-changed" }),
+  }));
+  return used ? evidence : null;
 }
 
 async function rebuildConfirmedCreditBalancesFromCanonicalEvents(
@@ -9156,7 +9233,13 @@ async function rebuildConfirmedCreditBalancesFromCanonicalEvents(
   );
   // Qualify the complete recipient set even when every child of a parent is
   // missing; the parent itself never applies a second credit balance delta.
-  const verifiedBatchEvents = await verifiedWorkBatchFamilyEventIds(client, eventsResult.rows);
+  const verifiedBatchEvents = await verifiedWorkBatchFamilyEventIds(
+    client,
+    eventsResult.rows,
+    options.workBatchEvidence
+      ? await currentWorkBatchEvidence(client, options.workBatchEvidence)
+      : null,
+  );
   eventsResult.rows = eventsResult.rows.filter(row => row.kind !== "token-transfer-batch");
   const existingResult = await client.query(
     `
@@ -9634,16 +9717,12 @@ async function rebuildConfirmedCreditBalancesFromCanonicalEvents(
   if (replayedTokenIds.length === 0) {
     return { holders: 0, tokens: 0 };
   }
-  await client.query(
-    `
-      DELETE FROM proof_indexer.credit_balances
-      WHERE network = $1
-        AND token_id = ANY($2::text[])
-    `,
-    [NETWORK, replayedTokenIds],
-  );
+  // The replay above always recomputes every balance and proves the supply.
+  // Only rows that differ from it are written, so updated_at is the time a
+  // balance last changed.
+  const balanceKey = (tokenId, address) => `${tokenId}:${address}`;
+  const replayedBalances = new Map();
   let holders = 0;
-  const insertedBalanceKeys = new Set();
   for (const tokenId of replayedTokenIds) {
     const balances = balancesByToken.get(tokenId);
     for (const [address, balance] of [...balances.entries()].sort((left, right) =>
@@ -9652,40 +9731,77 @@ async function rebuildConfirmedCreditBalancesFromCanonicalEvents(
       if (balance === 0n) {
         continue;
       }
-      await client.query(
-        `
-          INSERT INTO proof_indexer.credit_balances (
-            network,
-            token_id,
-            address,
-            confirmed_balance,
-            pending_delta,
-            updated_at
-          )
-          VALUES ($1, $2, $3, $4, $5, now())
-        `,
-        [
-          NETWORK,
-          tokenId,
-          address,
-          balance.toString(),
-          (
-            pendingDeltas.get(`${tokenId}:${address}`) ?? 0n
-          ).toString(),
-        ],
-      );
-      insertedBalanceKeys.add(`${tokenId}:${address}`);
+      const key = balanceKey(tokenId, address);
+      replayedBalances.set(key, {
+        address,
+        confirmed: balance.toString(),
+        pending: (pendingDeltas.get(key) ?? 0n).toString(),
+        tokenId,
+      });
       holders += 1;
     }
   }
   for (const [key, pendingDelta] of pendingDeltas) {
-    if (pendingDelta === 0n || insertedBalanceKeys.has(key)) {
+    if (pendingDelta === 0n || replayedBalances.has(key)) {
       continue;
     }
     const separator = key.indexOf(":");
     const tokenId = key.slice(0, separator);
     const address = key.slice(separator + 1);
     if (!replayedTokenIds.includes(tokenId) || !address) {
+      continue;
+    }
+    replayedBalances.set(key, {
+      address,
+      confirmed: "0",
+      pending: pendingDelta.toString(),
+      tokenId,
+    });
+  }
+  const storedResult = await client.query(
+    `
+      SELECT token_id, address,
+        confirmed_balance::text AS stored_confirmed,
+        pending_delta::text AS stored_pending
+      FROM proof_indexer.credit_balances
+      WHERE network = $1
+        AND token_id = ANY($2::text[])
+    `,
+    [NETWORK, replayedTokenIds],
+  );
+  const unchanged = new Set();
+  const outdated = [];
+  for (const row of storedResult.rows) {
+    const key = balanceKey(row.token_id, row.address);
+    const replayed = replayedBalances.get(key);
+    if (
+      replayed &&
+      replayed.confirmed === row.stored_confirmed &&
+      replayed.pending === row.stored_pending
+    ) {
+      unchanged.add(key);
+    } else {
+      outdated.push(row);
+    }
+  }
+  if (outdated.length > 0) {
+    await client.query(
+      `
+        DELETE FROM proof_indexer.credit_balances
+        WHERE network = $1
+          AND (token_id, address) IN (
+            SELECT * FROM unnest($2::text[], $3::text[])
+          )
+      `,
+      [
+        NETWORK,
+        outdated.map((row) => row.token_id),
+        outdated.map((row) => row.address),
+      ],
+    );
+  }
+  for (const [key, balance] of replayedBalances) {
+    if (unchanged.has(key)) {
       continue;
     }
     await client.query(
@@ -9698,9 +9814,15 @@ async function rebuildConfirmedCreditBalancesFromCanonicalEvents(
           pending_delta,
           updated_at
         )
-        VALUES ($1, $2, $3, 0, $4, now())
+        VALUES ($1, $2, $3, $4, $5, now())
       `,
-      [NETWORK, tokenId, address, pendingDelta.toString()],
+      [
+        NETWORK,
+        balance.tokenId,
+        balance.address,
+        balance.confirmed,
+        balance.pending,
+      ],
     );
   }
   return {
@@ -26926,7 +27048,7 @@ async function resumeOrphanedProductDiscovery(client) {
   }
 }
 
-async function backfillBlockScanSource(client, source, timing = null) {
+async function backfillBlockScanSource(client, source, timing = null, evidencePool = null) {
   if (!BITCOIN_RPC_URL) {
     throw new Error(
       `BITCOIN_RPC_URL is required for ${source.label}; no block scan was performed`,
@@ -27128,6 +27250,14 @@ async function backfillBlockScanSource(client, source, timing = null) {
       stopReason = "protocol-txid-limit";
       break;
     }
+    // Only the block that reaches the tip replays credit balances. The scan's
+    // own connection stays checked out, so the pool must have others.
+    const earlyWorkBatchEvidence =
+      evidencePool?.options?.max > 1 &&
+      height >= tipHeight &&
+      canonicalRebuild?.status !== "active"
+        ? readWorkBatchEvidenceEarly(evidencePool)
+        : null;
     const blockHash = await bitcoinRpc("getblockhash", [height]);
     // Verbosity 2 is sufficient to identify protocol transactions. Hydrate
     // prevouts only for those transactions below instead of asking Core to
@@ -27317,6 +27447,8 @@ async function backfillBlockScanSource(client, source, timing = null) {
       break scanBlocks;
     }
 
+    // Wait before the last chain check, so it stays next to the transaction.
+    const workBatchEvidence = await earlyWorkBatchEvidence;
     const commitBlockHash = String(
       await bitcoinRpc("getblockhash", [height]),
     )
@@ -27409,7 +27541,9 @@ async function backfillBlockScanSource(client, source, timing = null) {
           await seedCanonicalBondDefinitions(client, { required: true });
         }
         if (!deferQ16CreditReplay) {
-          await rebuildConfirmedCreditBalancesFromCanonicalEvents(client);
+          await rebuildConfirmedCreditBalancesFromCanonicalEvents(client, {
+            workBatchEvidence,
+          });
         }
         if (!deferQ16CreditReplay && !completedPwtRangeReplay) {
           completedIncbRangeReplayVerification =
@@ -33613,14 +33747,14 @@ async function backfillMempoolScanSource(client, source) {
   };
 }
 
-async function backfillSource(client, source, timing = null) {
+async function backfillSource(client, source, timing = null, evidencePool = null) {
   if (source.mempoolScan) {
     return backfillMempoolScanSource(client, source);
   }
   if (source.blockScan) {
     let result;
     try {
-      result = await backfillBlockScanSource(client, source, timing);
+      result = await backfillBlockScanSource(client, source, timing, evidencePool);
       if (NETWORK === "livenet" && !CANONICAL_REBUILD) {
         try { await resumeOrphanedProductDiscovery(client); }
         catch (error) { console.error(JSON.stringify({ phase: "candidate-discovery-reorg-refused", error: error.message })); }
@@ -39930,7 +40064,7 @@ try {
           !CANONICAL_SUMMARY_ONLY_BACKFILL
         ) {
           for (const source of SOURCES) {
-            results.push(await backfillSource(client, source, afterBlockTiming));
+            results.push(await backfillSource(client, source, afterBlockTiming, pool));
             afterBlockTiming?.mark("scan-finish");
           }
           results.push(await repairMailParticipants(client));

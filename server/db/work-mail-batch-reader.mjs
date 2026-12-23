@@ -136,7 +136,7 @@ export function assertCanonicalWorkMailBatchChild(payload, evidence) {
 // This read qualifies derived rows against their unique accepted parent from
 // the same canonical sealed block. A batch-looking transfer cannot authorize
 // itself merely by declaring a transferVersion or copying a child descriptor.
-export async function verifiedWorkMailBatchEventIds(pool, rows, network = "livenet") {
+export async function verifiedWorkMailBatchEventIds(pool, rows, network = "livenet", evidence = null) {
   const candidates = rows.filter(row => {
     const value = row?.payload;
     return value?.transferVersion === "mailbatch1" || value?.amountVersion === "mailbatch1" || String(value?.payload ?? "").startsWith("pwt1:mailbatch1:");
@@ -147,6 +147,7 @@ export async function verifiedWorkMailBatchEventIds(pool, rows, network = "liven
   if (candidateIds.some(id => !Number.isSafeInteger(id) || id < 1) || new Set(candidateIds).size !== candidateIds.length) {
     throw new Error("Canonical WORK Mail batch history has no unique event identity.");
   }
+  if (evidence) return qualifiedWorkMailBatchEventIds(pool, network, candidates, candidateIds, evidence);
   return withWorkBatchEvidence(pool, "mailbatch1", (evidence, timing) =>
     qualifiedWorkMailBatchEventIds(pool, network, candidates, candidateIds, evidence, timing));
 }

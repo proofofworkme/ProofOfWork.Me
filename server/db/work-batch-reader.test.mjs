@@ -839,6 +839,19 @@ test("a refused family is never lent: the next reader qualifies it again", async
   assert.equal(queries, 2);
 });
 
+test("evidence a caller owns is read once, still compared, and never replaces a missing family", async () => {
+  const f = JSON.parse(JSON.stringify(fixture()));
+  const early = { query: async () => ({ rows: [structuredClone(f.evidence)] }) };
+  const evidence = new Map();
+  const alone = await verifiedWorkBatchEventIds(early, f.rows, "livenet");
+  assert.deepEqual(await verifiedWorkBatchEventIds(early, [{ event_id: 10, payload: f.parent }], "livenet", evidence), new Set([10]));
+  const later = { query: async () => { throw new Error("read again"); } };
+  assert.deepEqual(await verifiedWorkBatchEventIds(later, f.rows, "livenet", evidence), alone);
+  const changed = structuredClone(f.rows); changed[0].payload.amountSubatoms = "999";
+  await assert.rejects(() => verifiedWorkBatchEventIds(later, changed, "livenet", evidence), /read differs from its accepted parent/u);
+  await assert.rejects(() => verifiedWorkBatchEventIds(later, [...f.rows, { event_id: 99, payload: f.children[0] }], "livenet", evidence), /read again/u);
+});
+
 test("the ordinary reader counts each proof page it queries", async () => {
   const f = JSON.parse(JSON.stringify(fixture(256)));
   const pool = { query: async () => ({ rows: [structuredClone(f.evidence)] }) };

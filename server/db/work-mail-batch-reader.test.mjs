@@ -260,6 +260,16 @@ test("one canonical summary build reads each Mail family once and still compares
   });
 });
 
+test("Mail evidence a caller owns is read once and still compared", async () => {
+  const { evidence, requested } = readerFixture(2);
+  const owned = new Map();
+  const alone = await verifiedWorkMailBatchEventIds({ query: async () => ({ rows: [structuredClone(evidence)] }) }, requested, "livenet", owned);
+  const later = { query: async () => { throw new Error("read again"); } };
+  assert.deepEqual(await verifiedWorkMailBatchEventIds(later, requested, "livenet", owned), alone);
+  const changed = structuredClone(requested); changed[1].payload.amountSubatoms = "999";
+  await assert.rejects(() => verifiedWorkMailBatchEventIds(later, changed, "livenet", owned), /read differs from its accepted parent/u);
+});
+
 test("ordinary and Mail batch evidence never mix, even when event ids coincide", async () => {
   const { evidence, requested } = readerFixture(2);
   const ordinary = structuredClone(requested).map(row => ({ ...row, payload: { ...row.payload, transferVersion: "batch1", amountVersion: "batch1" } }));
