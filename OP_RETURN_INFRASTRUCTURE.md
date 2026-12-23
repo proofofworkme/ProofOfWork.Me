@@ -2522,8 +2522,9 @@ scan-finish 76, repairs 1,400, checks-before-build 9,459, build 34,878,
 checks-after-build 6,371, store 2,004 and prune 3,925. One block shows the line
 works; it is not a typical timing.
 
-This install does not include the new-block priority described next, which was
-merged later and was not on the node when this was recorded.
+This install did not include the new-block priority and the shorter credit
+balance step described next. Both were installed later the same day; that
+record follows them.
 
 A new block takes priority over two kinds of work that it makes obsolete. While
 the best-effort pending scan runs, the worker polls Core once a second. When Core
@@ -2555,7 +2556,71 @@ still compared with it. A changed row or a failed early read makes the
 transaction read all the evidence itself. An active canonical rebuild and a
 one-connection pool never read early. The wait ends before the block's last
 chain check. One private `work-batch-early-read` line says whether the evidence
-was used. On 2026-12-23 neither change was on the node.
+was used.
+
+With the owner's approval the new-block priority and the shorter credit balance
+step reached the node together on 2026-12-23 UTC, both from commit `3874b7d4`,
+through `deploy/amo-forward-activation/helper-update-node.py`. Four files were
+updated, each with a gateway, API and worker restart; none needed a restore:
+
+- `server/db/work-batch-reader.mjs`, replaced at 17:17:08 UTC:
+  `0daa37f780e8d3c50f5c0a503cbdb8511c324badf9c83312d985a6ddfd678177` became
+  `c9e006d927173cd5f433d3ccbd8e030389ffab0a695079c2a86c47f8850df94a`.
+- `server/db/work-mail-batch-reader.mjs`, replaced at 17:18:01 UTC:
+  `8889e51b96a7be0f4aa3045b0ef05932863541ee8b1294784d48fb8b88c1a82f` became
+  `7e72ccc8718595f693f25284d5ed4634bf38cc9b27e800d2d0876f8b326388f0`.
+- `scripts/run-proof-indexer-worker.mjs`, merged from `3825631d` to `3874b7d4`
+  at 17:18:50 UTC:
+  `e63d354f0812de155667da1ab03e01d10fc87126290032e16e5625dd9c8d5b55` became
+  `716c871205f818153acd88d7cf7986f4cf1c02c1356be0e670dfcafe3d03619a`.
+- `scripts/backfill-proof-indexer.mjs`, merged over the same commits at 17:19:52
+  UTC: `63aaa49c49fbff55a07745f7a7d253b8656ba796dd6159d744f43607d625034e` became
+  `ae1c112d4e5a0b72fa29cd5f5310f79c84b12bf730f3f0c4ebfc16b5edaf6ba0`.
+
+The receipts are `combined-indexer-{batch-reader,mail-reader,worker,indexer}-20261223T180000Z.json`
+in `/var/lib/proofofwork/amo-forward-settings/`; the time in their names is a
+label. The readers went first, because the new indexer gains nothing from its
+early read with the old ones. `proofofwork-api-summary-build` was not restarted
+and still runs the earlier readers; it never passes early evidence, so its
+results do not differ.
+
+One refresh of the accepted overlay list covered the four files, 106 overlays
+before and after, to manifest
+`a4fea109c8129e70cfd45da267a8ac7b9be19a4dc8c83ec7d77a1c2ac063ceba`, with
+evidence in
+`/data/proofofwork-release-backups/node-combined-indexer-receipts-20261223`.
+The runtime archive that followed has SHA-256
+`35178d2a0f246a070e3d4b0cbc3a8426b45be9effa12edba77ce45a5e90b9e50`, and release
+health verified 33 of 33 archives. The WORK floor display and wallet reservation
+checks passed after every file, and the marketplace check passed once. The
+ledger and mail checks failed while block 981329 was landing, on a not-ready 503,
+and passed when rerun.
+
+Rolling back the indexer file removes both of its changes and is enough to undo
+the credit balance change; the new readers can stay. Roll the indexer back before
+the readers. The worker rolls back on its own. The checkout sync changed the
+install tool, so rollback commands prepared before it refuse to run until their
+tool hash is updated.
+
+Blocks 981329 to 981332 were the first four on the new code. All were published,
+and each used its early evidence for all 126 families after a read of 4,829 to
+5,300 ms. The wait for that read falls in `block-read`, so the two spans are
+compared together (ms):
+
+| Block | `block-read` | `credit-balances` | Together | Whole run |
+| --- | --- | --- | --- | --- |
+| 981325, before | 4,826 | 13,330 | 18,156 | 79,388 |
+| 981326, before | 5,324 | 11,366 | 16,690 | 70,140 |
+| 981327, before | 4,002 | 11,025 | 15,027 | 69,831 |
+| 981329 | 7,367 | 2,209 | 9,576 | 70,596 |
+| 981330 | 5,824 | 1,997 | 7,821 | 61,695 |
+| 981331 | 6,016 | 1,963 | 7,979 | 62,374 |
+| 981332 | 5,736 | 1,899 | 7,635 | 61,464 |
+
+Block 981328, also before the install, is left out because its `block-read` took
+39,797 ms, which was not traced. No block had yet arrived during a pending scan,
+so the new-block priority had not been observed on the node when this was
+recorded.
 
 The shared JSON writer in `server/http/responses.mjs` never sets headers on a
 response that has already started, ended or been destroyed. An error raised
