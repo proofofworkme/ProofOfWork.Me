@@ -181,6 +181,44 @@ export async function measurePrivatePhase(name, run) {
   }
 }
 
+// One line per indexer run that wrote a block or asked for a summary build.
+// Each mark closes the time since the previous mark, so the spans add up to the
+// whole run. Marks are synchronous and never throw into the work they time.
+const afterBlockSpans = new Set(['startup', 'block-read', 'block-rows', 'credit-balances', 'block-commit', 'scan-finish',
+  'repairs', 'checks-before-build', 'build', 'checks-after-build', 'store', 'prune', 'finish']);
+export function createAfterBlockTiming({ now = () => performance.now(), observer = defaultObserver } = {}) {
+  const spans = new Map();
+  let last = 0, blocks = 0, height = null, emitted = false;
+  const timing = {
+    mark(name) {
+      try {
+        if (!afterBlockSpans.has(name)) return;
+        const at = now();
+        spans.set(name, (spans.get(name) ?? 0) + Math.max(0, at - last));
+        last = at;
+      } catch { /* Timing cannot alter indexing. */ }
+    },
+    blockCommitted(value) {
+      timing.mark('block-commit');
+      blocks += 1;
+      height = Number.isSafeInteger(value) ? value : null;
+    },
+    emit({ published = false } = {}) {
+      try {
+        if (emitted) return;
+        emitted = true;
+        timing.mark('finish');
+        if (blocks === 0 && !spans.has('build')) return;
+        const ms = Object.fromEntries([...spans].map(([name, value]) => [name, Math.round(value)]));
+        const observed = observer(Object.freeze({ event: 'after-block-timing', height, blocks,
+          published: published === true, spans: Object.freeze(ms), totalMs: Math.round(last) }));
+        if (observed && typeof observed.catch === 'function') observed.catch(() => {});
+      } catch { /* Timing cannot alter indexing. */ }
+    },
+  };
+  return Object.freeze(timing);
+}
+
 // Registry observations are diagnostic-only. No authority, cancellation or caches change.
 export const privateRegistryObservationId = () => safeId();
 export function withPrivateRegistryObservation(run, { flightId, role, observer = defaultObserver } = {}) {

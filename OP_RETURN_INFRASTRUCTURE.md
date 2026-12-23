@@ -2468,6 +2468,20 @@ existing hash fences, drained restart and automatic restore; the runtime copy
 carries no production overlay. Install it before the index reader, which
 imports `measurePrivateStep` from it.
 
+Each confirmed or summary-only indexer run that writes a block or asks for a
+summary build ends with one private `after-block-timing` line. It gives the last
+block height written, how many blocks were written, whether a new snapshot was
+published, and milliseconds for these spans in run order: `startup`,
+`block-read`, `block-rows`, `credit-balances`, `block-commit`, `scan-finish`,
+`repairs`, `checks-before-build`, `build`, `checks-after-build`, `store`,
+`prune` and `finish`. Each span closes the time since the previous mark, so the
+spans add up to the run. `build` includes a refused request, and a refused or
+skipped publication reports `published` as false; time spent on its later
+checks is then in `finish`. Pending-only runs and idle scans log nothing. The
+marks are synchronous, never throw, and cannot change a write or a failure.
+Reading them needs one caution: `blocks.indexed_at` is the block transaction's
+start, not its commit, so it is earlier than the moment readers see the block.
+
 The shared JSON writer in `server/http/responses.mjs` never sets headers on a
 response that has already started, ended or been destroyed. An error raised
 after a response began, such as a canonical summary stream whose indexer
