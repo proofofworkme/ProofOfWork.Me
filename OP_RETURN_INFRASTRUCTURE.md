@@ -2546,6 +2546,17 @@ balance change writes none. `credit_balances.updated_at`, and a holder's
 `updatedAt`, is therefore the time that balance last changed, not the time of
 the last indexed block.
 
+The same block's batch evidence is read early. While Core returns the block, the
+indexer reads and verifies every confirmed WORK batch family on the pool's idle
+connections, at most three queries at a time. Inside the block transaction it
+uses that evidence only when a digest over the stored version of every source
+event, transaction, block and transition row is unchanged; every batch row is
+still compared with it. A changed row or a failed early read makes the
+transaction read all the evidence itself. An active canonical rebuild and a
+one-connection pool never read early. The wait ends before the block's last
+chain check. One private `work-batch-early-read` line says whether the evidence
+was used. On 2026-12-23 neither change was on the node.
+
 The shared JSON writer in `server/http/responses.mjs` never sets headers on a
 response that has already started, ended or been destroyed. An error raised
 after a response began, such as a canonical summary stream whose indexer

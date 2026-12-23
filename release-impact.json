@@ -4,7 +4,10 @@
   "liveCheck": "scripts/check-work-floor-display-live.mjs",
   "ciTests": [
     "scripts/check-upgrade-impact.test.mjs",
-    "scripts/check-after-block-timing.test.mjs"
+    "scripts/check-credit-balance-step.test.mjs",
+    "scripts/check-after-block-timing.test.mjs",
+    "server/db/work-batch-reader.test.mjs",
+    "server/db/work-mail-batch-reader.test.mjs"
   ],
   "reviews": [
     {
@@ -12,9 +15,12 @@
         "indexer"
       ],
       "disposition": "affected",
-      "reason": "The block that reaches the tip still replays every credit balance and proves supply, but compares the result with the stored rows and writes only rows that differ, including rows without a holder.",
+      "reason": "The block that reaches the tip still replays every credit balance and proves supply, but writes only rows that differ. Batch evidence is read on idle pool connections while the block is fetched; the block transaction uses it only when every source event, transaction, block and transition row is the same stored version, and still compares every batch row. Otherwise it reads all evidence itself, as before.",
       "evidence": [
+        "scripts/check-credit-balance-step.test.mjs",
         "scripts/check-index-recovery-behavior.mjs",
+        "server/db/work-batch-reader.test.mjs",
+        "server/db/work-mail-batch-reader.test.mjs",
         "scripts/backfill-proof-indexer.mjs"
       ]
     },
@@ -25,8 +31,9 @@
         "local-signing"
       ],
       "disposition": "compatible",
-      "reason": "No encoding, scan range, reorg guard or signing path changes. Balance writes stay in the block transaction after the full replay.",
+      "reason": "No encoding, scan range, reorg guard or signing path changes. An active rebuild never uses early evidence, and the wait for it ends before the last chain check of the block.",
       "evidence": [
+        "scripts/check-credit-balance-step.test.mjs",
         "scripts/check-index-recovery-behavior.mjs"
       ]
     },
@@ -35,9 +42,11 @@
         "api"
       ],
       "disposition": "compatible",
-      "reason": "No route, query or response field changes. A holder's updatedAt now means the time its balance last changed instead of the last indexed block.",
+      "reason": "No route, query or response field changes. A holder's updatedAt now means the time its balance last changed instead of the last indexed block. The two batch readers accept an optional evidence map that no API caller passes.",
       "evidence": [
-        "scripts/check-index-recovery-behavior.mjs"
+        "scripts/check-credit-balance-step.test.mjs",
+        "server/db/work-batch-reader.test.mjs",
+        "server/db/work-mail-batch-reader.test.mjs"
       ]
     },
     {
@@ -74,6 +83,7 @@
       "disposition": "compatible",
       "reason": "These surfaces read the same balances and published summaries. No client code, route or gate changes.",
       "evidence": [
+        "scripts/check-credit-balance-step.test.mjs",
         "scripts/check-index-recovery-behavior.mjs",
         "scripts/check-live-data-contract.mjs"
       ]
@@ -85,6 +95,7 @@
       "disposition": "compatible",
       "reason": "No schema or stored format changes. The previous indexer reads and rewrites the same balance rows, so either version can follow the other.",
       "evidence": [
+        "scripts/check-credit-balance-step.test.mjs",
         "scripts/check-index-recovery-behavior.mjs"
       ]
     }

@@ -514,7 +514,9 @@ export async function withWorkBatchEvidence(pool, lane, qualify) {
 // This read qualifies derived rows against their unique accepted parent from
 // the same canonical sealed block. A batch-looking transfer cannot authorize
 // itself merely by declaring a transferVersion or copying a child descriptor.
-export async function verifiedWorkBatchEventIds(pool, rows, network) {
+// `evidence` is a map its caller owns. Families already in it are not read
+// again; the caller proves they are still current.
+export async function verifiedWorkBatchEventIds(pool, rows, network, evidence = null) {
   const candidates = rows.filter(row => {
     const value = row?.payload;
     return value?.kind === "token-transfer-batch" || value?.transferVersion === "batch1" || value?.amountVersion === "batch1" || value?.batchRecipientIndex !== undefined;
@@ -525,6 +527,7 @@ export async function verifiedWorkBatchEventIds(pool, rows, network) {
   if (candidateIds.some(id => !Number.isSafeInteger(id) || id < 1) || new Set(candidateIds).size !== candidateIds.length) {
     throw new Error("Canonical WORK batch history has no unique event identity.");
   }
+  if (evidence) return qualifiedWorkBatchEventIds(pool, network, candidates, candidateIds, evidence);
   return withWorkBatchEvidence(pool, "batch1", (evidence, timing) =>
     qualifiedWorkBatchEventIds(pool, network, candidates, candidateIds, evidence, timing));
 }
