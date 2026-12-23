@@ -768,8 +768,8 @@ The display reader then applies its unchanged checks: the snapshot hash must
 match Bitcoin Core at its height, the lag bound is applied again, and the quote
 is labeled `last-good` with write status removed. Fresh reads and every other
 summary route still require the exact published snapshot. The gap itself is not
-shorter. When two blocks arrive close together the snapshot is two blocks
-behind and the read still answers 503, which is the lag bound working.
+shorter. In that version, when two blocks arrive close together the snapshot is
+two blocks behind and the read still answers 503.
 
 With the owner's approval the change reached the node on 2026-12-22 as an
 overlay merge of `server/proof-api.mjs` through
@@ -800,6 +800,17 @@ refused, first as `CANONICAL_INDEX_CATCHING_UP` and then as
 `CANONICAL_SUMMARY_UNAVAILABLE`; the read was working again by 23:42:17. This
 fits the close-together case above, but the stored snapshot height was not
 captured, so the cause is not confirmed.
+
+A later change gives the display view its own fixed bound,
+`WORK_FLOOR_DISPLAY_MAX_LAG_BLOCKS = 2`, measured from the Bitcoin Core tip to
+the stored snapshot. It applies whether the index is at the tip or still
+catching up, because a second block passes through both states before the first
+block's snapshot is published. The snapshot must not be newer than the index,
+and the reader's hash, coherence and labeling checks are unchanged. At three
+blocks the read answers 503 again. Fresh reads, other summary routes and
+`POW_API_FRESH_LAST_GOOD_MAX_LAG_BLOCKS` are unchanged. This is an API change
+only; it reaches production through a node rollout, which is a separate owner
+decision.
 
 ### Wallet fallback checkpoints and reserved listing coins (2026-12-22)
 

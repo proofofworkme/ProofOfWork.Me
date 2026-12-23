@@ -62725,7 +62725,7 @@ check("WORK floor display verifies the checkpoint without evaluating or exposing
     verifiedSummaryPayloadCheckpoint: verify,
   });
   const loadDisplay = isolatedFunction(API_PATH, "workFloorDisplayResponsePayload", {
-    CANONICAL_FRESH_LAST_GOOD_MAX_LAG_BLOCKS: 1,
+    WORK_FLOOR_DISPLAY_MAX_LAG_BLOCKS: 2,
     cachedWorkFloorPayload: async (network, fresh) => {
       assert.equal(network, "livenet");
       assert.equal(fresh, false);
@@ -62764,6 +62764,8 @@ check("WORK floor display verifies the checkpoint without evaluating or exposing
   assert.equal(lastGood.provenance.lagBlocks, 1);
   assert.equal(lastGood.indexedThroughBlockHash, floorHash);
   gates = [tip(102, nextHash, false)];
+  assert.equal((await loadDisplay("livenet")).provenance.lagBlocks, 2);
+  gates = [tip(103, nextHash, false)];
   await rejection(loadDisplay("livenet"), (error) => error?.details?.code === "CANONICAL_WORK_FLOOR_DISPLAY_STALE");
   gates = [tip(101, nextHash, false)];
   canonicalHash = nextHash;

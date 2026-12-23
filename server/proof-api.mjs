@@ -58651,7 +58651,7 @@ async function workFloorDisplayResponsePayload(network) {
       await cachedWorkFloorPayload(network, false), network, true, "work-floor",
     );
     const { indexedThroughBlock, indexedThroughBlockHash, lagBlocks, snapshotId } = quote.provenance;
-    if (!Number.isSafeInteger(lagBlocks) || lagBlocks > CANONICAL_FRESH_LAST_GOOD_MAX_LAG_BLOCKS) {
+    if (!Number.isSafeInteger(lagBlocks) || lagBlocks > WORK_FLOOR_DISPLAY_MAX_LAG_BLOCKS) {
       const error = freshDataUnavailableError("Verified WORK floor display is catching up.");
       error.details = { code: "CANONICAL_WORK_FLOOR_DISPLAY_STALE", lagBlocks };
       throw error;
@@ -83396,6 +83396,8 @@ const CANONICAL_PUBLIC_READ_GATE_TIP_RETRY_DELAY_MS = Math.min(
   ),
 );
 const canonicalPublicReadGateCache = new Map();
+// Display only: covers a second block that lands before the first is summarized.
+const WORK_FLOOR_DISPLAY_MAX_LAG_BLOCKS = 2;
 const CANONICAL_FRESH_LAST_GOOD_MAX_LAG_BLOCKS = Math.min(
   6,
   Math.max(
@@ -83438,26 +83440,31 @@ function canonicalSummarySnapshotReadGateApplies(pathname) {
   ]).has(String(pathname ?? ""));
 }
 
-// A new block is indexed before its summary snapshot is published. In that gap
-// the display-only floor may use the previous snapshot. This only admits the
-// read: workFloorDisplayResponsePayload still binds that snapshot to Core,
-// bounds its lag again and labels it last-good. Fresh reads never use this.
+// A new block is indexed before its summary snapshot is published, and a second
+// block can arrive before that snapshot exists. In both gaps the display-only
+// floor may use the stored snapshot. Lag is measured from the Core tip, so an
+// index that is still catching up counts too. This only admits the read:
+// workFloorDisplayResponsePayload still binds that snapshot to Core, bounds its
+// lag again and labels it last-good. Fresh reads never use this.
 function canonicalGateCanUseLastGoodSummaryDisplay(gate) {
   const snapshot = gate?.summarySnapshot;
   const indexedThroughBlock = Number(gate?.indexedThroughBlock);
+  const tipHeight = Number(gate?.tipHeight);
   const snapshotHeight = Number(snapshot?.indexedThroughBlock);
-  const lagBlocks = indexedThroughBlock - snapshotHeight;
+  const lagBlocks = tipHeight - snapshotHeight;
   return (
     gate?.ok === true &&
     gate.available === true &&
-    gate.atTip === true &&
     snapshot?.eligible === true &&
     Number.isSafeInteger(indexedThroughBlock) &&
+    Number.isSafeInteger(tipHeight) &&
     Number.isSafeInteger(snapshotHeight) &&
     snapshotHeight > 0 &&
+    snapshotHeight <= indexedThroughBlock &&
+    indexedThroughBlock <= tipHeight &&
     /^[0-9a-f]{64}$/u.test(String(snapshot.blockHash ?? "").trim().toLowerCase()) &&
     lagBlocks > 0 &&
-    lagBlocks <= CANONICAL_FRESH_LAST_GOOD_MAX_LAG_BLOCKS
+    lagBlocks <= WORK_FLOOR_DISPLAY_MAX_LAG_BLOCKS
   );
 }
 
@@ -84062,7 +84069,14 @@ async function handleRequest(request, response) {
       }
       serveFreshLastGood =
         checkpointedRead && canonicalFreshReadCanUseLastGood(url, gate);
-      if (checkpointedRead && gate.atTip !== true && !serveFreshLastGood) {
+      const serveLastGoodFloorDisplay =
+        workFloorDisplayRead && canonicalGateCanUseLastGoodSummaryDisplay(gate);
+      if (
+        checkpointedRead &&
+        gate.atTip !== true &&
+        !serveFreshLastGood &&
+        !serveLastGoodFloorDisplay
+      ) {
         errorResponse(
           response,
           503,
@@ -84075,7 +84089,7 @@ async function handleRequest(request, response) {
         checkpointedRead &&
         canonicalSummarySnapshotReadGateApplies(url.pathname) &&
         !gate.summarySnapshotOk &&
-        !(workFloorDisplayRead && canonicalGateCanUseLastGoodSummaryDisplay(gate))
+        !serveLastGoodFloorDisplay
       ) {
         errorResponse(
           response,

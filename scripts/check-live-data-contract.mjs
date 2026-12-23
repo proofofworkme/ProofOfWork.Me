@@ -1020,7 +1020,7 @@ expectAll("canonical exact-tip reads are not blocked by worker heartbeat age", s
   /const ready =[\s\S]*?broadcastReady &&[\s\S]*?workerReadiness\.ready === true/,
   /const checkpointedRead = freshRead \|\| workFloorDisplayRead/,
   /let serveFreshLastGood = false[\s\S]*?serveFreshLastGood =[\s\S]*?canonicalFreshReadCanUseLastGood\(url, gate\)/,
-  /if \(checkpointedRead && gate\.atTip !== true && !serveFreshLastGood\)/,
+  /checkpointedRead &&\s+gate\.atTip !== true &&\s+!serveFreshLastGood &&\s+!serveLastGoodFloorDisplay\s+\)/,
   /function canonicalGateCanUseBoundedLastGood\([\s\S]*?lagBlocks <= CANONICAL_FRESH_LAST_GOOD_MAX_LAG_BLOCKS/,
   /function walletTokenOverlayMatchesCanonicalGate\([\s\S]*?gate\?\.atTip !== true/,
   /checkpointedRead &&\s*canonicalSummarySnapshotReadGateApplies\(url\.pathname\) &&\s*!gate\.summarySnapshotOk/,
