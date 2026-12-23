@@ -749,6 +749,30 @@ Release verification must compare the two floor responses and Growth at one
 checkpoint, then inspect the rendered homepage, Growth, and standalone and
 embedded consumers. Production publication remains pending.
 
+### Shared token-state builds (2026-12-22)
+
+From about 00:32 to 00:35 UTC on 2026-12-23 (the evening of 2026-12-22 local
+time) the canonical read gate timed out at 15 seconds and public reads answered 503. The
+PostgreSQL slow-query log shows the all-credit and one narrower token-state
+build each running twice at the same time, started within three seconds. Ten
+queries over five seconds overlapped, against a pool limit of 12, and the gate
+uses the same pool.
+
+`proofIndexTokenPayload` now lets overlapping builds of the same network and
+scope run once. A read joins a running build only when `pg_current_snapshot()`
+equals the value taken before that build began, so no write finished in
+between; otherwise it builds for itself as before. Only running builds are
+shared and nothing is cached. A failed build fails the reads that joined it.
+Wallet snapshot, preflight and wallet request-scoped reads never share. Each
+such read adds one short query. In a 50-second sample on the node the value was
+unchanged after one second 65 percent of the time, so sharing is partial. The
+summary build and the replay bridge are unchanged.
+
+This does not bound the number of different builds, lower the cost of one
+build, or shorten the time a large result holds the API thread. It is an API
+change only; it reaches production through a node rollout, which is a separate
+owner decision.
+
 ### Display reads while a summary snapshot is being published (2026-12-21)
 
 A new block is committed to the index before its canonical summary snapshot is

@@ -291,6 +291,7 @@ import {
 } from "../incb-range-replay-witness.mjs";
 
 let proofIndexReadPool = null;
+const currentTokenTableSharedBuild = createSnapshotSharedBuild();
 const workAmoReplayReadinessInFlight = new Map();
 const workAmoReplayReadinessReadyCache = new Map();
 const workPrecisionV2MigrationReadinessRequestInFlight = new Map();
@@ -764,6 +765,44 @@ const HISTORICAL_WORK_LISTING_SCOPE_AUTH_VERSIONS = new Set([
 export const proofIndexPermissionDiscovery = createPermissionIndexDiscovery({
   pool: proofIndexPool, readScan: latestProofIndexScanMetadata,
 });
+
+// Lets identical reads that overlap run once. A caller joins a running build
+// only when the database snapshot it sees equals the one taken before that
+// build began, so no write finished in between and the build's earlier reads
+// are the reads the caller would have made. Otherwise it builds for itself.
+// Only running builds are shared; nothing is kept after they settle.
+export function createSnapshotSharedBuild() {
+  const running = new Map();
+  return async function sharedBuild({ build, key, readSnapshot }) {
+    const snapshot = await Promise.resolve()
+      .then(readSnapshot)
+      .catch(() => "");
+    if (!snapshot) return build();
+    const current = running.get(key);
+    if (current?.snapshot === snapshot) return current.promise;
+    const entry = { promise: Promise.resolve().then(build), snapshot };
+    running.set(key, entry);
+    try {
+      return await entry.promise;
+    } finally {
+      if (running.get(key) === entry) running.delete(key);
+    }
+  };
+}
+
+// Callers own the top level and its lists. The rows inside stay shared and
+// must not be modified.
+export function sharedBuildView(payload) {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return payload;
+  }
+  return Object.fromEntries(
+    Object.entries(payload).map(([key, value]) => [
+      key,
+      Array.isArray(value) ? value.slice() : value,
+    ]),
+  );
+}
 
 function proofIndexPool() {
   const preflight = walletReadinessPreflightScope.getStore();
@@ -34431,8 +34470,19 @@ export async function proofIndexTokenPayload(network, tokenScope, searchParams) 
   if (!eligibility.eligible) {
     return null;
   }
-  const currentTablePayload = () =>
+  const buildCurrentTablePayload = () =>
     proofIndexTokenPayloadFromCurrentTables(pool, network, eligibility.scope);
+  // Wallet reads never share another caller's build.
+  const currentTablePayload = async () =>
+    pool !== proofIndexReadPool || walletRequestReadiness.getStore()?.active
+      ? buildCurrentTablePayload()
+      : sharedBuildView(await currentTokenTableSharedBuild({
+          build: buildCurrentTablePayload,
+          key: JSON.stringify([network, eligibility.scope]),
+          readSnapshot: async () =>
+            (await pool.query("SELECT pg_current_snapshot()::text AS snapshot"))
+              .rows[0]?.snapshot ?? "",
+        }));
   const cutoverPayload = async (payload) => {
     const precisionPayload =
       await payloadWithCurrentWorkPrecisionReadPolicy(

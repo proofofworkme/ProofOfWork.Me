@@ -67551,6 +67551,10 @@ check("AMO V5 current readers reject a globally duplicated canonical position", 
     "proofIndexTokenPayloadFromCurrentTables",
     globals,
   );
+  const sharedTokenBuild = isolatedFunction(
+    READER_PATH,
+    "createSnapshotSharedBuild",
+  )();
   const guardedReads = [
     [
       "proofIndexTokenPayload",
@@ -67562,6 +67566,13 @@ check("AMO V5 current readers reject a globally duplicated canonical position", 
           eligible: true,
           scope: "work",
         }),
+        // The ordinary pool takes the shared-build path; its snapshot read is
+        // answered here because guardedPool refuses every query.
+        currentTokenTableSharedBuild: ({ build, key }) =>
+          sharedTokenBuild({ build, key, readSnapshot: async () => "1:1:" }),
+        proofIndexReadPool: guardedPool,
+        sharedBuildView: isolatedFunction(READER_PATH, "sharedBuildView"),
+        walletRequestReadiness: { getStore: () => undefined },
       },
     ],
     [
@@ -86527,6 +86538,16 @@ check("sequential public cutovers require explicit V6 and V8 authorization", asy
   );
 
   const cutoverOrder = [];
+  const deepFrozen = (value) => {
+    if (value && typeof value === "object" && !Object.isFrozen(value)) {
+      Object.freeze(value);
+      Object.values(value).forEach(deepFrozen);
+    }
+    return value;
+  };
+  const sharedReadPool = {
+    query: async () => ({ rows: [{ snapshot: "1:1:" }] }),
+  };
   let readReady = false;
   const proofIndexTokenPayload = isolatedFunction(
     READER_PATH,
@@ -86567,13 +86588,22 @@ check("sequential public cutovers require explicit V6 and V8 authorization", asy
         _network,
         payload,
       ) => payload,
-      proofIndexPool: () => ({}),
+      // Shared builds hand several readers the same rows, so the cutovers run
+      // on a deeply frozen state: any write to a shared row throws here.
+      currentTokenTableSharedBuild: isolatedFunction(
+        READER_PATH,
+        "createSnapshotSharedBuild",
+      )(),
+      proofIndexPool: () => sharedReadPool,
+      proofIndexReadPool: sharedReadPool,
       proofIndexTokenPayloadFromCurrentTables: async () =>
-        structuredClone(state),
+        deepFrozen(structuredClone(state)),
       proofIndexTokenReadEligibility: () => ({
         eligible: true,
         scope: "all",
       }),
+      sharedBuildView: isolatedFunction(READER_PATH, "sharedBuildView"),
+      walletRequestReadiness: { getStore: () => undefined },
       workPrecisionV2ProjectCurrentPayload: (payload) => {
         cutoverOrder.push("q16");
         return workPrecisionV2ProjectCurrentPayload(payload);

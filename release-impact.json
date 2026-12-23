@@ -1,10 +1,10 @@
 {
   "format": "pow-upgrade-impact-v1",
-  "upgrade": "work-floor-display-two-block-gap",
+  "upgrade": "shared-token-state-builds",
   "liveCheck": "scripts/check-work-floor-display-live.mjs",
   "ciTests": [
     "scripts/check-upgrade-impact.test.mjs",
-    "server/work-floor-response.test.mjs",
+    "server/token-state-shared-build.test.mjs",
     "scripts/check-marketplace-read-budget.test.mjs",
     "scripts/check-summary-transition-freshness.test.mjs"
   ],
@@ -14,11 +14,11 @@
         "api"
       ],
       "disposition": "affected",
-      "reason": "The display-only WORK floor view may use a stored snapshot up to two blocks behind the Bitcoin Core tip, with the index at the tip or still catching up. It was one block, and only with the index at the tip. The snapshot must be eligible, hash-bound and no newer than the index; the display reader still binds it to Bitcoin Core and labels it last-good. Fresh reads and every other summary route keep their gates and their bound.",
+      "reason": "Overlapping token-state builds of the same network and scope run once when the PostgreSQL snapshot is unchanged since the running build began. A read that arrives after any finished write builds for itself. Nothing is cached after a build settles, and a failed build fails the reads that joined it. Each such read adds one short query.",
       "evidence": [
-        "server/work-floor-response.test.mjs",
-        "scripts/check-live-data-contract.mjs",
-        "server/proof-api.mjs"
+        "server/token-state-shared-build.test.mjs",
+        "scripts/check-index-recovery-behavior.mjs",
+        "server/db/proof-index-reader.mjs"
       ]
     },
     {
@@ -26,27 +26,20 @@
         "wallet",
         "work",
         "token",
+        "marketplace",
         "computer",
-        "nft"
-      ],
-      "disposition": "affected",
-      "reason": "No client code changes. These views already accept a last-good display quote and name its verified block. They now also receive one when a second block lands before the first is summarized, instead of a 503. Action readiness keeps its separate fresh read.",
-      "evidence": [
-        "src/App.tsx",
-        "scripts/check-ui-contract.mjs",
-        "scripts/check-marketplace-read-budget.test.mjs",
-        "scripts/check-work-floor-display-live.mjs"
-      ]
-    },
-    {
-      "targets": [
+        "infinity",
+        "inception",
+        "growth",
+        "accounting",
         "liquidity"
       ],
       "disposition": "affected",
-      "reason": "No client code changes. Liquidity reads the same display view for its floor reference, which can now be up to two blocks old instead of unavailable. It does not label the quote last-good, which was already true at one block. The surface signs nothing with it.",
+      "reason": "No client code or response field changes. These surfaces read token state through the shared build and receive the rows their own build would have read. Cutover and precision policies still run per request, and a frozen-row test shows they do not write to shared rows. Wallet snapshot, preflight and request-scoped reads never share.",
       "evidence": [
-        "src/features/liquidity/liquidityApi.ts",
-        "scripts/check-liquidity-surface-live.mjs"
+        "server/token-state-shared-build.test.mjs",
+        "scripts/check-index-recovery-behavior.mjs",
+        "scripts/check-current-growth.test.mjs"
       ]
     },
     {
@@ -57,74 +50,38 @@
         "local-signing"
       ],
       "disposition": "compatible",
-      "reason": "No encoding, scan, snapshot build, replay or signing path changes. A snapshot whose hash no longer matches Bitcoin Core at its height is still refused after admission, so a reorg cannot surface a stale quote. Preparation and broadcast use fresh reads, which the new condition never admits.",
+      "reason": "No encoding, scan, replay, summary build or signing path changes. A reorg or index write finishes a transaction, which changes the snapshot and stops later reads from joining an older build.",
       "evidence": [
-        "server/work-floor-response.test.mjs",
-        "scripts/check-index-recovery-behavior.mjs",
-        "server/work-amo-v8-metadata-readiness.test.mjs"
-      ]
-    },
-    {
-      "targets": [
-        "growth",
-        "accounting"
-      ],
-      "disposition": "compatible",
-      "reason": "The quote is the previously published verified floor. No value, fee, supply or model input is computed or stored, and Growth summary reads keep the exact snapshot gate.",
-      "evidence": [
-        "server/work-floor-response.test.mjs",
-        "scripts/check-current-growth.test.mjs",
-        "scripts/check-work-floor-display-live.mjs"
-      ]
-    },
-    {
-      "targets": [
-        "marketplace",
-        "mail"
-      ],
-      "disposition": "compatible",
-      "reason": "AMO browsing uses its own verified snapshot and AMO settlement and Mail WORK attachments use fresh admission reads. Marketplace summary fresh reads stay closed in the gap, which the gate test asserts.",
-      "evidence": [
-        "server/work-floor-response.test.mjs",
-        "scripts/check-marketplace-read-budget.test.mjs"
-      ]
-    },
-    {
-      "targets": [
-        "activity",
-        "search",
-        "notifications",
-        "files",
-        "desktop"
-      ],
-      "disposition": "compatible",
-      "reason": "Log, Search, notifications and file reads do not use the display floor view, and their gates are unchanged.",
-      "evidence": [
-        "scripts/check-live-data-contract.mjs",
+        "server/token-state-shared-build.test.mjs",
         "scripts/check-index-recovery-behavior.mjs"
       ]
     },
     {
       "targets": [
         "landing",
-        "id",
-        "dns",
-        "browser",
-        "pages",
-        "permission",
+        "nft",
         "boost",
         "publish",
         "code",
         "jobs",
+        "permission",
         "pay",
-        "infinity",
-        "inception"
+        "mail",
+        "activity",
+        "search",
+        "notifications",
+        "files",
+        "desktop",
+        "id",
+        "dns",
+        "browser",
+        "pages"
       ],
       "disposition": "compatible",
-      "reason": "No route, link, metadata, catalog or read used by these surfaces changes. The new condition applies only to the explicit display view of the WORK floor endpoint.",
+      "reason": "These surfaces do not depend on the token-state build, or read it only through unchanged responses. No route, link, metadata or gate changes.",
       "evidence": [
-        "server/work-floor-response.test.mjs",
-        "scripts/check-ui-contract.mjs"
+        "server/token-state-shared-build.test.mjs",
+        "scripts/check-live-data-contract.mjs"
       ]
     },
     {
@@ -132,11 +89,10 @@
         "compatibility"
       ],
       "disposition": "compatible",
-      "reason": "The response contract is unchanged: last-good was already a documented value of the display provenance, and existing clients validate it. An older node keeps answering 503 in the gap and clients retain their existing handling.",
+      "reason": "The response contract is unchanged. PostgreSQL 13 or later provides pg_current_snapshot; if that read fails, every request builds for itself as before.",
       "evidence": [
-        "server/work-floor-response.test.mjs",
-        "src/App.tsx",
-        "scripts/check-live-data-contract.mjs"
+        "server/token-state-shared-build.test.mjs",
+        "server/db/proof-index-reader.mjs"
       ]
     }
   ]
