@@ -7928,7 +7928,7 @@ async function proofIndexWorkPrecisionV2MigrationReadinessFullAudit(
             'openingStatePayloadBytes',
               transition.opening_state_payload_bytes,
             'openingStateSha256', transition.opening_state_sha256,
-            'payload', proof_indexer.read_work_transition_payload_v1(transition.network,transition.block_height,transition.block_hash,transition.payload),
+            'payload', proof_indexer.read_work_transition_payload_v1(transition.network,transition.block_height,transition.block_hash,transition.payload) - 'closingWorkProjection',
             'previousBlockHash', transition.previous_block_hash,
             'stateCommitmentModel',
               transition.state_commitment_model,
@@ -7976,7 +7976,7 @@ async function proofIndexWorkPrecisionV2MigrationReadinessFullAudit(
             'openingStatePayloadBytes',
               transition.opening_state_payload_bytes,
             'openingStateSha256', transition.opening_state_sha256,
-            'payload', proof_indexer.read_work_transition_payload_v1(transition.network,transition.block_height,transition.block_hash,transition.payload),
+            'payload', proof_indexer.read_work_transition_payload_v1(transition.network,transition.block_height,transition.block_hash,transition.payload) - 'closingWorkProjection',
             'previousBlockHash', transition.previous_block_hash,
             'stateCommitmentModel',
               transition.state_commitment_model,
@@ -8591,10 +8591,11 @@ async function proofIndexWorkPrecisionV2MigrationReadinessFullAudit(
   let closingTokenStateCommitment = null;
   let relationalParityReady = false;
   try {
-    closingTokenStateCommitment =
-      workAmoV8CanonicalTokenStateCommitment(
-        closingTokenState,
-      );
+    // A valid boundary has already hashed this closing token state and proved it
+    // equal to the commitment in its closing state, so hash it only otherwise.
+    closingTokenStateCommitment = latestBoundaryValidation.valid === true
+      ? latestBoundaryValidation.closingState.tokenStateCommitment
+      : workAmoV8CanonicalTokenStateCommitment(closingTokenState);
     const currentBalances = balanceResult.rows.filter(
       (balance) => BigInt(balance.confirmed_balance) !== 0n,
     );

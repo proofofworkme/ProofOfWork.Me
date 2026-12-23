@@ -233,11 +233,15 @@ test("full audit binding comes from its existing repeatable-read checkpoint, not
   // This independent oracle covers all 21 query argument lists in order.
   assert.equal(queries(reader).length, 21);
   // Both canonical source and the captured November 11 accepted runtime are
-  // pinned. This health fix changes neither scan or query argument list.
+  // pinned. The only reviewed difference is that both transition payload reads
+  // leave out closingWorkProjection; undo exactly those two before comparing.
+  const reviewed = "transition.payload) - 'closingWorkProjection',";
+  const text = JSON.stringify(queries(reader));
+  assert.equal(text.split(reviewed).length - 1, 2);
   assert.ok(new Set([
     "7c0cfee97e5eef05480ee682cce4def62014a50198d315c6a09c9e6c7b496591",
     "312c9df6240106d55ee26cbf453d57f8ef0b28e13a6fd34d6da97d34de8fc237",
-  ]).has(createHash("sha256").update(JSON.stringify(queries(reader))).digest("hex")),
+  ]).has(createHash("sha256").update(text.replaceAll(reviewed, "transition.payload),")).digest("hex")),
     "no extra query or altered full-audit scan");
 });
 

@@ -1,52 +1,40 @@
 {
   "format": "pow-upgrade-impact-v1",
-  "upgrade": "credit-balance-step",
+  "upgrade": "readiness-audit-read-cost",
   "liveCheck": "scripts/check-work-floor-display-live.mjs",
   "ciTests": [
     "scripts/check-upgrade-impact.test.mjs",
-    "scripts/check-credit-balance-step.test.mjs",
-    "scripts/check-after-block-timing.test.mjs",
-    "server/db/work-batch-reader.test.mjs",
-    "server/db/work-mail-batch-reader.test.mjs"
+    "scripts/check-readiness-audit-read-cost.test.mjs",
+    "scripts/check-pending-readiness-diagnostics.test.mjs",
+    "scripts/check-wallet-readiness-freshness.test.mjs",
+    "scripts/check-wallet-read-coalescing.test.mjs"
   ],
   "reviews": [
     {
       "targets": [
-        "indexer"
+        "api"
       ],
       "disposition": "affected",
-      "reason": "The block that reaches the tip still replays every credit balance and proves supply, but writes only rows that differ. Batch evidence is read on idle pool connections while the block is fetched; the block transaction uses it only when every source event, transaction, block and transition row is the same stored version, and still compares every batch row. Otherwise it reads all evidence itself, as before.",
+      "reason": "The WORK readiness audit behind summaries, wallets and broadcast no longer fetches the closing WORK projection, which it never reads, and does not hash the closing token state a second time after the boundary check has proved it. Every predicate, fence, time limit and response field is unchanged.",
       "evidence": [
-        "scripts/check-credit-balance-step.test.mjs",
+        "scripts/check-readiness-audit-read-cost.test.mjs",
+        "scripts/check-pending-readiness-diagnostics.test.mjs",
         "scripts/check-index-recovery-behavior.mjs",
-        "server/db/work-batch-reader.test.mjs",
-        "server/db/work-mail-batch-reader.test.mjs",
-        "scripts/backfill-proof-indexer.mjs"
+        "server/db/proof-index-reader.mjs"
       ]
     },
     {
       "targets": [
         "wire",
         "backfill-reorg",
-        "local-signing"
+        "local-signing",
+        "indexer"
       ],
       "disposition": "compatible",
-      "reason": "No encoding, scan range, reorg guard or signing path changes. An active rebuild never uses early evidence, and the wait for it ends before the last chain check of the block.",
+      "reason": "No encoding, scan, reorg, indexing or signing path changes. The indexer runs its own readiness queries, which are not touched.",
       "evidence": [
-        "scripts/check-credit-balance-step.test.mjs",
+        "scripts/check-readiness-audit-read-cost.test.mjs",
         "scripts/check-index-recovery-behavior.mjs"
-      ]
-    },
-    {
-      "targets": [
-        "api"
-      ],
-      "disposition": "compatible",
-      "reason": "No route, query or response field changes. A holder's updatedAt now means the time its balance last changed instead of the last indexed block. The two batch readers accept an optional evidence map that no API caller passes.",
-      "evidence": [
-        "scripts/check-credit-balance-step.test.mjs",
-        "server/db/work-batch-reader.test.mjs",
-        "server/db/work-mail-batch-reader.test.mjs"
       ]
     },
     {
@@ -81,11 +69,11 @@
         "pages"
       ],
       "disposition": "compatible",
-      "reason": "These surfaces read the same balances and published summaries. No client code, route or gate changes.",
+      "reason": "These surfaces receive the same readiness verdict and the same published data. No client code, route or gate changes.",
       "evidence": [
-        "scripts/check-credit-balance-step.test.mjs",
-        "scripts/check-index-recovery-behavior.mjs",
-        "scripts/check-live-data-contract.mjs"
+        "scripts/check-readiness-audit-read-cost.test.mjs",
+        "scripts/check-wallet-readiness-freshness.test.mjs",
+        "scripts/check-wallet-read-coalescing.test.mjs"
       ]
     },
     {
@@ -93,9 +81,9 @@
         "compatibility"
       ],
       "disposition": "compatible",
-      "reason": "No schema or stored format changes. The previous indexer reads and rewrites the same balance rows, so either version can follow the other.",
+      "reason": "No schema or stored format changes. The previous API reads the same rows, so either version can follow the other.",
       "evidence": [
-        "scripts/check-credit-balance-step.test.mjs",
+        "scripts/check-readiness-audit-read-cost.test.mjs",
         "scripts/check-index-recovery-behavior.mjs"
       ]
     }

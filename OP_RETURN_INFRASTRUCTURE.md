@@ -6894,6 +6894,14 @@ canonical-checkpoint callback immediately before the fresh V8 proof, then
 performs no further asynchronous admission step between that proof and
 submission.
 
+The full audit reads the activation and latest transition payloads without
+`closingWorkProjection`. No audit predicate reads that field, and it was 58 of
+the 77 MB the state query returned on 2026-12-23. When the boundary check has
+proved the latest closing token state equal to its recorded commitment, the
+audit uses that commitment instead of hashing the same state again; otherwise it
+hashes it as before. Every predicate, fence, time limit and the 30-second cache
+lifetime are unchanged.
+
 Deployment sequence:
 
 1. Build and test the exact release with every V7/V8 pin empty and both gates
