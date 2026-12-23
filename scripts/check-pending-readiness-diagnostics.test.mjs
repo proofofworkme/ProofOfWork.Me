@@ -72,7 +72,8 @@ test('full audit preserves original query arguments apart from the reviewed chun
  // 698e03d preserves payload semantics using the verified chunk-aware reader.
  // Keep the original oracle: permit exactly its two transition payload reads,
  // not arbitrary SQL or parameter changes, and retain the query-count fence.
- const reader='proof_indexer.read_work_transition_payload_v1(transition.network,transition.block_height,transition.block_hash,transition.payload)';
+ // Both reads also leave out closingWorkProjection, which no predicate reads.
+ const reader="proof_indexer.read_work_transition_payload_v1(transition.network,transition.block_height,transition.block_hash,transition.payload) - 'closingWorkProjection'";
  let replacements=0;
  const queries=[];
  function visit(n){

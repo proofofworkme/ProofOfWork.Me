@@ -22,8 +22,26 @@ const queueFactory = new vm.Script(`${source('server/db/proof-index-reader.mjs',
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const key = (scope = 'work', addresses = ['account'], options = {}) => walletReadIdentity('livenet', scope, addresses, options);
 
-test('the accepted full-audit body and all its SQL argument lists remain byte-identical', () => {
-  const full = source('server/db/proof-index-reader.mjs', 'proofIndexWorkPrecisionV2MigrationReadinessFullAudit');
+test('the accepted full-audit body and all its SQL argument lists remain byte-identical apart from the reviewed read-cost edits', () => {
+  let full = source('server/db/proof-index-reader.mjs', 'proofIndexWorkPrecisionV2MigrationReadinessFullAudit');
+  // Undo exactly the reviewed edits, then compare with the original pins:
+  // check-readiness-audit-read-cost.test.mjs proves neither changes a verdict.
+  for (const [edited, original, count] of [
+    ["transition.payload) - 'closingWorkProjection',", 'transition.payload),', 2],
+    [`    // A valid boundary has already hashed this closing token state and proved it
+    // equal to the commitment in its closing state, so hash it only otherwise.
+    closingTokenStateCommitment = latestBoundaryValidation.valid === true
+      ? latestBoundaryValidation.closingState.tokenStateCommitment
+      : workAmoV8CanonicalTokenStateCommitment(closingTokenState);
+`, `    closingTokenStateCommitment =
+      workAmoV8CanonicalTokenStateCommitment(
+        closingTokenState,
+      );
+`, 1],
+  ]) {
+    assert.equal(full.split(edited).length - 1, count);
+    full = full.replaceAll(edited, original);
+  }
   // Exact canonical and captured November 11 live bodies, neither changed here.
   assert.ok(new Set(['0e0626ec16d1e522fe720ac9fcbc17b716552d59292dd9bce5da81af72cfa2e5','6612cee6ea94622ec2a5cb374c16e2cd4dab4c998e8a4b95e22c7123751a8600']).has(createHash('sha256').update(full).digest('hex')));
 });
