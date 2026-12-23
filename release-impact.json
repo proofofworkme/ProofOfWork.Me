@@ -1,11 +1,11 @@
 {
   "format": "pow-upgrade-impact-v1",
-  "upgrade": "after-block-timing",
+  "upgrade": "new-block-first",
   "liveCheck": "scripts/check-work-floor-display-live.mjs",
   "ciTests": [
     "scripts/check-upgrade-impact.test.mjs",
+    "scripts/check-new-block-first.test.mjs",
     "scripts/check-after-block-timing.test.mjs",
-    "scripts/check-canonical-performance-observation.test.mjs",
     "scripts/check-summary-transition-freshness.test.mjs"
   ],
   "reviews": [
@@ -14,10 +14,12 @@
         "indexer"
       ],
       "disposition": "affected",
-      "reason": "A confirmed or summary-only indexer run that writes a block or requests a summary build logs one private line with the block height, block count, publication result and milliseconds per span. Marks are synchronous and never throw. No write, order, fence or failure path changes, and pending-only runs and idle scans log nothing.",
+      "reason": "When Core extends the exact indexed block, the worker stops a best-effort pending scan and defers through its existing tip-advance path, at most twice in a row. The indexer also stops waiting for a live summary build whose block has a successor, and defers it as it already defers the API refusal. Confirmed scans, exact-checkpoint builds, service stops, timeouts and failure counting are unchanged.",
       "evidence": [
-        "scripts/check-after-block-timing.test.mjs",
+        "scripts/check-new-block-first.test.mjs",
+        "scripts/check-worker-containment.mjs",
         "scripts/check-index-recovery-behavior.mjs",
+        "scripts/run-proof-indexer-worker.mjs",
         "scripts/backfill-proof-indexer.mjs"
       ]
     },
@@ -28,9 +30,10 @@
         "local-signing"
       ],
       "disposition": "compatible",
-      "reason": "No encoding, scan range, transaction boundary, reorg check, replay or signing path changes. The stopwatch is an optional argument that existing callers omit.",
+      "reason": "No encoding, scan range, replay or signing path changes. A reorg or a failed poll stops nothing and keeps its existing guards. A stopped pending scan rolls back its open transaction, as a timeout or service stop already does, and the next scan repeats unsaved discovery.",
       "evidence": [
-        "scripts/check-after-block-timing.test.mjs",
+        "scripts/check-new-block-first.test.mjs",
+        "scripts/check-worker-containment.mjs",
         "scripts/check-index-recovery-behavior.mjs"
       ]
     },
@@ -39,10 +42,10 @@
         "api"
       ],
       "disposition": "compatible",
-      "reason": "The API imports the same observation module, which gains one new export. Its existing timers, receipts and responses are unchanged.",
+      "reason": "No API code changes. The indexer may close a summary request early; the API may still finish that build, and its own final checkpoint check is unchanged.",
       "evidence": [
-        "scripts/check-canonical-performance-observation.test.mjs",
-        "server/wallet-read-observation.mjs"
+        "scripts/check-new-block-first.test.mjs",
+        "scripts/check-summary-transition-freshness.test.mjs"
       ]
     },
     {
@@ -77,8 +80,9 @@
         "pages"
       ],
       "disposition": "compatible",
-      "reason": "These surfaces read published index and summary data, whose content and publication rules are unchanged. No client code, route, response field or gate changes.",
+      "reason": "These surfaces read published index and summary data, whose content and publication rules are unchanged. A pending item found by a stopped scan can appear one scan later. No client code, route, response field or gate changes.",
       "evidence": [
+        "scripts/check-new-block-first.test.mjs",
         "scripts/check-index-recovery-behavior.mjs",
         "scripts/check-live-data-contract.mjs"
       ]
@@ -88,10 +92,11 @@
         "compatibility"
       ],
       "disposition": "compatible",
-      "reason": "No stored data, schema or response contract changes. Install the observation module before the indexer, which imports the stopwatch from it.",
+      "reason": "No stored data, schema or response contract changes. The node update helper now also accepts the worker file as a merge target, and the two changed scripts can be installed in either order.",
       "evidence": [
-        "scripts/check-after-block-timing.test.mjs",
-        "server/wallet-read-observation.mjs"
+        "scripts/check-new-block-first.test.mjs",
+        "deploy/amo-forward-activation/check-helper-update-node.test.py",
+        "deploy/amo-forward-activation/helper-update-node.py"
       ]
     }
   ]

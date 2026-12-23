@@ -172,7 +172,8 @@ class HelperUpdateTests(unittest.TestCase):
         self.assertEqual(self.host.calls, []); self.assertEqual(self.journal, [])
 
     def test_unlisted_source_is_refused_before_any_read_or_drain(self):
-        for name in ('server/proof-api.mjs', 'scripts/backfill-proof-indexer.mjs', '../etc/passwd', '',
+        self.assertIn('scripts/run-proof-indexer-worker.mjs', U.OVERLAY_NAMES)
+        for name in ('server/proof-api.mjs', 'scripts/backfill-proof-indexer.mjs', 'scripts/run-proof-indexer-worker.mjs', '../etc/passwd', '',
                 'server/db/proof-index-reader.mjs', 'server/db/expanded-batch-parent.mjs'):
             with self.assertRaises(ValueError): self.run_update(path=name)
         self.assertEqual(self.host.calls, []); self.assertEqual(self.journal, [])

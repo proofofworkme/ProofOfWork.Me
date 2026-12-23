@@ -27,7 +27,8 @@ NAMES = (NAME, 'server/work-amo-v5-raw.mjs', 'server/amo-browse-snapshot.mjs', '
     'server/canonical-order.mjs', 'server/db/work-batch-reader.mjs', 'server/db/work-mail-batch-reader.mjs',
     'server/wallet-read-observation.mjs', 'server/http/responses.mjs')
 PEER = 'server/proof-api.mjs'
-OVERLAY_NAMES = (PEER, 'server/db/proof-index-reader.mjs', 'scripts/backfill-proof-indexer.mjs')
+OVERLAY_NAMES = (PEER, 'server/db/proof-index-reader.mjs', 'scripts/backfill-proof-indexer.mjs',
+    'scripts/run-proof-indexer-worker.mjs')
 NEW_NAMES = ('server/summary-build-api-base.mjs', 'server/boost-tweet.mjs', 'server/boost-tweet-hide-list.mjs',
     'server/boost-tweet-hides.mjs', 'server/boost-tweet-preview.mjs')
 COMMIT = re.compile(r'[0-9a-f]{40}\Z')
