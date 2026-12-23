@@ -12195,10 +12195,58 @@ export async function proofIndexWorkAmoCanonicalReplayEvents(
   }
 }
 
+// The states that make a stored transition large. A caller that checks only the
+// rules, commitments and flags beside them can leave them in the database.
+const WORK_AMO_BLOCK_TRANSITION_LARGE_STATES = [
+  "openingSufficientState",
+  "closingSufficientState",
+  "closingTokenState",
+  "closingIdState",
+  "closingGenericTokenState",
+  "closingWorkProjection",
+];
+
+// Wraps the complete read, so row selection and payload verification are the
+// same query. Only the listed states are dropped from the verified payload.
+function workAmoBlockTransitionWithoutLargeStatesSql(transitionSql) {
+  return `
+      SELECT
+        stored.network,
+        stored.block_height,
+        stored.block_hash,
+        stored.previous_block_hash,
+        stored.model,
+        stored.state_commitment_model,
+        stored.work_token_state_model,
+        stored.opening_network_value_q8,
+        stored.closing_network_value_q8,
+        stored.opening_state_sha256,
+        stored.closing_state_sha256,
+        stored.opening_state_payload_bytes,
+        stored.closing_state_payload_bytes,
+        stored.protocol_record_count,
+        stored.raw_protocol_candidate_count,
+        stored.transaction_count,
+        stored.event_count,
+        stored.event_set_model,
+        stored.event_set_sha256,
+        stored.event_set_payload_bytes,
+        stored.block_atomic,
+        stored.fee_once,
+        stored.invalid_zero,
+        stored.complete,
+        stored.payload - ARRAY[
+          ${WORK_AMO_BLOCK_TRANSITION_LARGE_STATES.map((key) => `'${key}'`).join(", ")}
+        ]::text[] AS payload
+      FROM (${transitionSql}) stored
+    `;
+}
+
 export async function proofIndexWorkAmoBlockTransition(
   network,
   blockHeight,
   blockHash,
+  { withoutLargeStates = false } = {},
 ) {
   const pool = proofIndexPool();
   const height = Number(blockHeight);
@@ -12232,8 +12280,7 @@ export async function proofIndexWorkAmoBlockTransition(
   const expectedWorkTokenStateModel = q16Transition
     ? WORK_AMO_V8_TOKEN_STATE_PREIMAGE_MODEL
     : null;
-  const result = await pool.query(
-    `
+  const transitionSql = `
       SELECT
         transition.network,
         transition.block_height,
@@ -12362,7 +12409,11 @@ export async function proofIndexWorkAmoBlockTransition(
         AND transition.invalid_zero = true
         AND transition.complete = true
       LIMIT 2
-    `,
+    `;
+  const result = await pool.query(
+    withoutLargeStates
+      ? workAmoBlockTransitionWithoutLargeStatesSql(transitionSql)
+      : transitionSql,
     [
       network,
       height,

@@ -6941,6 +6941,17 @@ were 5,704 ms for WORK (7,790 before) and 7,331 ms for Marketplace (7,963
 before). Twelve checks are too few to measure a change in the failure rate, but
 the audit was not the only cause of these failures.
 
+A second oversized read runs with every WORK status, in the Marketplace and WORK
+summaries among others. The Expanded Liquidity check loads the transitions of its
+first eligible block and of the current tip, 58 and 71 MB on 2026-12-23, and uses
+only their flags, block identity, commitments and declaration. That check, the
+pending Expanded Liquidity checkpoint and the two batch status reads now ask for
+the transition without its six large states. The smaller read wraps the complete
+query, so row selection and the stored payload's verification are unchanged; the
+states are dropped from the verified payload before it leaves the database.
+Readers that validate or hash a state still load all of it. This change is not on
+the node yet.
+
 Deployment sequence:
 
 1. Build and test the exact release with every V7/V8 pin empty and both gates

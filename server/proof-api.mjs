@@ -10886,7 +10886,9 @@ async function workMailBatchMetadata(network) {
     if (activation?.active) {
       const [v8, transition] = await Promise.all([
         workAmoV8Metadata(network, { force: true }),
-        proofIndexWorkAmoBlockTransition(network, tip.height, tip.blockHash),
+        proofIndexWorkAmoBlockTransition(network, tip.height, tip.blockHash, {
+          withoutLargeStates: true,
+        }),
       ]);
       const persisted = transition?.payload?.workMailBatchV1;
       if (v8?.writeAdmission !== true) reasonCode = "work-mail-batch-work-writes-paused";
@@ -11039,7 +11041,9 @@ async function workBatchMetadata(network) {
     if (activation?.active) {
       const [v8, transition] = await Promise.all([
         workAmoV8Metadata(network, { force: true }),
-        proofIndexWorkAmoBlockTransition(network, tip.height, tip.blockHash),
+        proofIndexWorkAmoBlockTransition(network, tip.height, tip.blockHash, {
+          withoutLargeStates: true,
+        }),
       ]);
       const persisted = transition?.payload?.workBatchV1;
       if (v8?.writeAdmission !== true) reasonCode = "work-batch-work-writes-paused";
@@ -11388,7 +11392,9 @@ async function expandedLiquidityMetadata(network, tipHeight, tipHash, baseAdmiss
     tipHeight, tipHash, baseAdmissionReady,
     writesEnabled: process.env.WORK_AMO_EXPANDED_LIQUIDITY_WRITES_ENABLED === "1",
     readCanonicalHash: async height => (await bitcoinRpc("getblockhash", [height]))?.result,
-    readTransition: (height, hash) => proofIndexWorkAmoBlockTransition(network, height, hash),
+    readTransition: (height, hash) => proofIndexWorkAmoBlockTransition(network, height, hash, {
+      withoutLargeStates: true,
+    }),
     readSchema: proofIndexWorkAmoExpandedLiquiditySchemaReady,
     readTip: async () => exactCoreTipFromBlockchainInfo(await bitcoinRpc("getblockchaininfo", [])),
   });
@@ -26591,7 +26597,9 @@ async function pendingExpandedLiquidityCheckpoint(network, tip) {
   const unknown = { verified: false, beforeBoundary: false, networkValueQ8: null };
   if (!tip || network !== "livenet") return unknown;
   try {
-    const transition = await proofIndexWorkAmoBlockTransition(network, tip.height, tip.blockHash);
+    const transition = await proofIndexWorkAmoBlockTransition(network, tip.height, tip.blockHash, {
+      withoutLargeStates: true,
+    });
     if (!transition?.payload || transition.blockHash !== tip.blockHash || transition.blockHeight !== tip.height) return unknown;
     const witnessed = normalizeExpandedLiquidityPins(transition.payload.expandedLiquidity);
     const verified = expandedLiquidityTransitionMatches(transition, witnessed, tip.height, tip.blockHash);
