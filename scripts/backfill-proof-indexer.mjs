@@ -76,6 +76,7 @@ import {
   compareCanonicalUtf8,
 } from "../server/canonical-order.mjs";
 import { createProofIndexPool } from "../server/db/postgres.mjs";
+import { createAfterBlockTiming } from "../server/wallet-read-observation.mjs";
 import {
   proofIndexCanonicalEventRelationParity,
   proofIndexEventParticipantsForItem,
@@ -20272,6 +20273,7 @@ async function storeCanonicalSummarySnapshot(client, options = {}) {
       canonicalSummaryUrl.searchParams.set("priorPendingSnapshot", priorPendingSnapshotId);
       canonicalSummaryUrl.searchParams.set("pendingLogHash", currentPublicLogFingerprint.pendingHash);
     }
+    options.timing?.mark("checks-before-build");
     canonicalBundle = await readJson(
       canonicalSummaryUrl,
       {
@@ -20280,7 +20282,9 @@ async function storeCanonicalSummarySnapshot(client, options = {}) {
         timeoutMs: CANONICAL_SUMMARY_REFRESH_TIMEOUT_MS,
       },
     );
+    options.timing?.mark("build");
   } catch (error) {
+    options.timing?.mark("build");
     const notAtTip = canonicalSummaryRefreshNotAtTip(error);
     const catchupDependency =
       canonicalSummaryRefreshCatchupDependency(error);
@@ -20639,6 +20643,7 @@ async function storeCanonicalSummarySnapshot(client, options = {}) {
       WORK_MARKET_V4_AUTH_VERSION,
     ],
   );
+  options.timing?.mark("checks-after-build");
   await client.query("BEGIN");
   try {
     await lockCanonicalSummaryPublicationCheckpoint(client, latestIndexedHeight, latestIndexedThroughBlockHash, options.historicalBarrier === true);
@@ -20652,6 +20657,7 @@ async function storeCanonicalSummarySnapshot(client, options = {}) {
     await client.query("ROLLBACK");
     throw error;
   }
+  options.timing?.mark("store");
   const snapshotRetention = PRUNE_LEDGER_SNAPSHOTS_AFTER_CANONICAL_SUMMARY
     ? await pruneLedgerSnapshots(client)
     : {
@@ -26860,7 +26866,7 @@ async function resumeOrphanedProductDiscovery(client) {
   }
 }
 
-async function backfillBlockScanSource(client, source) {
+async function backfillBlockScanSource(client, source, timing = null) {
   if (!BITCOIN_RPC_URL) {
     throw new Error(
       `BITCOIN_RPC_URL is required for ${source.label}; no block scan was performed`,
@@ -27268,6 +27274,7 @@ async function backfillBlockScanSource(client, source) {
       );
     }
 
+    timing?.mark("block-read");
     await client.query("BEGIN");
     try {
       // Acquire before canonical rows are touched. Bootstrap takes the same
@@ -27311,6 +27318,7 @@ async function backfillBlockScanSource(client, source) {
           workAmoV5BlockTransition,
         );
       }
+      timing?.mark("block-rows");
       const nextIndexedThroughBlockHash = String(blockHash).trim().toLowerCase();
       const nextComplete = height >= tipHeight;
       const nextStopReason = nextComplete
@@ -27354,6 +27362,7 @@ async function backfillBlockScanSource(client, source) {
             );
         }
       }
+      timing?.mark("credit-balances");
       const verifiedNextRebuild =
         nextRebuild && completedIncbRangeReplayVerification
           ? {
@@ -27394,6 +27403,7 @@ async function backfillBlockScanSource(client, source) {
         network: NETWORK, height, blockHash: nextIndexedThroughBlockHash,
       });
       await client.query("COMMIT");
+      timing?.blockCommitted(height);
       indexed += blockIndexed;
       skipped += blockSkipped;
       indexedThroughBlock = height;
@@ -33543,14 +33553,14 @@ async function backfillMempoolScanSource(client, source) {
   };
 }
 
-async function backfillSource(client, source) {
+async function backfillSource(client, source, timing = null) {
   if (source.mempoolScan) {
     return backfillMempoolScanSource(client, source);
   }
   if (source.blockScan) {
     let result;
     try {
-      result = await backfillBlockScanSource(client, source);
+      result = await backfillBlockScanSource(client, source, timing);
       if (NETWORK === "livenet" && !CANONICAL_REBUILD) {
         try { await resumeOrphanedProductDiscovery(client); }
         catch (error) { console.error(JSON.stringify({ phase: "candidate-discovery-reorg-refused", error: error.message })); }
@@ -39504,10 +39514,13 @@ const pool = createProofIndexPool({
       process.env.POW_INDEX_DB_APP_NAME ?? "proof-indexer-backfill",
   },
 });
+const afterBlockTiming = PENDING_ONLY_BACKFILL ? null : createAfterBlockTiming();
+let summaryPublished = false;
 
 try {
   const client = await pool.connect();
   try {
+    afterBlockTiming?.mark("startup");
     const pwtRangeReplayRuntime = (BOOTSTRAP_CODE_CANDIDATES_ONLY || BOOTSTRAP_JOBS_CANDIDATES_ONLY || BOOTSTRAP_PAY_CANDIDATES_ONLY || BOOTSTRAP_POWCAT_ONLY) ? { active: false } :
       await canonicalPwtRangeReplayRuntime(client);
     if (BOOTSTRAP_POWCAT_ONLY) {
@@ -39857,7 +39870,8 @@ try {
           !CANONICAL_SUMMARY_ONLY_BACKFILL
         ) {
           for (const source of SOURCES) {
-            results.push(await backfillSource(client, source));
+            results.push(await backfillSource(client, source, afterBlockTiming));
+            afterBlockTiming?.mark("scan-finish");
           }
           results.push(await repairMailParticipants(client));
           results.push(await repairConfirmedProtocolEventDataBytes(client));
@@ -39889,6 +39903,7 @@ try {
           const snapshot = STORE_LEDGER_SNAPSHOT
             ? await storeLedgerSnapshot(client)
             : null;
+          afterBlockTiming?.mark("repairs");
           const canonicalSummaryRequiredCheckpoint =
             canonicalSummaryRequiredCheckpointFromEnv();
           const canonicalSummarySnapshot =
@@ -39896,8 +39911,13 @@ try {
               ? await storeCanonicalSummarySnapshot(client, {
                   requiredCheckpoint: canonicalSummaryRequiredCheckpoint,
                   refreshPendingLog: CANONICAL_SUMMARY_ONLY_BACKFILL && Boolean(canonicalSummaryRequiredCheckpoint),
+                  timing: afterBlockTiming,
                 })
               : null;
+          if (canonicalSummarySnapshot?.skipped === false) {
+            afterBlockTiming?.mark("prune");
+            summaryPublished = true;
+          }
           console.log(
             JSON.stringify(
               {
@@ -39920,6 +39940,7 @@ try {
       }
     }
   } finally {
+    afterBlockTiming?.emit({ published: summaryPublished });
     client.release();
   }
 } finally {

@@ -1,24 +1,48 @@
 {
   "format": "pow-upgrade-impact-v1",
-  "upgrade": "shared-token-state-builds",
+  "upgrade": "after-block-timing",
   "liveCheck": "scripts/check-work-floor-display-live.mjs",
   "ciTests": [
     "scripts/check-upgrade-impact.test.mjs",
-    "server/token-state-shared-build.test.mjs",
-    "scripts/check-marketplace-read-budget.test.mjs",
+    "scripts/check-after-block-timing.test.mjs",
+    "scripts/check-canonical-performance-observation.test.mjs",
     "scripts/check-summary-transition-freshness.test.mjs"
   ],
   "reviews": [
     {
       "targets": [
-        "api"
+        "indexer"
       ],
       "disposition": "affected",
-      "reason": "Overlapping token-state builds of the same network and scope run once when the PostgreSQL snapshot is unchanged since the running build began. A read that arrives after any finished write builds for itself. Nothing is cached after a build settles, and a failed build fails the reads that joined it. Each such read adds one short query.",
+      "reason": "A confirmed or summary-only indexer run that writes a block or requests a summary build logs one private line with the block height, block count, publication result and milliseconds per span. Marks are synchronous and never throw. No write, order, fence or failure path changes, and pending-only runs and idle scans log nothing.",
       "evidence": [
-        "server/token-state-shared-build.test.mjs",
+        "scripts/check-after-block-timing.test.mjs",
         "scripts/check-index-recovery-behavior.mjs",
-        "server/db/proof-index-reader.mjs"
+        "scripts/backfill-proof-indexer.mjs"
+      ]
+    },
+    {
+      "targets": [
+        "wire",
+        "backfill-reorg",
+        "local-signing"
+      ],
+      "disposition": "compatible",
+      "reason": "No encoding, scan range, transaction boundary, reorg check, replay or signing path changes. The stopwatch is an optional argument that existing callers omit.",
+      "evidence": [
+        "scripts/check-after-block-timing.test.mjs",
+        "scripts/check-index-recovery-behavior.mjs"
+      ]
+    },
+    {
+      "targets": [
+        "api"
+      ],
+      "disposition": "compatible",
+      "reason": "The API imports the same observation module, which gains one new export. Its existing timers, receipts and responses are unchanged.",
+      "evidence": [
+        "scripts/check-canonical-performance-observation.test.mjs",
+        "server/wallet-read-observation.mjs"
       ]
     },
     {
@@ -32,32 +56,7 @@
         "inception",
         "growth",
         "accounting",
-        "liquidity"
-      ],
-      "disposition": "affected",
-      "reason": "No client code or response field changes. These surfaces read token state through the shared build and receive the rows their own build would have read. Cutover and precision policies still run per request, and a frozen-row test shows they do not write to shared rows. Wallet snapshot, preflight and request-scoped reads never share.",
-      "evidence": [
-        "server/token-state-shared-build.test.mjs",
-        "scripts/check-index-recovery-behavior.mjs",
-        "scripts/check-current-growth.test.mjs"
-      ]
-    },
-    {
-      "targets": [
-        "wire",
-        "indexer",
-        "backfill-reorg",
-        "local-signing"
-      ],
-      "disposition": "compatible",
-      "reason": "No encoding, scan, replay, summary build or signing path changes. A reorg or index write finishes a transaction, which changes the snapshot and stops later reads from joining an older build.",
-      "evidence": [
-        "server/token-state-shared-build.test.mjs",
-        "scripts/check-index-recovery-behavior.mjs"
-      ]
-    },
-    {
-      "targets": [
+        "liquidity",
         "landing",
         "nft",
         "boost",
@@ -78,9 +77,9 @@
         "pages"
       ],
       "disposition": "compatible",
-      "reason": "These surfaces do not depend on the token-state build, or read it only through unchanged responses. No route, link, metadata or gate changes.",
+      "reason": "These surfaces read published index and summary data, whose content and publication rules are unchanged. No client code, route, response field or gate changes.",
       "evidence": [
-        "server/token-state-shared-build.test.mjs",
+        "scripts/check-index-recovery-behavior.mjs",
         "scripts/check-live-data-contract.mjs"
       ]
     },
@@ -89,10 +88,10 @@
         "compatibility"
       ],
       "disposition": "compatible",
-      "reason": "The response contract is unchanged. PostgreSQL 13 or later provides pg_current_snapshot; if that read fails, every request builds for itself as before.",
+      "reason": "No stored data, schema or response contract changes. Install the observation module before the indexer, which imports the stopwatch from it.",
       "evidence": [
-        "server/token-state-shared-build.test.mjs",
-        "server/db/proof-index-reader.mjs"
+        "scripts/check-after-block-timing.test.mjs",
+        "server/wallet-read-observation.mjs"
       ]
     }
   ]
