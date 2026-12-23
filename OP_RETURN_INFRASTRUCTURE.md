@@ -2539,6 +2539,13 @@ a median of 14 seconds after the new block arrived. The API may still finish the
 abandoned build. A reorg, a failed poll or an exact-checkpoint build changes
 nothing here. The confirmed scan itself is never stopped.
 
+The block that reaches the tip still replays every confirmed credit event and
+proves each supply, but writes only the `credit_balances` rows that differ from
+the replay, including rows that no longer have a holder. A block without a
+balance change writes none. `credit_balances.updated_at`, and a holder's
+`updatedAt`, is therefore the time that balance last changed, not the time of
+the last indexed block.
+
 The shared JSON writer in `server/http/responses.mjs` never sets headers on a
 response that has already started, ended or been destroyed. An error raised
 after a response began, such as a canonical summary stream whose indexer

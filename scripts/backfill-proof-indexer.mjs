@@ -9634,16 +9634,12 @@ async function rebuildConfirmedCreditBalancesFromCanonicalEvents(
   if (replayedTokenIds.length === 0) {
     return { holders: 0, tokens: 0 };
   }
-  await client.query(
-    `
-      DELETE FROM proof_indexer.credit_balances
-      WHERE network = $1
-        AND token_id = ANY($2::text[])
-    `,
-    [NETWORK, replayedTokenIds],
-  );
+  // The replay above always recomputes every balance and proves the supply.
+  // Only rows that differ from it are written, so updated_at is the time a
+  // balance last changed.
+  const balanceKey = (tokenId, address) => `${tokenId}:${address}`;
+  const replayedBalances = new Map();
   let holders = 0;
-  const insertedBalanceKeys = new Set();
   for (const tokenId of replayedTokenIds) {
     const balances = balancesByToken.get(tokenId);
     for (const [address, balance] of [...balances.entries()].sort((left, right) =>
@@ -9652,40 +9648,77 @@ async function rebuildConfirmedCreditBalancesFromCanonicalEvents(
       if (balance === 0n) {
         continue;
       }
-      await client.query(
-        `
-          INSERT INTO proof_indexer.credit_balances (
-            network,
-            token_id,
-            address,
-            confirmed_balance,
-            pending_delta,
-            updated_at
-          )
-          VALUES ($1, $2, $3, $4, $5, now())
-        `,
-        [
-          NETWORK,
-          tokenId,
-          address,
-          balance.toString(),
-          (
-            pendingDeltas.get(`${tokenId}:${address}`) ?? 0n
-          ).toString(),
-        ],
-      );
-      insertedBalanceKeys.add(`${tokenId}:${address}`);
+      const key = balanceKey(tokenId, address);
+      replayedBalances.set(key, {
+        address,
+        confirmed: balance.toString(),
+        pending: (pendingDeltas.get(key) ?? 0n).toString(),
+        tokenId,
+      });
       holders += 1;
     }
   }
   for (const [key, pendingDelta] of pendingDeltas) {
-    if (pendingDelta === 0n || insertedBalanceKeys.has(key)) {
+    if (pendingDelta === 0n || replayedBalances.has(key)) {
       continue;
     }
     const separator = key.indexOf(":");
     const tokenId = key.slice(0, separator);
     const address = key.slice(separator + 1);
     if (!replayedTokenIds.includes(tokenId) || !address) {
+      continue;
+    }
+    replayedBalances.set(key, {
+      address,
+      confirmed: "0",
+      pending: pendingDelta.toString(),
+      tokenId,
+    });
+  }
+  const storedResult = await client.query(
+    `
+      SELECT token_id, address,
+        confirmed_balance::text AS stored_confirmed,
+        pending_delta::text AS stored_pending
+      FROM proof_indexer.credit_balances
+      WHERE network = $1
+        AND token_id = ANY($2::text[])
+    `,
+    [NETWORK, replayedTokenIds],
+  );
+  const unchanged = new Set();
+  const outdated = [];
+  for (const row of storedResult.rows) {
+    const key = balanceKey(row.token_id, row.address);
+    const replayed = replayedBalances.get(key);
+    if (
+      replayed &&
+      replayed.confirmed === row.stored_confirmed &&
+      replayed.pending === row.stored_pending
+    ) {
+      unchanged.add(key);
+    } else {
+      outdated.push(row);
+    }
+  }
+  if (outdated.length > 0) {
+    await client.query(
+      `
+        DELETE FROM proof_indexer.credit_balances
+        WHERE network = $1
+          AND (token_id, address) IN (
+            SELECT * FROM unnest($2::text[], $3::text[])
+          )
+      `,
+      [
+        NETWORK,
+        outdated.map((row) => row.token_id),
+        outdated.map((row) => row.address),
+      ],
+    );
+  }
+  for (const [key, balance] of replayedBalances) {
+    if (unchanged.has(key)) {
       continue;
     }
     await client.query(
@@ -9698,9 +9731,15 @@ async function rebuildConfirmedCreditBalancesFromCanonicalEvents(
           pending_delta,
           updated_at
         )
-        VALUES ($1, $2, $3, 0, $4, now())
+        VALUES ($1, $2, $3, $4, $5, now())
       `,
-      [NETWORK, tokenId, address, pendingDelta.toString()],
+      [
+        NETWORK,
+        balance.tokenId,
+        balance.address,
+        balance.confirmed,
+        balance.pending,
+      ],
     );
   }
   return {
