@@ -1888,14 +1888,17 @@ expect(
   "API pending WORK verifier stages bind the direct V8 transition closing token state",
   /async function pendingWorkVerifierStageConfirmedBaseResponsive\(\.\.\.args\)[\s\S]*?return pendingBaseValidationLane\.run\(\.\.\.args\);/u.test(server) &&
     /workerData: \{ kind: "pending-work-confirmed-base-v1" \}/u.test(server) &&
-    /workerData\?\.kind === "pending-work-confirmed-base-v1"\) \{\s*startPendingBaseValidationWorker\(parentPort, pendingWorkVerifierStageConfirmedBase\);/u.test(server) &&
+    /workerData\?\.kind === "pending-work-confirmed-base-v1"\) \{\s*startPendingBaseValidationWorker\(parentPort, pendingWorkVerifierStageLoadConfirmedBase\);/u.test(server) &&
     /import \{[\s\S]*?WORK_AMO_V8_BLOCK_SEQUENCER_MODEL[\s\S]*?\} from "\.\/work-amo-v8\.mjs";/u.test(
       server,
     ) &&
     /async function pendingWorkVerifierStageConfirmedTransitionCommitment[\s\S]*?proofIndexWorkAmoBlockTransition\([\s\S]*?workAmoV8CanonicalTokenStateCommitment\(\s*transition\?\.payload\?\.closingTokenState,?\s*\)[\s\S]*?transition\.workTokenStateModel !==[\s\S]*?WORK_AMO_V8_TOKEN_STATE_PREIMAGE_MODEL/u.test(
       server,
     ) &&
-    /const \[\s*initialTokenPayload,\s*initialTransitionCommitment,\s*transactions,\s*\] = await Promise\.all\([\s\S]*?pendingWorkVerifierStageConfirmedTransitionCommitment\([\s\S]*?const initialBase = await pendingWorkVerifierStageConfirmedBaseResponsive\([\s\S]*?initialTransitionCommitment/u.test(
+    /async function pendingWorkVerifierStageLoadConfirmedBase\(network, tip\) \{\s*const \[payload, transitionCommitment\] = await Promise\.all\(\[\s*proofIndexCanonicalSummaryTokenTablePayload\([\s\S]*?pendingWorkVerifierStageConfirmedTransitionCommitment\(network, tip\),\s*\]\);\s*return pendingWorkVerifierStageConfirmedBase\(\s*payload,\s*tip,\s*transitionCommitment,?\s*\);/u.test(
+      server,
+    ) &&
+    /const \[initialBase, transactions\] = await Promise\.all\(\[\s*pendingWorkVerifierStageConfirmedBaseResponsive\([\s\S]*?const initialTransitionCommitment =\s*initialBase\.commitment\.tokenStateCommitment;/u.test(
       server,
     ) &&
     /const finalTransitionCommitment =\s*await pendingWorkVerifierStageConfirmedTransitionCommitment\([\s\S]*?const finalReadinessEpoch =\s*await proofIndexReadinessEpochCheckpoint\(request\.network\);\s*if \(\s*!finalReadinessEpoch \|\|\s*!isDeepStrictEqual\(finalReadinessEpoch, initialReadinessEpoch\) \|\|\s*!isDeepStrictEqual\(\s*finalTransitionCommitment,\s*initialTransitionCommitment,?\s*\)/u.test(

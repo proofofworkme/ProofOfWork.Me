@@ -74933,11 +74933,19 @@ function proofIndexTokenStateTablesSource(source) {
     .includes("proof-indexer-token-state-tables");
 }
 
-// Only pure confirmed-base validation runs here. Database/RPC access, request
-// authentication and all before/after authority fences remain in the API lane.
+// The indexer abandons a stage request after 30 seconds. The deadline covers
+// queueing, the load and the validation, and ends before that.
+const PENDING_BASE_WORKER_TIMEOUT_MS = 27_000;
+const PENDING_BASE_WORKER_HEAP_MB = 2_048;
+const PENDING_BASE_WORKER_DB_CONNECTIONS = 8;
+
+// The confirmed-base load, its validation and the opening transition proof run
+// here, so their parsing cannot hold up other API answers. Core access, request
+// authentication, the before/after authority fences and the closing transition
+// proof remain in the API lane.
 function createPendingBaseValidationLane({
   createWorker,
-  timeoutMs = 20_000,
+  timeoutMs = PENDING_BASE_WORKER_TIMEOUT_MS,
   maxQueued = 1,
 } = {}) {
   let worker = null;
@@ -75047,7 +75055,16 @@ const pendingBaseValidationLane = isMainThread
   ? createPendingBaseValidationLane({
       createWorker: () => new Worker(new URL(import.meta.url), {
         workerData: { kind: "pending-work-confirmed-base-v1" },
-        resourceLimits: { maxOldGenerationSizeMb: 768, stackSizeMb: 8 },
+        // The worker opens its own database connections, under its own name.
+        env: {
+          ...process.env,
+          POW_INDEX_DB_APP_NAME: "proof-index-pending-check",
+          POW_INDEX_DB_POOL_MAX: String(PENDING_BASE_WORKER_DB_CONNECTIONS),
+        },
+        resourceLimits: {
+          maxOldGenerationSizeMb: PENDING_BASE_WORKER_HEAP_MB,
+          stackSizeMb: 8,
+        },
       }),
     })
   : null;
@@ -75066,12 +75083,12 @@ function startPendingBaseValidationWorker(port, validate) {
   let active = false;
   port.on("message", async (message) => {
     if (active || !Number.isSafeInteger(message?.id) || message.id <= 0 ||
-        !Array.isArray(message.args) || message.args.length !== 3) {
+        !Array.isArray(message.args) || message.args.length !== 2) {
       throw new Error("Invalid confirmed-base worker request.");
     }
     active = true;
     try {
-      const value = validate(...message.args);
+      const value = await validate(...message.args);
       port.postMessage({ id: message.id, type: "result", value });
     } catch (error) {
       port.postMessage({ id: message.id, type: "error", error: {
@@ -75373,6 +75390,21 @@ function pendingWorkVerifierStageConfirmedBase(
     },
     state,
   };
+}
+
+async function pendingWorkVerifierStageLoadConfirmedBase(network, tip) {
+  const [payload, transitionCommitment] = await Promise.all([
+    proofIndexCanonicalSummaryTokenTablePayload(network, {
+      exactHash: tip.blockHash,
+      exactHeight: tip.height,
+    }),
+    pendingWorkVerifierStageConfirmedTransitionCommitment(network, tip),
+  ]);
+  return pendingWorkVerifierStageConfirmedBase(
+    payload,
+    tip,
+    transitionCommitment,
+  );
 }
 
 function pendingWorkVerifierStageCoreAuthority(
@@ -76787,16 +76819,8 @@ async function pendingWorkVerifierStagePayload(value) {
     ),
   ]);
 
-  const [
-    initialTokenPayload,
-    initialTransitionCommitment,
-    transactions,
-  ] = await Promise.all([
-    proofIndexCanonicalSummaryTokenTablePayload(request.network, {
-      exactHash: initialTip.blockHash,
-      exactHeight: initialTip.height,
-    }),
-    pendingWorkVerifierStageConfirmedTransitionCommitment(
+  const [initialBase, transactions] = await Promise.all([
+    pendingWorkVerifierStageConfirmedBaseResponsive(
       request.network,
       initialTip,
     ),
@@ -76830,11 +76854,8 @@ async function pendingWorkVerifierStagePayload(value) {
       },
     ),
   ]);
-  const initialBase = await pendingWorkVerifierStageConfirmedBaseResponsive(
-    initialTokenPayload,
-    initialTip,
-    initialTransitionCommitment,
-  );
+  const initialTransitionCommitment =
+    initialBase.commitment.tokenStateCommitment;
   // Replay receives the base state. Retain the exact confirmed listing identities
   // now, so the closing scope proof cannot observe any replay-side mutation.
   const confirmedListingScope = pendingWorkVerifierStageListingScopeBase(
@@ -86266,7 +86287,7 @@ server.listen(PORT, HOST, () => {
   setTimeout(() => { void warmDnsVerifiedCoverage(); }, 5_000).unref();
 });
 } else if (workerData?.kind === "pending-work-confirmed-base-v1") {
-  startPendingBaseValidationWorker(parentPort, pendingWorkVerifierStageConfirmedBase);
+  startPendingBaseValidationWorker(parentPort, pendingWorkVerifierStageLoadConfirmedBase);
 } else {
   throw new Error("Unsupported API worker entrypoint.");
 }
