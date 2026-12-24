@@ -6956,8 +6956,58 @@ pending Expanded Liquidity checkpoint and the two batch status reads now ask for
 the transition without its six large states. The smaller read wraps the complete
 query, so row selection and the stored payload's verification are unchanged; the
 states are dropped from the verified payload before it leaves the database.
-Readers that validate or hash a state still load all of it. This change is not on
-the node yet.
+Readers that validate or hash a state still load all of it.
+
+With the owner's approval this change reached the node on 2026-12-23 UTC, from
+commit `6e08ce72`, through the same install tool. Two files were merged from
+`b0953821` to `6e08ce72`, with one gateway, API and worker restart each, and
+neither needed a restore:
+
+- `server/db/proof-index-reader.mjs` at 23:36:26 UTC:
+  `6249e45454b7995cbef7e8ec059556604d3aff9345cf5fc69faa3d4144639542` became
+  `a9cda77a37f5f8e2d607d08bb6c3b58c0a30d88ffb9fbdbdb7202b3cf4741821`.
+- `server/proof-api.mjs` at 23:39:36 UTC:
+  `22ea560b6db6fcc876ecbbc15039590c47e6983dc22f40c1028bb32fd2aab7fe` became
+  `7ed8c8ef484f9b83305bb84d5a6c9fef75f6f181bbc9c663d82fa0b59562b946`.
+
+The receipts are `transition-read-cost-reader-20261224T000000Z.json` and
+`transition-read-cost-api-20261224T000000Z.json` in
+`/var/lib/proofofwork/amo-forward-settings/`; the time in their names is a label.
+`proofofwork-api-summary-build` was not restarted and still runs the earlier
+files, with the same results. After the first restart, Expanded Liquidity listing
+writes reported paused until the first pending scan finished at 23:38:26 UTC.
+
+The accepted overlay list was refreshed for these two files, 106 overlays before
+and after, to manifest
+`9cd1a1ee9b453fcc0c780f7d667a582b8a299d8a5ff248b5bec6eede181f558e`, with evidence
+in `/data/proofofwork-release-backups/node-transition-read-cost-receipts-20261224`.
+The runtime archive that followed has runtime SHA-256
+`f5c28129ca85d1d7c5115a419cb49228529a88d55455ab2066343e1cc5ade82f` and archive
+SHA-256 `d4107632a61dcd905e6cfc022fdc2cfd731dc1959c218485d51f74ffcf90bf11`, and
+release health verified 35 of 35 archives. The WORK floor display, wallet
+reservation, batch status, marketplace, mail and ledger checks all passed after
+the install. To roll back, restore the API first, then the reader, and both
+before any earlier change to the same files.
+
+Timings from the API log, the 4.7 hours between the previous install and this one
+against the first 61 minutes after (ms). Route rows count only answers over one
+second, which leaves out cached ones:
+
+| Reading | Before: runs, median, p90, max | After: runs, median, p90, max |
+| --- | --- | --- |
+| Marketplace summary | 57, 7,486, 12,628, 20,802 | 15, 6,814, 8,383, 11,038 |
+| WORK summary | 60, 5,606, 9,637, 16,133 | 16, 5,582, 8,464, 10,370 |
+| `snapshot-assembly` | 443, 3,037, 5,644, 13,251 | 181, 2,845, 4,766, 6,856 |
+| `full-audit-execution` | 425, 3,061, 3,715, 7,321 | 110, 3,070, 3,537, 5,066 |
+| Pending WORK check | 43, 22,508, 25,796, 30,379 | 11, 20,933, 21,558, 22,330 |
+
+The gain is smaller than the 1 to 1.5 seconds per rebuild that was expected: the
+medians moved little, and one hour cannot show whether the shorter slow tail is
+due to this change. The summary route check did not fail less often, 3 of 13
+against 14 of 56. One failure was a 503 while block 981364 was being indexed. The
+other two were Marketplace answers of 11,111 and 10,044 ms, over the 10,000 ms
+limit. No new error type appeared, and the seven blocks 981360 to 981366 took 61 to
+68 seconds each, the first of them processed between the two restarts.
 
 Deployment sequence:
 
