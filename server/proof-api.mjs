@@ -74886,6 +74886,10 @@ async function pendingWorkVerifierStageConfirmedTransitionCommitment(
     network,
     tip.height,
     tip.blockHash,
+    {
+      withoutLargeStates: true,
+      keepLargeStates: ["closingTokenState", "closingSufficientState"],
+    },
   );
   let tokenStateCommitment = null;
   try {

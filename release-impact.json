@@ -1,11 +1,12 @@
 {
   "format": "pow-upgrade-impact-v1",
-  "upgrade": "transition-read-cost",
+  "upgrade": "pending-check-transition-read",
   "liveCheck": "scripts/check-work-floor-display-live.mjs",
   "ciTests": [
     "scripts/check-upgrade-impact.test.mjs",
     "scripts/check-transition-read-cost.test.mjs",
     "scripts/check-pending-stage-closing-fence.test.mjs",
+    "scripts/check-pending-base-worker.test.mjs",
     "scripts/check-readiness-audit-read-cost.test.mjs",
     "server/work-amo-v8-metadata-readiness.test.mjs"
   ],
@@ -15,9 +16,10 @@
         "api"
       ],
       "disposition": "affected",
-      "reason": "The Expanded Liquidity check, its pending checkpoint and the two batch status reads load a block transition without its six large states, which they never use. Row selection, payload verification, every check and every response field are unchanged.",
+      "reason": "The pending WORK check loads the tip transition with only the two large states it hashes and compares, at its start and its end. Row selection, payload verification, the commitment proof and every refusal are unchanged.",
       "evidence": [
         "scripts/check-transition-read-cost.test.mjs",
+        "scripts/check-pending-stage-closing-fence.test.mjs",
         "server/db/proof-index-reader.mjs"
       ]
     },
@@ -29,9 +31,10 @@
         "indexer"
       ],
       "disposition": "compatible",
-      "reason": "No encoding, scan, reorg, indexing or signing path changes. Replay and every read that validates or hashes a state still load the complete transition.",
+      "reason": "The worker sends the same request and receives the same decisions and commitments. No encoding, scan, reorg or signing path changes.",
       "evidence": [
         "scripts/check-transition-read-cost.test.mjs",
+        "scripts/check-pending-stage-closing-fence.test.mjs",
         "scripts/check-index-recovery-behavior.mjs"
       ]
     },
@@ -67,9 +70,10 @@
         "pages"
       ],
       "disposition": "compatible",
-      "reason": "These surfaces receive the same WORK, Expanded Liquidity and batch status. No client code, route or gate changes.",
+      "reason": "These surfaces receive the same pending WORK decisions. No client code, route or gate changes.",
       "evidence": [
-        "scripts/check-transition-read-cost.test.mjs"
+        "scripts/check-transition-read-cost.test.mjs",
+        "scripts/check-pending-stage-closing-fence.test.mjs"
       ]
     },
     {
@@ -77,7 +81,7 @@
         "compatibility"
       ],
       "disposition": "compatible",
-      "reason": "No schema or stored format changes. The previous API reads the same rows, so either version can follow the other.",
+      "reason": "No schema, stored format or stage model changes. The previous API reads the same rows, so either version can follow the other.",
       "evidence": [
         "scripts/check-transition-read-cost.test.mjs",
         "scripts/check-index-recovery-behavior.mjs"
