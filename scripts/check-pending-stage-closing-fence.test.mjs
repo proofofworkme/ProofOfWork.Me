@@ -54,8 +54,15 @@ function harness({ during = () => {}, final = () => {}, scopes = [[], []] } = {}
     fetchTransactionFromBitcoinRpc: async (id) => ({ txid: id }),
     mapWithConcurrencyStopAndDrain: async (items, _limit, read) => Promise.all(items.map(read)),
     pendingWorkVerifierStageCommitmentSha256: (label) => label,
-    pendingWorkVerifierStageConfirmedBaseResponsive: async (payload, _tip, commitment) => {
+    // The worker's part: it reads the history and the opening proof itself.
+    pendingWorkVerifierStageConfirmedBaseResponsive: async (network, at) => {
+      assert.deepEqual([network, at], ["livenet", tip]);
       calls.base += 1;
+      calls.load += 1;
+      calls.transition += 1;
+      calls.order.push("load", "transition");
+      const payload = { rows: "rows-1" };
+      const commitment = clone(world.transition);
       return {
         commitment: { sha256: payload.rows, tokenStateCommitment: commitment },
         state: {
@@ -112,11 +119,6 @@ function harness({ during = () => {}, final = () => {}, scopes = [[], []] } = {}
       if (!mempool.includes(txid)) fail("MEMBERSHIP");
     },
     proofIndexCanonicalStateMetaPayload: async () => ({}),
-    proofIndexCanonicalSummaryTokenTablePayload: async () => {
-      calls.load += 1;
-      calls.order.push("load");
-      return { rows: "rows-1" };
-    },
     proofIndexExactlyCoversCoreTip: () => world.covered,
     proofIndexOperationalStatusPayload: async () => ({}),
     proofIndexReadinessEpochCheckpoint: async () => {

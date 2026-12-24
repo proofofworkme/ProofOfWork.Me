@@ -7,7 +7,8 @@ import { workAmoV5CanonicalPayloadCommitment } from "../server/work-amo-v5.mjs";
 const source = readFileSync(new URL("../server/proof-api.mjs", import.meta.url), "utf8");
 const laneSource = source.slice(source.indexOf("function createPendingBaseValidationLane("), source.indexOf("const pendingBaseValidationLane ="));
 const stageError = (code, message, details) => Object.assign(new Error(message), { statusCode: 503, details: { code, ...details } });
-const createLane = new Function("pendingWorkVerifierStageError", `${laneSource}; return createPendingBaseValidationLane;`)(stageError);
+const createLane = new Function("pendingWorkVerifierStageError", "PENDING_BASE_WORKER_TIMEOUT_MS",
+  `${laneSource}; return createPendingBaseValidationLane;`)(stageError, 27_000);
 const workerSource = source.slice(source.indexOf("function startPendingBaseValidationWorker("), source.indexOf("function pendingWorkVerifierStageConfirmedBase(\n"));
 const turn = () => new Promise(resolve => setImmediate(resolve));
 class FakeWorker extends EventEmitter {
@@ -68,19 +69,20 @@ test("CPU work runs off the caller event loop and returns the unchanged value", 
   const lane = createLane({ createWorker: () => new Worker(`
     const { parentPort } = require('node:worker_threads');
     ${workerSource}
-    startPendingBaseValidationWorker(parentPort, (payload, tip, commitment) => {
+    startPendingBaseValidationWorker(parentPort, async (payload, tip) => {
+      await new Promise(resolve => setTimeout(resolve, 5));
       const until = Date.now() + 150; while (Date.now() < until) {}
       if (payload.invalid) throw Object.assign(new Error('invalid'), { statusCode:503, details:{code:'BASE_INVALID'} });
-      return { state: payload, tip, commitment };
+      return { state: payload, tip };
     });`, { eval: true }) });
   let ticks = 0; const timer = setInterval(() => { ticks += 1; }, 10);
   try {
     const payload = { nested: [1, "proof", { amount: "2100000000000000000000" }] };
-    assert.deepEqual(await lane.run(payload, { height: 972783 }, { sha256: "a".repeat(64) }), {
-      state: payload, tip: { height: 972783 }, commitment: { sha256: "a".repeat(64) },
+    assert.deepEqual(await lane.run(payload, { height: 972783 }), {
+      state: payload, tip: { height: 972783 },
     });
     assert.ok(ticks >= 5, `caller was not responsive: ${ticks} ticks`);
-    await assert.rejects(lane.run({ invalid: true }, {}, {}), e => e.statusCode === 503 && e.details.code === "BASE_INVALID");
+    await assert.rejects(lane.run({ invalid: true }, {}), e => e.statusCode === 503 && e.details.code === "BASE_INVALID");
   } finally { clearInterval(timer); await lane.close(); }
 });
 
@@ -237,4 +239,83 @@ test("removing the redundant clone preserves exact position, duplicate, conserva
     const fixture = confirmedBaseFixture(options);
     assert.throws(() => fixture.validate(fixture.payload, fixture.tip, fixture.commitment), error => error.statusCode === 503);
   }
+});
+
+const loadSource = declaration("pendingWorkVerifierStageLoadConfirmedBase", "pendingWorkVerifierStageCoreAuthority");
+const loader = (deps) => new Function(...Object.keys(deps),
+  `return async ${loadSource.slice(loadSource.indexOf("function"))}`)(...Object.values(deps));
+const exactTip = { height: 10, blockHash: "b".repeat(64) };
+
+test("the worker reads the exact tip and gives the validator its own load and proof", async () => {
+  const seen = [];
+  const load = loader({
+    proofIndexCanonicalSummaryTokenTablePayload: async (...args) => { seen.push(["load", ...args]); return "payload"; },
+    pendingWorkVerifierStageConfirmedTransitionCommitment: async (...args) => { seen.push(["proof", ...args]); return "proof"; },
+    pendingWorkVerifierStageConfirmedBase: (...args) => args,
+  });
+  assert.deepEqual(await load("livenet", exactTip), ["payload", exactTip, "proof"]);
+  assert.deepEqual(seen, [
+    ["load", "livenet", { exactHash: exactTip.blockHash, exactHeight: 10 }],
+    ["proof", "livenet", exactTip],
+  ]);
+});
+
+test("a failed load, a failed proof or an unavailable tip refuses with the same code as before", async () => {
+  const fixture = confirmedBaseFixture();
+  const deps = {
+    proofIndexCanonicalSummaryTokenTablePayload: async () => fixture.payload,
+    pendingWorkVerifierStageConfirmedTransitionCommitment: async () => fixture.commitment,
+    pendingWorkVerifierStageConfirmedBase: fixture.validate,
+  };
+  const run = (change) => loader({ ...deps, ...change })("livenet", fixture.tip);
+  assert.deepEqual(await run({}), fixture.validate(fixture.payload, fixture.tip, fixture.commitment));
+  const code = (expected) => (error) => error.statusCode === 503 && error.details.code === expected;
+  await assert.rejects(run({ proofIndexCanonicalSummaryTokenTablePayload: async () => null }),
+    code("PENDING_WORK_STAGE_BASE_UNAVAILABLE"));
+  await assert.rejects(run({ pendingWorkVerifierStageConfirmedTransitionCommitment: async () => null }),
+    code("PENDING_WORK_STAGE_BASE_COMMITMENT_INVALID"));
+  await assert.rejects(run({ pendingWorkVerifierStageConfirmedTransitionCommitment: async () => {
+    throw stageError("PENDING_WORK_STAGE_BASE_UNAVAILABLE", "no transition");
+  } }), code("PENDING_WORK_STAGE_BASE_UNAVAILABLE"));
+  await assert.rejects(run({ proofIndexCanonicalSummaryTokenTablePayload: async () => { throw new Error("database"); } }),
+    /database/u);
+});
+
+test("the worker heap cap keeps its margin over the measured load", () => {
+  // Filling a worker's heap can abort the whole process, so no test does that.
+  // The load and validation passed with 1,024 MB on 2026-12-23.
+  const cap = Number(/PENDING_BASE_WORKER_HEAP_MB = ([\d_]+);/u.exec(source)[1].replaceAll("_", ""));
+  assert.ok(cap >= 4 * 1_024, `${cap} MB`);
+  assert.match(source, /maxOldGenerationSizeMb: PENDING_BASE_WORKER_HEAP_MB,/u);
+});
+
+test("a worker that dies during a check refuses it, and the next check gets a new worker", async () => {
+  let created = 0;
+  const lane = createLane({ createWorker: () => { created += 1; return new Worker(`
+    const { parentPort } = require('node:worker_threads');
+    ${workerSource}
+    startPendingBaseValidationWorker(parentPort, async (die) => {
+      if (die) { setImmediate(() => { throw new Error("worker died"); }); await new Promise(() => {}); }
+      return "ok";
+    });`, { eval: true }); } });
+  try {
+    await assert.rejects(lane.run(true, {}), (error) => error.statusCode === 503 &&
+      error.details.code === "PENDING_WORK_STAGE_CPU_UNAVAILABLE" && error.details.reason === "worker-error");
+    assert.equal(await lane.run(false, {}), "ok");
+    assert.equal(created, 2);
+  } finally { await lane.close(); }
+});
+
+test("the worker deadline ends before the indexer abandons the request", () => {
+  const deadline = Number(/PENDING_BASE_WORKER_TIMEOUT_MS = ([\d_]+);/u.exec(source)[1].replaceAll("_", ""));
+  const indexer = readFileSync(new URL("./backfill-proof-indexer.mjs", import.meta.url), "utf8");
+  const abandoned = Number(/PENDING_ONLY_VERIFIER_MAX_MS = ([\d_]+);/u.exec(indexer)[1].replaceAll("_", ""));
+  assert.ok(deadline > 20_000 && deadline <= abandoned - 2_000, `${deadline} of ${abandoned}`);
+});
+
+test("the worker keeps its own bounded database pool", () => {
+  const lane = source.slice(source.indexOf("const pendingBaseValidationLane ="),
+    source.indexOf("async function pendingWorkVerifierStageConfirmedBaseResponsive("));
+  assert.match(lane, /env: \{\s*\.\.\.process\.env,\s*POW_INDEX_DB_APP_NAME: "proof-index-pending-check",\s*POW_INDEX_DB_POOL_MAX: String\(PENDING_BASE_WORKER_DB_CONNECTIONS\),/u);
+  assert.match(source, /PENDING_BASE_WORKER_DB_CONNECTIONS = 8;/u);
 });

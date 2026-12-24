@@ -2408,6 +2408,21 @@ repeat the same rows. Exact positions, conservation and the V8 and canonical
 payload commitments are still checked on that load. Core, index, mempool, absence
 and confirmed-removal evidence, the recorded transition commitment and historical
 listing scopes are still read at both ends.
+
+The load, the validation and the opening proof of the tip transition run in one
+worker thread, so parsing the full history no longer holds up other API answers.
+The API's main thread keeps request authentication, every Core read, the readiness
+epoch and coverage reads at both ends, the replay, and its own closing proof of
+the transition, which must equal the worker's. The queries, the validator and
+every refusal are unchanged, and nothing is kept for a later run. The worker has
+a 4,096 MB heap cap, its own pool of at most 8 database connections named
+`proof-index-pending-check`, and a 27 second deadline that includes queueing,
+because the indexer abandons the request after 30 seconds. A worker error,
+a full queue or a missed deadline refuses the run; there is no fallback on the
+main thread. A full heap is different: it usually stops only the worker, but Node
+can abort the whole API, so the cap is four times the 1,024 MB that the load was
+seen to fit in. Measure it again as the WORK history grows. The readiness audit inside the load is no longer shared with other
+requests on the main thread, so both may run it for the same epoch.
 `scripts/check-pending-stage-closing-fence.test.mjs` fails if a table reached by
 the load is neither covered by the epoch triggers nor a reviewed exception.
 
