@@ -2426,6 +2426,67 @@ requests on the main thread, so both may run it for the same epoch.
 `scripts/check-pending-stage-closing-fence.test.mjs` fails if a table reached by
 the load is neither covered by the epoch triggers nor a reviewed exception.
 
+With the owner's approval this change reached the node on 2026-12-24 UTC, from
+commit `f81327c8`, through the same install tool. Two files were merged from
+`6e08ce72` to `f81327c8`, with one gateway, API and worker restart each, and
+neither needed a restore:
+
+- `server/db/proof-index-reader.mjs` at 02:26:41 UTC:
+  `a9cda77a37f5f8e2d607d08bb6c3b58c0a30d88ffb9fbdbdb7202b3cf4741821` became
+  `8e61cbd57d88f791e2223d50ee63220fc19488d7811edf7582bde82a51bd9cfe`.
+- `server/proof-api.mjs` at 02:27:53 UTC:
+  `7ed8c8ef484f9b83305bb84d5a6c9fef75f6f181bbc9c663d82fa0b59562b946` became
+  `8ce37cbbcbda0b04305758a99669975b76ed556d33d378ef054e8a70b4402e2a`.
+
+Before any restart, the new worker ran twice on the node from a temporary folder,
+with read-only database sessions. The six complete loads took 17.4, 16.0, 20.4,
+16.2, 15.3 and 17.4 seconds against the 27 second deadline. The 20.4 second run was
+over the 20 second limit set for the trial, so the install stopped there and the
+owner approved it after the second trial.
+
+The receipts are `pending-check-load-reader-20261224T030000Z.json` and
+`pending-check-load-api-20261224T030000Z.json` in
+`/var/lib/proofofwork/amo-forward-settings/`; the time in their names is a label.
+`proofofwork-api-summary-build` was not restarted. The reader had to go first:
+the earlier reader drops the closing state that the new API needs, so the new API
+with the old reader would refuse every pending check.
+
+The accepted overlay list was refreshed for these two files, 106 overlays before and after,
+to manifest `e3be4acee8e08932dbdee14a9ba56ec91c68a4a6d11b70ec423409038adcce77`,
+with evidence in `/data/proofofwork-release-backups/node-pending-check-load-receipts-20261224`.
+The runtime archive that followed has runtime SHA-256
+`8ac1232dff191625e457defcce6a2c983dad20c2f8d1f3859d779a3539a2e4b9` and archive SHA-256
+`3d190eda7e751a18d2fda1624cea907a1fdbedb4340151bc272f764c88285128`, and release
+health verified 36 of 36 archives. The WORK floor display, wallet
+reservation, batch status, marketplace, mail and ledger checks all passed. To roll
+back, restore the API first, then the reader, and both before any earlier change
+to the same files.
+
+Timings from the API log, the 2.8 hours between the previous install and this one
+against the first 3.0 hours after (ms). Route rows count only answers over one
+second, which leaves out cached ones:
+
+| Reading | Before: runs, median, p90, max | After: runs, median, p90, max |
+| --- | --- | --- |
+| Pending WORK check | 28, 21,782, 30,790, 38,054 | 26, 18,292, 20,826, 22,866 |
+| Marketplace summary | 34, 7,060, 11,038, 25,665 | 36, 7,191, 10,135, 13,192 |
+| WORK summary | 38, 5,764, 9,932, 21,289 | 42, 4,915, 7,202, 11,461 |
+| `snapshot-assembly` | 351, 3,016, 5,840, 17,384 | 253, 3,190, 6,767, 12,998 |
+| `full-audit-execution` | 343, 3,159, 4,258, 10,057 | 313, 3,134, 3,699, 12,594 |
+
+The pending check is about 3.5 seconds shorter at the median, and none of the 26
+passed 27 seconds, against 4 of 28 before. Large test reads slowed the node for part
+of the earlier period, so its slowest values are probably too high. The page medians
+moved little: the WORK summary was shorter and the Marketplace summary was not. The
+summary route check still failed about as often, 8 of 36 against 9 of 34. 503
+answers fell from 150 to 71 with different traffic, which does not show a cause.
+
+One pending check was refused in that time, because block 981394 arrived while it
+ran, which is the intended refusal. No check met the worker's deadline or memory
+limit, no new error type appeared and the API did not restart. Its memory peaked at
+10.5 GB, against 6.7 GB for the version it replaced and up to 9.9 GB for others since
+2026-12-20. The time the main thread spends on a check was not measured on the node.
+
 One live canonical summary build qualifies each WORK batch and WORK Mail batch
 family once. The activity log and the token tables both need those families;
 whichever reads one first verifies it, and the other waits for that work and
