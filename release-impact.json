@@ -16,7 +16,7 @@
         "api"
       ],
       "disposition": "affected",
-      "reason": "The pending WORK check loads and validates the confirmed WORK base in its worker thread instead of loading it on the main thread. The queries, the validator, both ends' fences and every refusal are unchanged. The main thread proves the transition again at the end. The worker gets a larger heap, a bounded database pool and a deadline inside the indexer's 30 second limit.",
+      "reason": "The pending WORK check loads and validates the confirmed WORK base in its worker thread instead of loading it on the main thread. The queries, the validator, both ends' fences and every refusal are unchanged. The main thread proves the transition again at the end. The worker gets a bounded database pool, a deadline inside the indexer's 30 second limit and a 4,096 MB heap cap, four times what the load was seen to fit in, because a worker that fills its heap can abort the whole API.",
       "evidence": [
         "scripts/check-pending-base-worker.test.mjs",
         "scripts/check-pending-stage-closing-fence.test.mjs",

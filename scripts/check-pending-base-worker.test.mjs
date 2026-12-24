@@ -281,17 +281,26 @@ test("a failed load, a failed proof or an unavailable tip refuses with the same 
     /database/u);
 });
 
-test("a worker that runs out of memory refuses, and the next check gets a new worker", async () => {
+test("the worker heap cap keeps its margin over the measured load", () => {
+  // Filling a worker's heap can abort the whole process, so no test does that.
+  // The load and validation passed with 1,024 MB on 2026-12-23.
+  const cap = Number(/PENDING_BASE_WORKER_HEAP_MB = ([\d_]+);/u.exec(source)[1].replaceAll("_", ""));
+  assert.ok(cap >= 4 * 1_024, `${cap} MB`);
+  assert.match(source, /maxOldGenerationSizeMb: PENDING_BASE_WORKER_HEAP_MB,/u);
+});
+
+test("a worker that dies during a check refuses it, and the next check gets a new worker", async () => {
   let created = 0;
-  const lane = createLane({ createWorker: () => new Worker(`
+  const lane = createLane({ createWorker: () => { created += 1; return new Worker(`
     const { parentPort } = require('node:worker_threads');
     ${workerSource}
-    startPendingBaseValidationWorker(parentPort, async (fill) => {
-      const held = []; while (fill) held.push(new Array(1000).fill(held.length)); return "ok";
-    });`, { eval: true, resourceLimits: { maxOldGenerationSizeMb: ++created === 1 ? 16 : 64 } }) });
+    startPendingBaseValidationWorker(parentPort, async (die) => {
+      if (die) { setImmediate(() => { throw new Error("worker died"); }); await new Promise(() => {}); }
+      return "ok";
+    });`, { eval: true }); } });
   try {
     await assert.rejects(lane.run(true, {}), (error) => error.statusCode === 503 &&
-      error.details.code === "PENDING_WORK_STAGE_CPU_UNAVAILABLE");
+      error.details.code === "PENDING_WORK_STAGE_CPU_UNAVAILABLE" && error.details.reason === "worker-error");
     assert.equal(await lane.run(false, {}), "ok");
     assert.equal(created, 2);
   } finally { await lane.close(); }

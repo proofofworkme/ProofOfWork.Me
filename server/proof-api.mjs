@@ -74936,7 +74936,10 @@ function proofIndexTokenStateTablesSource(source) {
 // The indexer abandons a stage request after 30 seconds. The deadline covers
 // queueing, the load and the validation, and ends before that.
 const PENDING_BASE_WORKER_TIMEOUT_MS = 27_000;
-const PENDING_BASE_WORKER_HEAP_MB = 2_048;
+// A worker that fills its heap usually fails alone, but Node can also abort the
+// whole API. The cap therefore stays far above the load's real need, which fits
+// in 1,024 MB. It is not a safe way to contain a worker that keeps growing.
+const PENDING_BASE_WORKER_HEAP_MB = 4_096;
 const PENDING_BASE_WORKER_DB_CONNECTIONS = 8;
 
 // The confirmed-base load, its validation and the opening transition proof run
