@@ -3,6 +3,7 @@ import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import { Worker } from "node:worker_threads";
 import test from "node:test";
+import { isDeepStrictEqual } from "node:util";
 import { workAmoV5CanonicalPayloadCommitment } from "../server/work-amo-v5.mjs";
 const source = readFileSync(new URL("../server/proof-api.mjs", import.meta.url), "utf8");
 const laneSource = source.slice(source.indexOf("function createPendingBaseValidationLane("), source.indexOf("const pendingBaseValidationLane ="));
@@ -241,9 +242,18 @@ test("removing the redundant clone preserves exact position, duplicate, conserva
   }
 });
 
-const loadSource = declaration("pendingWorkVerifierStageLoadConfirmedBase", "pendingWorkVerifierStageCoreAuthority");
-const loader = (deps) => new Function(...Object.keys(deps),
-  `return async ${loadSource.slice(loadSource.indexOf("function"))}`)(...Object.values(deps));
+const loadSource = source.slice(source.indexOf("let pendingWorkVerifierStageKeptBase = null;"),
+  source.indexOf("function pendingWorkVerifierStageCoreAuthority("));
+const loader = (deps) => {
+  const all = {
+    isDeepStrictEqual,
+    proofIndexConfirmedWorkRowFingerprint: async () => null,
+    proofIndexConfirmedWorkStateReady: async () => true,
+    ...deps,
+  };
+  return new Function(...Object.keys(all),
+    `${loadSource}; return pendingWorkVerifierStageLoadConfirmedBase;`)(...Object.values(all));
+};
 const exactTip = { height: 10, blockHash: "b".repeat(64) };
 
 test("the worker reads the exact tip and gives the validator its own load and proof", async () => {
@@ -319,3 +329,175 @@ test("the worker keeps its own bounded database pool", () => {
   assert.match(lane, /env: \{\s*\.\.\.process\.env,\s*POW_INDEX_DB_APP_NAME: "proof-index-pending-check",\s*POW_INDEX_DB_POOL_MAX: String\(PENDING_BASE_WORKER_DB_CONNECTIONS\),/u);
   assert.match(source, /PENDING_BASE_WORKER_DB_CONNECTIONS = 8;/u);
 });
+
+// Reuse of the kept confirmed base.
+const tipA = { height: 10, blockHash: "b".repeat(64) };
+function reuseHarness() {
+  const world = { base: 0, loads: 0, audits: 0, proofs: 0, order: [], proof: { sha256: "p" }, ready: true, rows: "rows-1" };
+  const load = loader({
+    proofIndexConfirmedWorkRowFingerprint: async (network, at) => {
+      world.order.push("rows");
+      assert.deepEqual([network, at.exactHeight, at.exactHash.length], ["livenet", at.exactHeight, 64]);
+      if (world.rows instanceof Error) throw world.rows;
+      return world.rows;
+    },
+    proofIndexConfirmedWorkStateReady: async (_network, state, at) => {
+      world.audits += 1;
+      assert.ok(state.id > 0 && at.exactHeight > 0);
+      if (world.ready instanceof Error) throw world.ready;
+      return world.ready;
+    },
+    proofIndexCanonicalSummaryTokenTablePayload: async () => {
+      world.loads += 1; world.order.push("load");
+      await world.during?.();
+      if (world.failLoad) throw new Error("database");
+      return "payload";
+    },
+    pendingWorkVerifierStageConfirmedTransitionCommitment: async () => {
+      world.proofs += 1;
+      if (world.proof instanceof Error) throw world.proof;
+      return { ...world.proof };
+    },
+    pendingWorkVerifierStageConfirmedBase: (_payload, _tip, tokenStateCommitment) => {
+      if (world.invalid) throw stageError("PENDING_WORK_STAGE_BASE_INVALID", "invalid");
+      return { commitment: { tokenStateCommitment }, state: { id: (world.base += 1) } };
+    },
+  });
+  return { load: (tip = tipA) => load("livenet", tip), world };
+}
+
+test("an unchanged block and unchanged rows reuse the base, after a new audit and a new proof", async () => {
+  const { load, world } = reuseHarness();
+  const first = await load();
+  assert.deepEqual([world.loads, world.audits, world.proofs], [1, 0, 1]);
+  assert.equal(await load(), first);
+  assert.equal(await load(), first);
+  assert.deepEqual([world.loads, world.audits, world.proofs], [1, 2, 3]);
+  assert.equal(world.order.indexOf("rows") < world.order.indexOf("load"), true);
+});
+
+test("a changed row, height, hash or proof, or a missing fingerprint, loads everything again", async () => {
+  const changes = {
+    rows: (world) => { world.rows = "rows-2"; },
+    unreadable: (world) => { world.rows = null; },
+    failed: (world) => { world.rows = new Error("no such table"); },
+    proof: (world) => { world.proof = { sha256: "q" }; },
+    notReady: (world) => { world.ready = false; },
+    height: () => ({ ...tipA, height: 11 }),
+    hash: () => ({ ...tipA, blockHash: "c".repeat(64) }),
+  };
+  for (const [name, change] of Object.entries(changes)) {
+    const { load, world } = reuseHarness();
+    await load();
+    const next = await load(change(world) ?? tipA);
+    assert.deepEqual([name, world.loads, next.state.id], [name, 2, 2]);
+  }
+});
+
+test("a failed audit or proof refuses, and never answers from the kept base", async () => {
+  for (const change of [{ ready: new Error("audit") }, { proof: stageError("PENDING_WORK_STAGE_BASE_UNAVAILABLE", "none") }]) {
+    const { load, world } = reuseHarness();
+    await load();
+    Object.assign(world, change);
+    await assert.rejects(load());
+  }
+});
+
+test("a base without a fingerprint, or one that failed, is never kept", async () => {
+  for (const [fault, repaired] of [[{ rows: null }, { rows: "rows-1" }], [{ invalid: true }, { invalid: false }],
+    [{ failLoad: true }, { failLoad: false }]]) {
+    const { load, world } = reuseHarness();
+    Object.assign(world, fault);
+    await load().catch(() => {});
+    Object.assign(world, repaired);
+    await load();
+    assert.deepEqual([world.loads, world.audits], [2, 0]);
+  }
+  // A failed reload also drops the earlier base, even if its rows come back.
+  const { load, world } = reuseHarness();
+  await load();
+  Object.assign(world, { rows: "rows-2", failLoad: true });
+  await assert.rejects(load());
+  Object.assign(world, { rows: "rows-1", failLoad: false });
+  await load();
+  assert.equal(world.loads, 3);
+});
+
+test("rows that change during the load leave a base that is not reused", async () => {
+  const { load, world } = reuseHarness();
+  world.during = () => { world.rows = "rows-2"; };
+  await load();
+  await load();
+  assert.equal(world.loads, 2);
+});
+
+// Row versions only exist in PostgreSQL. Run with an empty disposable database:
+// POW_TEST_DATABASE_URL=postgres://... node --test scripts/check-pending-base-worker.test.mjs
+test("PostgreSQL: any change to a confirmed row changes the fingerprint; a new waiting transaction does not",
+  { skip: !process.env.POW_TEST_DATABASE_URL }, async () => {
+    const { default: pg } = await import("pg");
+    const { confirmedWorkRowFingerprintSql } = await import("../server/db/proof-index-reader.mjs");
+    const client = new pg.Client({ connectionString: process.env.POW_TEST_DATABASE_URL });
+    await client.connect();
+    const plain = ["credit_balances", "credit_definitions", "tx_inputs", "tx_outputs", "op_returns", "work_amo_block_transitions",
+      "work_amo_listing_terms", "work_amo_v6_listing_terms", "work_amo_v7_listing_terms", "work_amo_v8_listing_terms"];
+    try {
+      await client.query(`CREATE SCHEMA proof_indexer;
+        CREATE TABLE proof_indexer.blocks (network text, height int, block_hash text, canonical boolean);
+        CREATE TABLE proof_indexer.events (event_id bigserial PRIMARY KEY, network text, kind text, status text, v int);
+        CREATE TABLE proof_indexer.transactions (network text, txid text, status text);
+        CREATE TABLE proof_indexer.credit_listings (network text, listing_id text, seal_txid text, close_txid text, payload jsonb);
+        CREATE TABLE proof_indexer.meta (key text PRIMARY KEY, value jsonb);
+        ${["event_participants", "event_refs"].map((name) => `CREATE TABLE proof_indexer.${name} (event_id bigint, v int);`).join("")}
+        ${plain.map((name) => `CREATE TABLE proof_indexer.${name} (network text, v int);
+          INSERT INTO proof_indexer.${name} VALUES ('livenet', 1), ('livenet', 2);`).join("")}
+        INSERT INTO proof_indexer.blocks VALUES ('livenet', 9, 'aa', true), ('livenet', 10, 'BB', true);
+        INSERT INTO proof_indexer.events (network, kind, status, v) VALUES ('livenet', 'token-transfer', 'confirmed', 1);
+        INSERT INTO proof_indexer.event_participants VALUES (1, 1); INSERT INTO proof_indexer.event_refs VALUES (1, 1);
+        INSERT INTO proof_indexer.transactions VALUES ('livenet', 't1', 'confirmed'), ('livenet', 'close', 'pending');
+        INSERT INTO proof_indexer.credit_listings VALUES ('livenet', 't1', null, null, '{"closeTxid":"close"}');
+        INSERT INTO proof_indexer.meta VALUES ('workPrecisionV2Migration:livenet', '1'), ('workQ16PendingStage:livenet', '1'), ('worker:lastRun', '1');`);
+      const read = async () => (await client.query(confirmedWorkRowFingerprintSql(), ["livenet"])).rows[0];
+      let last = await read();
+      assert.deepEqual([last.tip_height, last.tip_hash], [10, "bb"]);
+      assert.deepEqual(await read(), last);
+      const step = async (sql, changes) => {
+        await client.query(sql);
+        const next = await read();
+        assert.equal(next.parts !== last.parts, changes, sql);
+        last = next;
+      };
+      // A waiting set and its records leave the confirmed rows alone.
+      await step(`INSERT INTO proof_indexer.transactions VALUES ('livenet', 't2', 'pending');
+        INSERT INTO proof_indexer.events (network, kind, status, v) VALUES ('livenet', 'token-listing', 'pending', 1);
+        INSERT INTO proof_indexer.event_refs VALUES (2, 1);`, false);
+      await step("UPDATE proof_indexer.meta SET value = '2' WHERE key IN ('workQ16PendingStage:livenet', 'worker:lastRun')", false);
+      await step("DELETE FROM proof_indexer.events WHERE status = 'pending'", false);
+      // Everything else counts, even when the values come back the same.
+      for (const name of plain) {
+        await step(`UPDATE proof_indexer.${name} SET v = v WHERE v = 1`, true);
+        await step(`DELETE FROM proof_indexer.${name} WHERE v = 2`, true);
+        await step(`INSERT INTO proof_indexer.${name} VALUES ('livenet', 2)`, true);
+      }
+      for (const sql of [
+        "UPDATE proof_indexer.events SET v = v", "UPDATE proof_indexer.event_participants SET v = v",
+        "UPDATE proof_indexer.event_refs SET v = v WHERE event_id = 1", "UPDATE proof_indexer.credit_listings SET payload = payload",
+        "UPDATE proof_indexer.blocks SET height = height WHERE height = 9",
+        "UPDATE proof_indexer.transactions SET txid = txid WHERE txid = 't1'",
+        "UPDATE proof_indexer.transactions SET status = 'dropped' WHERE txid = 'close'",
+        "INSERT INTO proof_indexer.events (network, kind, status, v) VALUES ('livenet', 'token-listing-closed', 'pending', 1)",
+        "UPDATE proof_indexer.meta SET value = value WHERE key = 'workPrecisionV2Migration:livenet'",
+        "UPDATE proof_indexer.transactions SET status = 'confirmed' WHERE txid = 't2'",
+        "DELETE FROM proof_indexer.event_refs WHERE event_id = 1", "DELETE FROM proof_indexer.credit_listings",
+      ]) await step(sql, true);
+      // A change that is rolled back leaves the same rows and the same digest.
+      await step("BEGIN; UPDATE proof_indexer.credit_balances SET v = 7; ROLLBACK", false);
+      await client.query("VACUUM FREEZE");
+      await step("SELECT 1", false);
+      await client.query("DROP TABLE proof_indexer.credit_balances");
+      await assert.rejects(read());
+    } finally {
+      await client.query("DROP SCHEMA IF EXISTS proof_indexer CASCADE").catch(() => {});
+      await client.end();
+    }
+  });

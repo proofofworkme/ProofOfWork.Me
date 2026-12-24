@@ -34029,6 +34029,94 @@ async function startCanonicalSummaryPrecisionReadiness(network, checkpointHeight
   } catch { /* The precision step makes its own readiness call. */ }
 }
 
+// Every stored row that can shape the confirmed WORK state. PostgreSQL stamps a
+// row version with its writing transaction (xmin) and place (ctid), so any
+// insert, update or delete changes the digest, whatever the values. Waiting
+// transactions are left out, except where a listing or a close refers to them.
+const CONFIRMED_WORK_ROW_PARTS = Object.freeze([
+  ["events", "row.status = 'confirmed' OR row.kind IN ('token-sale', 'token-listing-closed')"],
+  ["credit_balances"],
+  ["credit_definitions"],
+  ["credit_listings"],
+  ["blocks", "row.canonical"],
+  ["transactions", "row.status = 'confirmed' OR row.txid IN (SELECT unnest(ARRAY[listing.listing_id, listing.seal_txid, listing.close_txid, listing.payload->>'closeTxid']) FROM proof_indexer.credit_listings listing WHERE listing.network = $1)"],
+  ["tx_inputs"],
+  ["tx_outputs"],
+  ["op_returns"],
+  ["work_amo_block_transitions"],
+  ["work_amo_listing_terms"],
+  ["work_amo_v6_listing_terms"],
+  ["work_amo_v7_listing_terms"],
+  ["work_amo_v8_listing_terms"],
+]);
+const CONFIRMED_WORK_EVENT_CHILD_TABLES = Object.freeze([
+  "event_participants",
+  "event_refs",
+]);
+
+export function confirmedWorkRowFingerprintSql() {
+  const digest = "count(*) || ':' || COALESCE(md5(string_agg(row.xmin::text || row.ctid::text, ',' ORDER BY row.ctid)), '')";
+  const parts = [
+    ...CONFIRMED_WORK_ROW_PARTS.map(([table, filter]) =>
+      `'${table}', (SELECT ${digest} FROM proof_indexer.${table} row WHERE row.network = $1${filter ? ` AND (${filter})` : ""})`),
+    ...CONFIRMED_WORK_EVENT_CHILD_TABLES.map((table) =>
+      `'${table}', (SELECT ${digest} FROM proof_indexer.${table} row JOIN proof_indexer.events event ON event.event_id = row.event_id WHERE event.network = $1 AND event.status = 'confirmed')`),
+    // The migration and activation records. The pending records in this table
+    // change with every waiting set and are proved by the readiness audit.
+    `'meta', (SELECT ${digest} FROM proof_indexer.meta row WHERE row.key LIKE 'work%:livenet' AND row.key NOT LIKE 'workQ16Pending%')`,
+  ];
+  // The server start separates histories that could repeat a transaction id.
+  return `
+    SELECT
+      tip.height AS tip_height,
+      lower(tip.block_hash) AS tip_hash,
+      jsonb_build_object('server', pg_postmaster_start_time()::text, ${parts.join(", ")})::text AS parts
+    FROM (
+      SELECT height, block_hash
+      FROM proof_indexer.blocks
+      WHERE network = $1 AND canonical = true
+      ORDER BY height DESC
+      LIMIT 1
+    ) tip
+  `;
+}
+
+export async function proofIndexConfirmedWorkRowFingerprint(
+  network,
+  { exactHash = "", exactHeight = 0 } = {},
+) {
+  const pool = proofIndexPool();
+  if (!pool || network !== "livenet") return null;
+  // One statement reads every table from one snapshot.
+  const result = await pool.query(confirmedWorkRowFingerprintSql(), [network]);
+  const row = result.rows[0];
+  if (
+    result.rows.length !== 1 ||
+    Number(row.tip_height) !== exactHeight ||
+    normalizedLowerText(row.tip_hash) !== normalizedLowerText(exactHash) ||
+    typeof row.parts !== "string" ||
+    row.parts.length === 0
+  ) {
+    return null;
+  }
+  return createHash("sha256").update(row.parts).digest("hex");
+}
+
+// The readiness audit and exact-tip check the full load makes, for a state that
+// was already loaded and validated.
+export async function proofIndexConfirmedWorkStateReady(
+  network,
+  state,
+  { exactHash = "", exactHeight = 0 } = {},
+) {
+  return Boolean(await payloadWithCurrentWorkPrecisionReadPolicy(network, state, {
+    allowCanonicalSummaryBootstrap: true,
+    exactCheckpointHash: exactHash,
+    exactCheckpointHeight: exactHeight,
+    requireExactCheckpoint: true,
+  }));
+}
+
 export async function proofIndexCanonicalSummaryTokenTablePayload(
   network,
   { exactHash = "", exactHeight = 0 } = {},

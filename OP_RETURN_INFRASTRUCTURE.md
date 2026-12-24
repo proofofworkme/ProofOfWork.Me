@@ -2414,7 +2414,7 @@ worker thread, so parsing the full history no longer holds up other API answers.
 The API's main thread keeps request authentication, every Core read, the readiness
 epoch and coverage reads at both ends, the replay, and its own closing proof of
 the transition, which must equal the worker's. The queries, the validator and
-every refusal are unchanged, and nothing is kept for a later run. The worker has
+every refusal are unchanged. The worker has
 a 4,096 MB heap cap, its own pool of at most 8 database connections named
 `proof-index-pending-check`, and a 27 second deadline that includes queueing,
 because the indexer abandons the request after 30 seconds. A worker error,
@@ -2486,6 +2486,20 @@ ran, which is the intended refusal. No check met the worker's deadline or memory
 limit, no new error type appeared and the API did not restart. Its memory peaked at
 10.5 GB, against 6.7 GB for the version it replaced and up to 9.9 GB for others since
 2026-12-20. The time the main thread spends on a check was not measured on the node.
+
+The worker keeps its last validated base in memory, because about half of these
+runs repeat on a block whose confirmed history has not changed. The epoch cannot
+show that, since every pending publication advances it. The worker therefore
+hashes the row versions (`xmin` and `ctid`) of every confirmed row that can shape
+the base, in one statement, before each load. It answers from the kept base only
+when that digest, the height and the block hash all match, the readiness audit
+passes again and the transition proof again equals the kept one. A changed row,
+even one rewritten with the same values, a failed digest or a missing table means
+a full load. A new worker starts with nothing kept. The digest leaves out waiting
+transactions and events, except pending sales and closes and any transaction a
+listing names. `scripts/check-pending-stage-closing-fence.test.mjs` also fails
+if the load reaches a table that the digest neither covers nor lists as a reviewed
+exception. This reuse is not on the node yet.
 
 One live canonical summary build qualifies each WORK batch and WORK Mail batch
 family once. The activity log and the token tables both need those families;
