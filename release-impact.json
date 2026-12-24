@@ -1,6 +1,6 @@
 {
   "format": "pow-upgrade-impact-v1",
-  "upgrade": "pending-check-worker-load",
+  "upgrade": "pending-check-base-reuse",
   "liveCheck": "scripts/check-work-floor-display-live.mjs",
   "ciTests": [
     "scripts/check-upgrade-impact.test.mjs",
@@ -16,10 +16,11 @@
         "api"
       ],
       "disposition": "affected",
-      "reason": "The pending WORK check loads and validates the confirmed WORK base in its worker thread instead of loading it on the main thread. The queries, the validator, both ends' fences and every refusal are unchanged. The main thread proves the transition again at the end. The worker gets a bounded database pool, a deadline inside the indexer's 30 second limit and a 4,096 MB heap cap, four times what the load was seen to fit in, because a worker that fills its heap can abort the whole API.",
+      "reason": "The pending WORK check's worker thread keeps its last validated confirmed base and reuses it only on the same block, when a digest of every confirmed row version behind it is unchanged, the readiness audit passes again and the transition proof equals the kept one. Otherwise it loads and validates everything as before. The main thread's fences at both ends, the validator and every refusal are unchanged.",
       "evidence": [
         "scripts/check-pending-base-worker.test.mjs",
         "scripts/check-pending-stage-closing-fence.test.mjs",
+        "server/db/proof-index-reader.mjs",
         "server/proof-api.mjs"
       ]
     },
@@ -81,7 +82,7 @@
         "compatibility"
       ],
       "disposition": "compatible",
-      "reason": "No schema, stored format or stage model changes. Nothing is kept between runs, so either API version can follow the other.",
+      "reason": "No schema, stored format or stage model changes. The kept base lives only in the worker's memory and is gone after a restart, so either API version can follow the other.",
       "evidence": [
         "scripts/check-pending-base-worker.test.mjs",
         "scripts/check-index-recovery-behavior.mjs"

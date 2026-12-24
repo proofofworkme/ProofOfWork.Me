@@ -1895,7 +1895,7 @@ expect(
     /async function pendingWorkVerifierStageConfirmedTransitionCommitment[\s\S]*?proofIndexWorkAmoBlockTransition\([\s\S]*?workAmoV8CanonicalTokenStateCommitment\(\s*transition\?\.payload\?\.closingTokenState,?\s*\)[\s\S]*?transition\.workTokenStateModel !==[\s\S]*?WORK_AMO_V8_TOKEN_STATE_PREIMAGE_MODEL/u.test(
       server,
     ) &&
-    /async function pendingWorkVerifierStageLoadConfirmedBase\(network, tip\) \{\s*const \[payload, transitionCommitment\] = await Promise\.all\(\[\s*proofIndexCanonicalSummaryTokenTablePayload\([\s\S]*?pendingWorkVerifierStageConfirmedTransitionCommitment\(network, tip\),\s*\]\);\s*return pendingWorkVerifierStageConfirmedBase\(\s*payload,\s*tip,\s*transitionCommitment,?\s*\);/u.test(
+    /async function pendingWorkVerifierStageLoadConfirmedBase\(network, tip\) \{[\s\S]*?await proofIndexConfirmedWorkRowFingerprint\([\s\S]*?kept\.rowFingerprint === rowFingerprint &&[\s\S]*?kept\.height === tip\.height &&\s*kept\.blockHash === tip\.blockHash[\s\S]*?proofIndexConfirmedWorkStateReady\([\s\S]*?pendingWorkVerifierStageKeptBase = null;\s*const \[payload, transitionCommitment\] = await Promise\.all\(\[\s*proofIndexCanonicalSummaryTokenTablePayload\([\s\S]*?pendingWorkVerifierStageConfirmedTransitionCommitment\(network, tip\),\s*\]\);\s*const base = pendingWorkVerifierStageConfirmedBase\(\s*payload,\s*tip,\s*transitionCommitment,?\s*\);/u.test(
       server,
     ) &&
     /const \[initialBase, transactions\] = await Promise\.all\(\[\s*pendingWorkVerifierStageConfirmedBaseResponsive\([\s\S]*?const initialTransitionCommitment =\s*initialBase\.commitment\.tokenStateCommitment;/u.test(

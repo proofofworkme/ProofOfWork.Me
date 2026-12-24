@@ -304,3 +304,34 @@ test("every table behind the single load advances the change counter", () => {
     assert.match(sql, new RegExp(`current_key IN \\([\\s\\S]*?'${key}:livenet'`, "u"));
   }
 });
+
+// A kept confirmed base is only safe while its row fingerprint covers every
+// table that can shape it.
+test("the kept base's row fingerprint covers every table behind the load", async () => {
+  const { confirmedWorkRowFingerprintSql } = await import("../server/db/proof-index-reader.mjs");
+  const sql = confirmedWorkRowFingerprintSql();
+  const covered = new Set([...sql.matchAll(/\(SELECT count\(\*\)[^\n]*? FROM proof_indexer\.([a-z_0-9]+) row /gu)].map((match) => match[1]));
+  assert.ok(covered.size >= 17, `${covered.size}`);
+  const { tables } = tablesReadFrom("server/db/proof-index-reader.mjs", [
+    "proofIndexCanonicalSummaryTokenTablePayload",
+  ]);
+  const reviewed = new Set([
+    // Read only by the readiness audit, which runs again on every reuse.
+    "mail_items", "readiness_epoch_queue", "readiness_epoch_shards",
+    "work_transfer_projection_pages",
+    // Scan height only. The exact tip is proved before and after every check.
+    "id_records", "ledger_snapshots",
+    // Database functions, not tables.
+    "read_work_transition_payload_v1", "reconstruct_work_transition_payload_v1",
+    "work_transition_metadata_v1",
+    // Archived block frames, accepted only when they match the hash in the
+    // covered work_amo_block_transitions row.
+    "work_transition_archive_v1",
+    "work_amo_expanded_liquidity_supersessions_v1",
+    "work_batch_transition_supersessions_v1",
+  ]);
+  assert.deepEqual([...tables.keys()].filter((name) => !covered.has(name) && !reviewed.has(name)), []);
+  assert.deepEqual([...reviewed].filter((name) => covered.has(name)), []);
+  // Every settings record the reader names is covered or a pending record.
+  assert.match(sql, /row\.key LIKE 'work%:livenet' AND row\.key NOT LIKE 'workQ16Pending%'/u);
+});

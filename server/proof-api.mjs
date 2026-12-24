@@ -426,6 +426,8 @@ import {
   proofIndexDnsSubdomainDiscovery,
   proofIndexDnsPageLinkDiscovery,
   proofIndexCanonicalSummaryTokenTablePayload,
+  proofIndexConfirmedWorkRowFingerprint,
+  proofIndexConfirmedWorkStateReady,
   proofIndexReplayCanonicalSummaryTokenTablePayload,
   proofIndexCanonicalWorkListingById,
   proofIndexCanonicalWorkAmoV8ListingsByIds,
@@ -75395,19 +75397,64 @@ function pendingWorkVerifierStageConfirmedBase(
   };
 }
 
+// The worker's last validated confirmed base. Nothing outside the worker sees it.
+let pendingWorkVerifierStageKeptBase = null;
+
+// Waiting transactions change far more often than confirmed history. The kept
+// base answers again only when the block and every confirmed row behind it are
+// the same row versions as before that base was loaded. The readiness audit and
+// the transition proof still run each time. Anything else is a full load.
 async function pendingWorkVerifierStageLoadConfirmedBase(network, tip) {
+  const checkpoint = { exactHash: tip.blockHash, exactHeight: tip.height };
+  // Taken before the load, so a later change can only make the base unusable.
+  const rowFingerprint = await proofIndexConfirmedWorkRowFingerprint(
+    network,
+    checkpoint,
+  ).catch(() => null);
+  const kept = pendingWorkVerifierStageKeptBase;
+  if (
+    kept &&
+    rowFingerprint &&
+    kept.rowFingerprint === rowFingerprint &&
+    kept.network === network &&
+    kept.height === tip.height &&
+    kept.blockHash === tip.blockHash
+  ) {
+    const [ready, transitionCommitment] = await Promise.all([
+      proofIndexConfirmedWorkStateReady(network, kept.base.state, checkpoint),
+      pendingWorkVerifierStageConfirmedTransitionCommitment(network, tip),
+    ]);
+    if (
+      ready &&
+      isDeepStrictEqual(
+        transitionCommitment,
+        kept.base.commitment.tokenStateCommitment,
+      )
+    ) {
+      return kept.base;
+    }
+  }
+  // Released first, so two complete states are never held for one load.
+  pendingWorkVerifierStageKeptBase = null;
   const [payload, transitionCommitment] = await Promise.all([
-    proofIndexCanonicalSummaryTokenTablePayload(network, {
-      exactHash: tip.blockHash,
-      exactHeight: tip.height,
-    }),
+    proofIndexCanonicalSummaryTokenTablePayload(network, checkpoint),
     pendingWorkVerifierStageConfirmedTransitionCommitment(network, tip),
   ]);
-  return pendingWorkVerifierStageConfirmedBase(
+  const base = pendingWorkVerifierStageConfirmedBase(
     payload,
     tip,
     transitionCommitment,
   );
+  if (rowFingerprint) {
+    pendingWorkVerifierStageKeptBase = {
+      base,
+      blockHash: tip.blockHash,
+      height: tip.height,
+      network,
+      rowFingerprint,
+    };
+  }
+  return base;
 }
 
 function pendingWorkVerifierStageCoreAuthority(
