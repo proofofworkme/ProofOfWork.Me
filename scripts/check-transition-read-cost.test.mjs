@@ -125,6 +125,65 @@ test("the smaller read wraps the complete query and drops only the large states"
   assert.equal(names.at(-1), "payload");
 });
 
+test("a caller can keep the states it hashes, and only those", async () => {
+  const { calls, read } = transitionReader(row);
+  const keep = ["closingTokenState", "closingSufficientState"];
+  const kept = plain(await read("livenet", height, blockHash,
+    { withoutLargeStates: true, keepLargeStates: keep }));
+  const want = plain(row.payload);
+  for (const key of LARGE) if (!keep.includes(key)) delete want[key];
+  assert.deepEqual(kept.payload, want);
+  // Names come from the fixed list, never from the caller's text.
+  await read("livenet", height, blockHash,
+    { withoutLargeStates: true, keepLargeStates: ["x']; --", "blockHash"] });
+  await read("livenet", height, blockHash, { withoutLargeStates: true });
+  assert.equal(calls[1].sql, calls[2].sql);
+});
+
+test("the pending check proves the same closing token commitment", async () => {
+  const token = { model: "commitment", payloadBytes: 9, sha256: hash("cd") };
+  const transition = {
+    blockHeight: height, blockHash, complete: true, model: "sequencer", workTokenStateModel: "token",
+    payload: { closingTokenState: { exact: true }, closingSufficientState: { tokenStateCommitment: token } },
+  };
+  const commit = (change = () => {}) => {
+    const stored = structuredClone(transition);
+    change(stored);
+    return run("pendingWorkVerifierStageConfirmedTransitionCommitment", {
+      WORK_AMO_V8_BLOCK_SEQUENCER_MODEL: "sequencer",
+      WORK_AMO_V8_TOKEN_STATE_PREIMAGE_MODEL: "token",
+      WORK_AMO_V5_PAYLOAD_COMMITMENT_MODEL: "commitment",
+      workAmoV8CanonicalTokenStateCommitment: (state) => {
+        if (state?.exact !== true) throw new Error("not exact");
+        return token;
+      },
+      pendingWorkVerifierStageError: (code) => new Error(code),
+      proofIndexWorkAmoBlockTransition: async (network, at, atHash, options) => {
+        assert.deepEqual([network, at, atHash, plain(options)], ["livenet", height, blockHash, {
+          withoutLargeStates: true, keepLargeStates: ["closingTokenState", "closingSufficientState"],
+        }]);
+        const dropped = LARGE.filter((key) => !options.keepLargeStates.includes(key));
+        return { ...stored, payload: new Proxy(stored.payload, { get(target, key) {
+          assert.equal(dropped.includes(key), false, `reads ${String(key)}`);
+          return target[key];
+        } }) };
+      },
+    })("livenet", { height, blockHash });
+  };
+  assert.deepEqual(plain(await commit()), token);
+  for (const change of [
+    (value) => { value.payload.closingTokenState.exact = false; },
+    (value) => { delete value.payload.closingTokenState; },
+    (value) => { delete value.payload.closingSufficientState; },
+    (value) => { value.payload.closingSufficientState.tokenStateCommitment.sha256 = hash("ce"); },
+    (value) => { value.payload.closingSufficientState.tokenStateCommitment.payloadBytes = 8; },
+    (value) => { value.blockHash = hash("99"); },
+    (value) => { value.complete = false; },
+  ]) {
+    await assert.rejects(commit(change), /PENDING_WORK_STAGE_BASE_UNAVAILABLE/u);
+  }
+});
+
 test("a missing or malformed block is still refused by the smaller read", async () => {
   const options = { withoutLargeStates: true };
   assert.equal(await transitionReader(row).read("livenet", height, "bad", options), null);
@@ -237,7 +296,7 @@ test("both batch statuses and the pending checkpoint use the smaller read as bef
   assert.equal((await checkpoint({ ...payload(), complete: false })).verified, false);
 });
 
-test("only checks that use none of the large states ask for the smaller read", () => {
+test("every smaller read keeps the large states its caller uses", () => {
   const callers = [];
   for (const [ast, name] of [[api, "api"], [reader, "reader"]]) {
     for (const node of ast.statements) {
@@ -245,12 +304,17 @@ test("only checks that use none of the large states ask for the smaller read", (
       const text = node.getText(ast);
       if (!text.includes("withoutLargeStates: true")) continue;
       callers.push(node.name.text);
-      for (const key of LARGE) assert.equal(text.includes(key), false, `${name} ${node.name.text} ${key}`);
+      const kept = text.match(/keepLargeStates: \[([^\]]*)\]/u)?.[1] ?? "";
+      const body = text.replace(/keepLargeStates: \[[^\]]*\]/u, "");
+      for (const key of LARGE) {
+        assert.equal(body.includes(key), kept.includes(`"${key}"`), `${name} ${node.name.text} ${key}`);
+      }
     }
   }
   assert.deepEqual(callers.sort(), [
     "expandedLiquidityMetadata",
     "pendingExpandedLiquidityCheckpoint",
+    "pendingWorkVerifierStageConfirmedTransitionCommitment",
     "workBatchMetadata",
     "workMailBatchMetadata",
   ]);

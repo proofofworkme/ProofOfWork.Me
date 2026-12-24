@@ -12207,8 +12207,9 @@ const WORK_AMO_BLOCK_TRANSITION_LARGE_STATES = [
 ];
 
 // Wraps the complete read, so row selection and payload verification are the
-// same query. Only the listed states are dropped from the verified payload.
-function workAmoBlockTransitionWithoutLargeStatesSql(transitionSql) {
+// same query. Only the listed states are dropped from the verified payload,
+// apart from any that the caller names because it hashes or reads them.
+function workAmoBlockTransitionWithoutLargeStatesSql(transitionSql, keepLargeStates = []) {
   return `
       SELECT
         stored.network,
@@ -12236,7 +12237,9 @@ function workAmoBlockTransitionWithoutLargeStatesSql(transitionSql) {
         stored.invalid_zero,
         stored.complete,
         stored.payload - ARRAY[
-          ${WORK_AMO_BLOCK_TRANSITION_LARGE_STATES.map((key) => `'${key}'`).join(", ")}
+          ${WORK_AMO_BLOCK_TRANSITION_LARGE_STATES
+            .filter((key) => !keepLargeStates.includes(key))
+            .map((key) => `'${key}'`).join(", ")}
         ]::text[] AS payload
       FROM (${transitionSql}) stored
     `;
@@ -12246,7 +12249,7 @@ export async function proofIndexWorkAmoBlockTransition(
   network,
   blockHeight,
   blockHash,
-  { withoutLargeStates = false } = {},
+  { withoutLargeStates = false, keepLargeStates = [] } = {},
 ) {
   const pool = proofIndexPool();
   const height = Number(blockHeight);
@@ -12412,7 +12415,7 @@ export async function proofIndexWorkAmoBlockTransition(
     `;
   const result = await pool.query(
     withoutLargeStates
-      ? workAmoBlockTransitionWithoutLargeStatesSql(transitionSql)
+      ? workAmoBlockTransitionWithoutLargeStatesSql(transitionSql, keepLargeStates)
       : transitionSql,
     [
       network,

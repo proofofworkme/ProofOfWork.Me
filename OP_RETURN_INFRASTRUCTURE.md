@@ -6636,6 +6636,13 @@ attempt would bind the new verifier stage to the old stage hash and prevent
 recovery until the witness expires or the chain advances. Parent, epoch,
 completeness and locked-attempt checks still apply to the fresh publication.
 
+The stage proves the closing token commitment of the tip transition twice, before
+the confirmed base is validated and again at its closing fence. Both reads load
+the transition with only the two large states that the proof uses,
+`closingTokenState` and `closingSufficientState`: 9.9 MB instead of 71 MB on
+2026-12-24. Row selection, the stored payload's verification, the commitment
+proof and every refusal are the same as with the complete transition.
+
 The heavyweight `indexer:parity` deployment gate separately audits the exact
 semantic contents of `event_participants` and `event_refs` for every event
 status that public Log and Mail reads can render: `pending`, `confirmed`,
