@@ -2499,7 +2499,75 @@ a full load. A new worker starts with nothing kept. The digest leaves out waitin
 transactions and events, except pending sales and closes and any transaction a
 listing names. `scripts/check-pending-stage-closing-fence.test.mjs` also fails
 if the load reaches a table that the digest neither covers nor lists as a reviewed
-exception. This reuse is not on the node yet.
+exception.
+
+With the owner's approval this change reached the node on 2026-12-25 UTC, from
+commit `067a647f`, through the same install tool. Two files were merged from
+`f81327c8` to `067a647f`, with one gateway, API and worker restart each, and
+neither needed a restore:
+
+- `server/db/proof-index-reader.mjs` at 20:39:52 UTC:
+  `8e61cbd57d88f791e2223d50ee63220fc19488d7811edf7582bde82a51bd9cfe` became
+  `e2854c2b9e874bd0a85e5dfc3e44836b81a2e69e13d1cb3b0cf04c96a1ff17c6`.
+- `server/proof-api.mjs` at 20:41:34 UTC:
+  `8ce37cbbcbda0b04305758a99669975b76ed556d33d378ef054e8a70b4402e2a` became
+  `b9dfd570e1841455a683e4b0b863cfb5d0d0a0b2a1e75d345cac02698e54fc19`.
+
+Two checks came first. Read-only samples compared the row digest with the
+confirmed state of every published stage for 24.3 hours between 2026-12-24
+03:31 and 2026-12-25 20:37 UTC, with gaps of 3.8 and 13.0 hours when the sampler
+stopped. In 112 blocks there were 106 repeats with the same digest, all with the
+same state, and no block whose digest changed. Eight samples taken as a new block
+arrived were left out. Then the new worker ran on the node from a temporary
+folder with read-only database sessions: complete loads took 16.0 and 15.7
+seconds, reused answers 1.7 and 1.7 seconds, and all four answers were identical.
+
+The receipts are `pending-check-reuse-reader-20261225T000000Z.json` and
+`pending-check-reuse-api-20261225T000000Z.json` in
+`/var/lib/proofofwork/amo-forward-settings/`; the time in their names is a label.
+`proofofwork-api-summary-build` was not restarted. The reader had to go first: the
+new API imports two functions that the earlier reader does not export, so with
+that reader it does not start.
+
+The accepted overlay list was refreshed for these two files, 106 overlays before and after,
+to manifest `7de3c2902e1ec7a058792b860d02a3efff70ba3bac59e9de9641ef1dbc948b1c`,
+with evidence in `/data/proofofwork-release-backups/node-pending-check-reuse-receipts-20261225`.
+The runtime archive that followed has runtime SHA-256
+`d74719a8d19a80bf05424fe179f1018ac7e4c90d649ce7281cf5a1b2d770ffdc` and archive SHA-256
+`26fa466a344dc0e138afd3d2564ec82e30aa186c381c4f2452713e67d18153eb`, and release
+health verified 37 of 37 archives. The WORK floor display, wallet
+reservation, batch status, marketplace, mail and ledger checks all passed. To roll
+back, restore the API first, then the reader, and both before any earlier change
+to the same files.
+
+Timings from the API log, the 3.0 hours before the install against the first 3.0
+hours after (ms). Route rows count only answers over one second:
+
+| Reading | Before: runs, median, p90, max | After: runs, median, p90, max |
+| --- | --- | --- |
+| Pending WORK check, all | 29, 17,897, 18,920, 19,804 | 26, 7,709, 18,829, 19,735 |
+| First check on a block | 15, 17,748, 18,791, 19,080 | 12, 18,528, 19,036, 19,735 |
+| Repeat on the same block | 14, 18,103, 18,920, 19,804 | 14, 5,878, 6,391, 8,002 |
+| Marketplace summary | 31, 7,078, 8,466, 13,593 | 38, 7,188, 8,691, 12,175 |
+| WORK summary | 36, 4,334, 7,427, 8,816 | 44, 4,963, 8,823, 22,504 |
+| `snapshot-assembly` | 669, 3,072, 5,307, 15,254 | 305, 3,140, 5,692, 8,712 |
+| `full-audit-execution` | 353, 3,154, 3,770, 9,851 | 302, 3,078, 3,556, 6,262 |
+
+All 14 repeats were short, so 14 of 26 checks reused the kept base. A first check
+still loads everything and was about 0.8 seconds longer at the median, more than
+the 0.5 seconds the digest was expected to cost. The two groups are split by block
+and time; the log does not mark a reused answer. No check was refused, no worker
+deadline, memory limit or new error type appeared, and the API did not restart.
+
+The pages did not get faster. Both summary medians were slightly longer, and the
+longest WORK summary answer, 22.5 seconds, came within eight minutes of the
+restart. The summary route check failed 2 of 36 runs against 5 of 36. 503 answers
+were 88 of 2,520 against 120 of 3,543, about the same share.
+
+API memory peaked at 5.8 GB in these three hours, against 10.5 GB in the first
+three hours of the version it replaced, and did not climb across blocks. That
+version reached 12.5 GB in its 42 hours, so a longer run is needed to compare
+peaks.
 
 One live canonical summary build qualifies each WORK batch and WORK Mail batch
 family once. The activity log and the token tables both need those families;
