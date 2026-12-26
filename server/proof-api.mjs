@@ -26899,6 +26899,8 @@ async function pendingWorkMarketPayloadForAddresses(
   );
 }
 
+const PENDING_WORK_MARKET_SEARCH_RECOVERIES = new WeakMap();
+
 async function pendingWorkMarketPayloadForSearch(
   network,
   searchParams,
@@ -26909,6 +26911,30 @@ async function pendingWorkMarketPayloadForSearch(
     recoveryAddresses.length > 0
       ? recoveryAddresses
       : pendingWorkMarketAddressesFromSearch(searchParams, network);
+  // One request passes the same parameters object to every reader, so the
+  // recovery runs once per request and set of addresses and its result,
+  // including a wait that gave up, is shared. Nothing is kept across requests.
+  const shared =
+    searchParams !== null && typeof searchParams === "object"
+      ? PENDING_WORK_MARKET_SEARCH_RECOVERIES.get(searchParams) ??
+        PENDING_WORK_MARKET_SEARCH_RECOVERIES
+          .set(searchParams, new Map())
+          .get(searchParams)
+      : null;
+  const sharedKey = `${network}|${[...addresses].sort().join(",")}`;
+  if (shared?.has(sharedKey)) {
+    return shared.get(sharedKey);
+  }
+  const recovery = pendingWorkMarketPayloadForSearchOnce(
+    network,
+    txids,
+    addresses,
+  );
+  shared?.set(sharedKey, recovery);
+  return recovery;
+}
+
+async function pendingWorkMarketPayloadForSearchOnce(network, txids, addresses) {
   const [txidPayload, addressPayload] = await Promise.all([
     txids.length > 0
       ? pendingWorkMarketReadWithinWait((cancelSignal) =>

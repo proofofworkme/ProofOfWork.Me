@@ -234,7 +234,7 @@ test("an ordinary search for one transaction or one address is unchanged, and re
 function pendingRuntime(limit = 8) {
   const seen = { lookups: [], matched: null };
   const a = source.indexOf("async function pendingWorkMarketPayloadForAddresses(");
-  const b = source.indexOf("\nasync function pendingWorkMarketPayloadForSearch(", a);
+  const b = source.indexOf("\nconst PENDING_WORK_MARKET_SEARCH_RECOVERIES = ", a);
   assert.ok(a > 0 && b > a);
   const context = vm.createContext({
     Set, Promise, Array, console: { error() {} }, errorSummary: String,
@@ -331,7 +331,11 @@ function recoveryRuntime({ waitMs = 30, addressLookupMs = 120, coreReadMs = 5, m
     piece("function pendingWorkMarketReadWithinWait(", "\nfunction tokenPayloadWithPendingWorkMarketOverlay(") +
     piece("function payloadWithFallbackAfterMs(", "\nasync function freshTokenPayloadOrSnapshot(") +
     "\nthis.search = pendingWorkMarketPayloadForSearch;", context);
-  return { seen, search: (params) => context.search("livenet", new URLSearchParams(params), []) };
+  return {
+    seen,
+    search: (params) => context.search("livenet", new URLSearchParams(params), []),
+    searchWith: (searchParams, addresses = []) => context.search("livenet", searchParams, addresses),
+  };
 }
 
 test("when the wait gives up, the recovery's reads stop: pages are aborted and no further Core reads start", async () => {
@@ -362,4 +366,40 @@ test("a recovery that finishes inside the wait is unchanged and nothing is abort
   assert.equal(api.seen.pageAborts, 0);
   assert.equal(api.seen.core, 26, "25 for the address and 1 for the transaction id");
   assert.equal(api.seen.built, 2);
+});
+
+test("one search runs the pending WORK market recovery once and every caller gets that result", async () => {
+  const api = recoveryRuntime({ waitMs: 500, addressLookupMs: 5, coreReadMs: 1, mempoolTxids: 2 });
+  const searchParams = new URLSearchParams([["address", "addr1"], ["txid", "f".repeat(64)]]);
+  const first = await api.searchWith(searchParams);
+  const second = await api.searchWith(searchParams);
+  const third = await api.searchWith(searchParams, ["addr1"]);
+  assert.equal(first.source, "pending");
+  assert.equal(second, first, "the same result, not a second read");
+  assert.equal(third, first, "the same addresses passed explicitly share it too");
+  assert.equal(api.seen.electrum, 1);
+  assert.equal(api.seen.core, 3, "2 for the address and 1 for the transaction id, once");
+  assert.equal(api.seen.built, 2);
+});
+
+test("calls of one search that overlap share the recovery in flight, and a wait that gave up is not retried", async () => {
+  const api = recoveryRuntime({ waitMs: 30, addressLookupMs: 120 });
+  const searchParams = new URLSearchParams([["address", "addr1"]]);
+  const [first, second] = await Promise.all([api.searchWith(searchParams), api.searchWith(searchParams)]);
+  assert.equal(first, null);
+  assert.equal(second, null);
+  assert.equal(await api.searchWith(searchParams), null);
+  assert.equal(api.seen.electrum, 1);
+  assert.equal(api.seen.pages.length, 1);
+});
+
+test("another search, or other addresses in the same search, runs its own recovery", async () => {
+  const api = recoveryRuntime({ waitMs: 500, addressLookupMs: 5, coreReadMs: 1, mempoolTxids: 1 });
+  const entries = [["address", "addr1"]];
+  const searchParams = new URLSearchParams(entries);
+  await api.searchWith(searchParams);
+  await api.searchWith(new URLSearchParams(entries));
+  assert.equal(api.seen.electrum, 2, "nothing is kept from one request to the next");
+  await api.searchWith(searchParams, ["addr2"]);
+  assert.equal(api.seen.electrum, 3);
 });

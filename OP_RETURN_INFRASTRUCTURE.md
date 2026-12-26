@@ -831,8 +831,11 @@ one. When the 2.5-second wait gives up, the recovery is now cancelled: its
 first-party mempool page reads are aborted, no further Core transaction read
 starts, and no payload is assembled. A Core or Electrum read already sent runs
 to its end, at most four Core reads per address in flight. A recovery that
-finishes inside the wait is unchanged. A search can still run this recovery
-twice, for listings and for invalid events. `server/cached-payload.test.mjs` covers the behaviour, and
+finishes inside the wait is unchanged. A request ran this recovery up to
+twice, for listings and then for invalid events. It now runs once per request
+and set of addresses, and every reader in that request receives the one
+result; a wait that gave up is not tried again within the request. Nothing is
+kept from one request to the next. `server/cached-payload.test.mjs` covers the behaviour, and
 `scripts/check-cached-payload-bounds-live.mjs` is a smoke check that a Log
 search for a recent mail transaction answers twice with the same record; it
 cannot observe the entry limit or the retry wait.
