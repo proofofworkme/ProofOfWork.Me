@@ -403,3 +403,60 @@ test("another search, or other addresses in the same search, runs its own recove
   await api.searchWith(searchParams, ["addr2"]);
   assert.equal(api.seen.electrum, 3);
 });
+
+// Confirmed-transaction lookups for the transaction ids a request names.
+function confirmedRuntime(limit = 25) {
+  const seen = { fetched: [] };
+  const context = vm.createContext({
+    Set, Promise, Array, Math, console: { error() {} },
+    RECOVERY_CONFIRMED_TXID_LOOKUPS_PER_REQUEST: limit, TX_FETCH_CONCURRENCY: 8,
+    fetchTransaction: async (txid) => {
+      seen.fetched.push(txid);
+      if (txid.startsWith("0")) throw new Error("unknown");
+      return { txid, status: { confirmed: true } };
+    },
+    fetchTransactionWithSourceFallback: async () => null,
+    transactionConfirmed: (tx) => tx?.status?.confirmed === true,
+  });
+  vm.runInContext(
+    piece("async function mapWithConcurrency(", "\nasync function fetchTransaction(") +
+    piece("async function confirmedTransactionsForTxids(", "\nasync function quickConfirmedTransactionsForTxids(") +
+    "\nthis.read = confirmedRecoveryTransactionsForRequest;", context);
+  return { seen, read: (txids, request = null) => context.read(txids, "livenet", request) };
+}
+const txidOf = (index, lead = "a") => lead + index.toString(16).padStart(63, "0");
+
+test("a request's confirmed-transaction lookups stop at the limit", async () => {
+  const api = confirmedRuntime(25);
+  const txids = Array.from({ length: 240 }, (_, index) => txidOf(index));
+  const txs = await api.read(txids);
+  assert.equal(txs.length, 25);
+  assert.deepEqual(JSON.parse(JSON.stringify(api.seen.fetched)).sort(), txids.slice(0, 25).sort());
+});
+
+test("one request fetches its transaction ids once, including ids that do not exist", async () => {
+  const api = confirmedRuntime(25);
+  const request = new URLSearchParams();
+  const txids = [txidOf(1), txidOf(2, "0")];
+  const first = await api.read(txids, request);
+  const [second, third] = await Promise.all([api.read(txids, request), api.read([...txids].reverse(), request)]);
+  assert.equal(first.length, 1);
+  assert.equal(second, first);
+  assert.equal(third, first);
+  assert.equal(api.seen.fetched.length, 2, "each id once; the missing one is not tried again");
+  await api.read(txids, new URLSearchParams());
+  assert.equal(api.seen.fetched.length, 4, "another request fetches again");
+  await api.read([txidOf(3)], request);
+  assert.equal(api.seen.fetched.length, 5, "other ids in the same request are their own lookup");
+});
+
+test("the token-history and live WORK reads take a request's transactions from the shared lookup", () => {
+  const history = piece("async function tokenHistoryPayload(", "\nasync function ");
+  assert.equal(history.match(/confirmedRecoveryTransactionsForRequest\(/gu)?.length, 5);
+  assert.doesNotMatch(history, /confirmedTransactionsForTxids\(/u);
+  assert.match(history, /recoveryRequest: searchParams,/u);
+  const live = piece("async function liveWorkTokenState(", "\nasync function liveWorkTokenStateWithFallbackAfterMs(");
+  assert.match(live, /confirmedRecoveryTransactionsForRequest\(\s*recoveryTxids,\s*network,\s*options\.recoveryRequest \?\? null,\s*\)/u);
+  const read = piece("async function tokenPayloadForRead(", "\nasync function ");
+  assert.equal(read.match(/recoveryRequest: options\.recoveryRequest,/gu)?.length, 2);
+});

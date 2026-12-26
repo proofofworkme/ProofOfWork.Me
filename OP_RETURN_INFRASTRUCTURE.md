@@ -835,7 +835,19 @@ finishes inside the wait is unchanged. A request ran this recovery up to
 twice, for listings and then for invalid events. It now runs once per request
 and set of addresses, and every reader in that request receives the one
 result; a wait that gave up is not tried again within the request. Nothing is
-kept from one request to the next. `server/cached-payload.test.mjs` covers the behaviour, and
+kept from one request to the next.
+
+The fresh WORK token-history reads behind the same search looked up every
+transaction id the request named as a confirmed transaction, with no limit, and
+repeated the lookup up to about nine times in one search. An id that does not
+resolve is not cached, so each repeat asked the mempool service, Core and
+Electrum again. A request now looks up at most
+`RECOVERY_CONFIRMED_TXID_LOOKUPS_PER_REQUEST` (default 25) of the ids it names,
+once, and its token-history and live WORK reads share the result. The live
+WORK read applies the same limit when reached from other routes. Filtering
+still sees every id named. The live WORK scan these reads can start, its
+30-second wait and the fact that it outlives that wait are not changed here.
+`server/cached-payload.test.mjs` covers the behaviour, and
 `scripts/check-cached-payload-bounds-live.mjs` is a smoke check that a Log
 search for a recent mail transaction answers twice with the same record; it
 cannot observe the entry limit or the retry wait.

@@ -1070,6 +1070,15 @@ const PENDING_WORK_MARKET_MAX_ADDRESS_LOOKUPS = (() => {
   const value = Number(process.env.PENDING_WORK_MARKET_MAX_ADDRESS_LOOKUPS ?? 8);
   return Number.isSafeInteger(value) && value > 0 ? value : 8;
 })();
+// One request looks up at most this many of the transaction ids it names as
+// confirmed transactions. First-party searches name one. An unreadable setting
+// falls back to the default.
+const RECOVERY_CONFIRMED_TXID_LOOKUPS_PER_REQUEST = (() => {
+  const value = Number(
+    process.env.RECOVERY_CONFIRMED_TXID_LOOKUPS_PER_REQUEST ?? 25,
+  );
+  return Number.isSafeInteger(value) && value > 0 ? value : 25;
+})();
 const PENDING_WORK_MARKET_READ_RECOVERY_WAIT_MS = Number(
   process.env.PENDING_WORK_MARKET_READ_RECOVERY_WAIT_MS ?? 2_500,
 );
@@ -43191,6 +43200,34 @@ async function confirmedTransactionsForTxids(txids, network, maxTxs) {
   return txs.filter(Boolean);
 }
 
+const RECOVERY_CONFIRMED_REQUEST_LOOKUPS = new WeakMap();
+
+// The confirmed transactions among the ids a request names, limited to
+// RECOVERY_CONFIRMED_TXID_LOOKUPS_PER_REQUEST. Readers of one request pass its
+// parameters object as `request` and share one lookup, so an id that does not
+// resolve is not tried again within the request. Nothing is kept across
+// requests. Callers must not change the returned array.
+function confirmedRecoveryTransactionsForRequest(txids, network, request = null) {
+  const lookupTxids = [...new Set(Array.isArray(txids) ? txids : [])]
+    .slice(0, RECOVERY_CONFIRMED_TXID_LOOKUPS_PER_REQUEST);
+  const shared =
+    request !== null && typeof request === "object"
+      ? RECOVERY_CONFIRMED_REQUEST_LOOKUPS.get(request) ??
+        RECOVERY_CONFIRMED_REQUEST_LOOKUPS.set(request, new Map()).get(request)
+      : null;
+  const sharedKey = `${network}|${[...lookupTxids].sort().join(",")}`;
+  if (shared?.has(sharedKey)) {
+    return shared.get(sharedKey);
+  }
+  const lookup = confirmedTransactionsForTxids(
+    lookupTxids,
+    network,
+    lookupTxids.length,
+  );
+  shared?.set(sharedKey, lookup);
+  return lookup;
+}
+
 async function quickConfirmedTransactionsForTxids(
   txids,
   network,
@@ -43428,10 +43465,10 @@ async function liveWorkTokenState(network, cachedWorkTokenState, options = {}) {
       network,
       maxPendingConfirmationTxs,
     ),
-    confirmedTransactionsForTxids(
+    confirmedRecoveryTransactionsForRequest(
       recoveryTxids,
       network,
-      Math.max(0, recoveryTxids.length),
+      options.recoveryRequest ?? null,
     ),
   ]);
 
@@ -45209,6 +45246,7 @@ async function tokenPayloadForRead(
           recoverClosedSalesOnly: options.recoverWorkSalesOnly === true,
           recoveryAddresses: options.recoveryAddresses,
           recoveryTxids: options.recoveryTxids,
+          recoveryRequest: options.recoveryRequest,
         };
         // The scan outlives its wait, so a public read does not start one.
         payload = options.skipLiveWork === true
@@ -45248,6 +45286,7 @@ async function tokenPayloadForRead(
       recoverClosedSalesOnly: options.recoverWorkSalesOnly === true,
       recoveryAddresses: options.recoveryAddresses,
       recoveryTxids: options.recoveryTxids,
+      recoveryRequest: options.recoveryRequest,
     };
     payload = options.skipLiveWork === true
       ? workTokenStateWithMintSupplyCounters(payload)
@@ -62115,10 +62154,10 @@ async function tokenHistoryPayload(network, tokenScope, kind, searchParams, fres
     recoveryTxids.length > 0 &&
     network === "livenet"
   ) {
-    const recoveryTxs = await confirmedTransactionsForTxids(
+    const recoveryTxs = await confirmedRecoveryTransactionsForRequest(
       recoveryTxids,
       network,
-      recoveryTxids.length,
+      searchParams,
     );
     let recoveredPayload = await recoveredBondTokenPayloadFromTransactions(
       network,
@@ -62167,10 +62206,10 @@ async function tokenHistoryPayload(network, tokenScope, kind, searchParams, fres
     network === "livenet" &&
     (safeKind === "transfers" || safeKind === "invalidEvents")
   ) {
-    const recoveryTxs = await confirmedTransactionsForTxids(
+    const recoveryTxs = await confirmedRecoveryTransactionsForRequest(
       recoveryTxids,
       network,
-      recoveryTxids.length,
+      searchParams,
     );
     const recoveredTransfers = workTransfersFromTransactions(
       recoveryTxs,
@@ -62218,10 +62257,10 @@ async function tokenHistoryPayload(network, tokenScope, kind, searchParams, fres
     network === "livenet" &&
     safeKind === "invalidEvents"
   ) {
-    const recoveryTxs = await confirmedTransactionsForTxids(
+    const recoveryTxs = await confirmedRecoveryTransactionsForRequest(
       recoveryTxids,
       network,
-      recoveryTxids.length,
+      searchParams,
     );
     const recoveredPayload = await recoveredWorkMarketPayloadFromTransactions(
       network,
@@ -62259,10 +62298,10 @@ async function tokenHistoryPayload(network, tokenScope, kind, searchParams, fres
     recoveryTxids.length > 0 &&
     network === "livenet"
   ) {
-    const recoveryTxs = await confirmedTransactionsForTxids(
+    const recoveryTxs = await confirmedRecoveryTransactionsForRequest(
       recoveryTxids,
       network,
-      recoveryTxids.length,
+      searchParams,
     );
     if (recoveryTxs.length > 0) {
       let recoveredPayload = {
@@ -62503,6 +62542,7 @@ async function tokenHistoryPayload(network, tokenScope, kind, searchParams, fres
     reconcileSpendable: false,
     recoveryAddresses,
     recoveryTxids,
+    recoveryRequest: searchParams,
     useLedgerSnapshot:
       (workBalanceHistoryKind && (queriedWorkHistory || freshWorkHolderHistory)) ||
       scopedWorkMarketHistory
@@ -62518,10 +62558,10 @@ async function tokenHistoryPayload(network, tokenScope, kind, searchParams, fres
   );
   if (workMarketHistoryKind) {
     if (scope === WORK_TOKEN_ID && recoveryTxids.length > 0) {
-      const recoveryTxs = await confirmedTransactionsForTxids(
+      const recoveryTxs = await confirmedRecoveryTransactionsForRequest(
         recoveryTxids,
         network,
-        recoveryTxids.length,
+        searchParams,
       );
       let recoveredPayload = workTokenStateWithRecoveredListingsFromTransactions(
         payload,
