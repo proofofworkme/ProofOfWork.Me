@@ -13,7 +13,7 @@
         "api"
       ],
       "disposition": "affected",
-      "reason": "cachedPayload now removes its own lapsed entries, keeps at most CACHED_PAYLOAD_MAX_ENTRIES of them, waits CACHED_PAYLOAD_REFRESH_RETRY_MS before retrying a failed refresh, and no longer answers from a value past its stale window while that value is rebuilt. No route, payload or cache time changes.",
+      "reason": "cachedPayload now removes its own lapsed entries, keeps at most CACHED_PAYLOAD_MAX_ENTRIES of them, waits CACHED_PAYLOAD_REFRESH_RETRY_MS before retrying a failed refresh, and no longer answers from a value past its stale window while that value is rebuilt. No route, payload or cache time changes. The three settings are declared beside RESPONSE_CACHE.",
       "evidence": [
         "server/cached-payload.test.mjs",
         "server/proof-api.mjs"

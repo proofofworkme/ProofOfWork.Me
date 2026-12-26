@@ -752,18 +752,6 @@ const DERIVED_APP_CACHE_STALE_MS = Number(
 const RESPONSE_CACHE_TTL_MS = Number(
   process.env.RESPONSE_CACHE_TTL_MS ?? 15_000,
 );
-// cachedPayload keeps at most this many of its own entries, waits this long
-// before retrying a refresh that failed, and looks for lapsed entries at most
-// this often. An unreadable setting falls back to the default.
-const CACHED_PAYLOAD_MAX_ENTRIES = (() => {
-  const value = Number(process.env.CACHED_PAYLOAD_MAX_ENTRIES ?? 1_000);
-  return Number.isSafeInteger(value) && value > 0 ? value : 1_000;
-})();
-const CACHED_PAYLOAD_REFRESH_RETRY_MS = (() => {
-  const value = Number(process.env.CACHED_PAYLOAD_REFRESH_RETRY_MS ?? 15_000);
-  return Number.isSafeInteger(value) && value >= 0 ? value : 15_000;
-})();
-const CACHED_PAYLOAD_SWEEP_INTERVAL_MS = 60_000;
 const RESPONSE_CACHE_STALE_MS = Number(
   process.env.RESPONSE_CACHE_STALE_MS ?? 10 * 60_000,
 );
@@ -1735,6 +1723,18 @@ const BACKGROUND_PAYLOAD_REFRESHES = new Set();
 const BACKGROUND_TOKEN_REFRESHES = new Set();
 const BACKGROUND_REFRESH_LAST_STARTED = new Map();
 const RESPONSE_CACHE = new Map();
+// cachedPayload keeps at most this many of its own entries, waits this long
+// before retrying a refresh that failed, and looks for lapsed entries at most
+// this often. An unreadable setting falls back to the default.
+const CACHED_PAYLOAD_MAX_ENTRIES = (() => {
+  const value = Number(process.env.CACHED_PAYLOAD_MAX_ENTRIES ?? 1_000);
+  return Number.isSafeInteger(value) && value > 0 ? value : 1_000;
+})();
+const CACHED_PAYLOAD_REFRESH_RETRY_MS = (() => {
+  const value = Number(process.env.CACHED_PAYLOAD_REFRESH_RETRY_MS ?? 15_000);
+  return Number.isSafeInteger(value) && value >= 0 ? value : 15_000;
+})();
+const CACHED_PAYLOAD_SWEEP_INTERVAL_MS = 60_000;
 const EXACT_TIP_TOKEN_CACHE = new Map();
 const WALLET_SCOPED_TOKEN_CACHE = new Map();
 const WALLET_SCOPED_TOKEN_IN_FLIGHT = new Map();
