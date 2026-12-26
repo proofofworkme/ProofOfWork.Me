@@ -234,6 +234,57 @@ test("a reader that joins a refresh after the bound receives its result or its f
   }
 });
 
+test("readers arriving during a rebuild wait for it and never receive the previous answer", async () => {
+  // With the gate, without it (full reads), and with the setting off.
+  for (const [maxAge, at] of [[60_000, gate()], [60_000, null], [0, gate()]]) {
+    const api = runtime(maxAge);
+    const first = await api.read(async () => payload(), at);
+    api.clock.now = 600_000;
+    let finish;
+    const next = { ...payload({ indexedThroughBlock: 101, tipHeight: 101 }), value: 2 };
+    const building = api.read(() => new Promise((resolve) => { finish = resolve; }), at);
+    await settle();
+    api.clock.now = 601_000;
+    const joined = [api.read(async () => assert.fail("one build is shared"), at),
+      api.read(async () => assert.fail("one build is shared"), at)];
+    await settle();
+    finish(next);
+    const replies = await Promise.all([building, ...joined]);
+    assert.deepEqual(replies.map((r) => r.cacheStatus), ["MISS", "MISS-COALESCED", "MISS-COALESCED"]);
+    assert.ok(replies.every((r) => r.body === JSON.stringify(next) && r.body !== first.body));
+  }
+});
+
+test("readers arriving during a rebuild that fails receive the failure, not the previous answer", async () => {
+  const api = runtime();
+  await api.read(async () => payload());
+  api.clock.now = 600_000;
+  const failure = Object.assign(new Error("summary unavailable"), { statusCode: 503 });
+  let refuse;
+  const building = api.read(() => new Promise((_resolve, reject) => { refuse = reject; }));
+  await settle();
+  const joined = api.read(async () => assert.fail("one build is shared"));
+  await settle();
+  refuse(failure);
+  const results = await Promise.allSettled([building, joined]);
+  assert.ok(results.every((r) => r.status === "rejected" && r.reason === failure));
+  assert.equal(api.cache.size, 0);
+  assert.equal((await api.read(async () => payload())).cacheStatus, "MISS");
+});
+
+test("a caller with a general stale window still answers from its retained body during a rebuild", async () => {
+  const api = runtime();
+  const first = await api.read(async () => payload(), null, 30_000);
+  api.clock.now = 600_000;
+  let finish;
+  const building = api.read(() => new Promise((resolve) => { finish = resolve; }), null, 30_000);
+  await settle();
+  const during = await api.read(async () => assert.fail("one build is shared"), null, 30_000);
+  assert.equal(during.body, first.body);
+  finish({ ...payload(), value: 5 });
+  assert.equal((await building).cacheStatus, "MISS");
+});
+
 test("setting the age to zero, or passing no gate, leaves the previous behaviour", async () => {
   for (const [maxAge, at] of [[0, gate()], [60_000, null]]) {
     const api = runtime(maxAge);

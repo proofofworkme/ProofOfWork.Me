@@ -887,19 +887,27 @@ stored snapshot id as when the response was built. The reply carries
 `X-PoW-Cache: STALE`. A new block, a republished snapshot, a last-good
 response, a gate off the tip or the age bound each restore the existing
 wait-for-build path. A failed refresh leaves the settled response in place
-until its bound and is logged. `fresh=1` reads, the full (non-compact) reads,
-the general stale window of zero and every other route are unchanged, and the
-number of rebuilds does not rise. The gap between a block and its published
+until its bound and is logged. `fresh=1` reads, the general stale window of zero
+and every other route are unchanged, the full (non-compact) reads change only
+as the last paragraph of this section describes, and the number of rebuilds
+does not rise. The gap between a block and its published
 snapshot is not shorter.
 
 The rule lives in `server/summary-serve-while-refreshing.mjs` and is covered by
 `server/summary-serve-while-refreshing.test.mjs`. After an install,
 `scripts/check-summary-serve-while-refreshing-live.mjs` reads both routes, waits
 16 seconds and requires a second answer on the same tip without a rebuild wait;
-it fails until the API is installed. One existing behaviour is not
-changed by this draft: while a rebuild is in flight, `cachedJsonResponse`
-answers other readers of that key from the previous body as a `HIT`, whatever
-its age. That was found by reading the code and has not been reproduced.
+it fails until the API is installed.
+
+The same change closes a gap in `cachedJsonResponse`. While a rebuild was in
+flight, the function kept the previous body beside it and marked it current, so
+another reader of that key received it as a `HIT`, whatever its age and with no
+tip check. A regression test reproduced this before the fix; it was not
+observed on the node. A caller with no stale window, which is both summary
+routes in compact and full form, now keeps no previous body beside the build,
+and readers arriving meanwhile join it and receive its result or its failure.
+This part does not depend on the setting. `cachedPayload` has a similar shape
+and was not examined.
 
 ### Wallet fallback checkpoints and reserved listing coins (2026-12-22)
 

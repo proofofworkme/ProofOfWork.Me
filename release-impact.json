@@ -13,7 +13,7 @@
         "api"
       ],
       "disposition": "affected",
-      "reason": "A non-fresh compact work-summary or marketplace-summary response may be answered again for up to 60 seconds from its build while one refresh runs, only when the request's own gate proves the same tip block and stored summary snapshot. The setting SUMMARY_SERVE_WHILE_REFRESHING_MAX_AGE_MS=0 restores the wait-for-build path. No route, gate, payload or fresh read changes.",
+      "reason": "A non-fresh compact work-summary or marketplace-summary response may be answered again for up to 60 seconds from its build while one refresh runs, only when the request's own gate proves the same tip block and stored summary snapshot. The setting SUMMARY_SERVE_WHILE_REFRESHING_MAX_AGE_MS=0 restores the wait-for-build path. No route, gate, payload or fresh read changes. Separately, and whatever the setting, a reader arriving while one of these two responses is being rebuilt joins that build instead of receiving the previous body as a HIT.",
       "evidence": [
         "server/summary-serve-while-refreshing.test.mjs",
         "server/summary-serve-while-refreshing.mjs",
@@ -29,7 +29,7 @@
         "wallet"
       ],
       "disposition": "affected",
-      "reason": "Surfaces rendered by src/App.tsx that poll the compact summaries receive the same response contract sooner. An answer can be up to 60 seconds old on the same verified tip, where it was 15 before; it is never from an earlier block, a replaced snapshot or a last-good build. No client code changes, and fresh reads used before writes are unchanged.",
+      "reason": "Surfaces rendered by src/App.tsx that poll the compact summaries receive the same response contract sooner. An answer can be up to 60 seconds old on the same verified tip, where it was 15 before; it is never from an earlier block, a replaced snapshot or a last-good build. No client code changes, and fresh reads used before writes are unchanged. A reader that used to receive an older answer at once during a rebuild now waits for the rebuilt one, or receives its failure.",
       "evidence": [
         "server/summary-serve-while-refreshing.test.mjs",
         "scripts/check-summary-serve-while-refreshing-live.test.mjs"

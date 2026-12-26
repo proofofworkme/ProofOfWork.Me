@@ -2158,8 +2158,11 @@ async function cachedJsonResponse(
       RESPONSE_CACHE.delete(jsonKey);
       throw error;
     });
+  // A caller with no stale window keeps no previous body beside the build:
+  // readers arriving meanwhile join it instead of receiving an answer of any
+  // age as a HIT.
   RESPONSE_CACHE.set(jsonKey, {
-    body: cached?.body,
+    body: staleMs > 0 ? cached?.body : undefined,
     expiresAt: now + ttlMs,
     promise,
     staleUntil: now + staleMs,
