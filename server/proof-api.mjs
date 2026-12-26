@@ -752,6 +752,18 @@ const DERIVED_APP_CACHE_STALE_MS = Number(
 const RESPONSE_CACHE_TTL_MS = Number(
   process.env.RESPONSE_CACHE_TTL_MS ?? 15_000,
 );
+// cachedPayload keeps at most this many of its own entries, waits this long
+// before retrying a refresh that failed, and looks for lapsed entries at most
+// this often. An unreadable setting falls back to the default.
+const CACHED_PAYLOAD_MAX_ENTRIES = (() => {
+  const value = Number(process.env.CACHED_PAYLOAD_MAX_ENTRIES ?? 1_000);
+  return Number.isSafeInteger(value) && value > 0 ? value : 1_000;
+})();
+const CACHED_PAYLOAD_REFRESH_RETRY_MS = (() => {
+  const value = Number(process.env.CACHED_PAYLOAD_REFRESH_RETRY_MS ?? 15_000);
+  return Number.isSafeInteger(value) && value >= 0 ? value : 15_000;
+})();
+const CACHED_PAYLOAD_SWEEP_INTERVAL_MS = 60_000;
 const RESPONSE_CACHE_STALE_MS = Number(
   process.env.RESPONSE_CACHE_STALE_MS ?? 10 * 60_000,
 );
@@ -1969,6 +1981,44 @@ async function hydratePersistedJsonCache(jsonKey, staleMs) {
   });
 }
 
+// Keys that cachedPayload created, oldest build first. Only these entries are
+// ever removed by its limit; every other RESPONSE_CACHE entry is left alone.
+const CACHED_PAYLOAD_KEYS = new Set();
+let cachedPayloadSweptAtMs = 0;
+
+function trackCachedPayloadKey(cacheKey, now) {
+  CACHED_PAYLOAD_KEYS.delete(cacheKey);
+  CACHED_PAYLOAD_KEYS.add(cacheKey);
+  const overLimit = CACHED_PAYLOAD_KEYS.size > CACHED_PAYLOAD_MAX_ENTRIES;
+  if (
+    !overLimit &&
+    now >= cachedPayloadSweptAtMs &&
+    now - cachedPayloadSweptAtMs < CACHED_PAYLOAD_SWEEP_INTERVAL_MS
+  ) {
+    return;
+  }
+  cachedPayloadSweptAtMs = now;
+  // First drop what can no longer be served: past its stale window, or
+  // already removed by another path. A build in flight is never dropped.
+  for (const key of CACHED_PAYLOAD_KEYS) {
+    const entry = RESPONSE_CACHE.get(key);
+    if (!entry) {
+      CACHED_PAYLOAD_KEYS.delete(key);
+    } else if (!entry.promise && !(now < entry.staleUntil)) {
+      RESPONSE_CACHE.delete(key);
+      CACHED_PAYLOAD_KEYS.delete(key);
+    }
+  }
+  // Then, if still over the limit, drop the oldest settled entries. Losing
+  // one only means its next reader waits for a new build.
+  for (const key of CACHED_PAYLOAD_KEYS) {
+    if (CACHED_PAYLOAD_KEYS.size <= CACHED_PAYLOAD_MAX_ENTRIES) break;
+    if (key === cacheKey || RESPONSE_CACHE.get(key)?.promise) continue;
+    RESPONSE_CACHE.delete(key);
+    CACHED_PAYLOAD_KEYS.delete(key);
+  }
+}
+
 async function cachedPayload(
   cacheKey,
   producer,
@@ -1982,7 +2032,10 @@ async function cachedPayload(
   }
 
   if (cached?.payload && now < cached.staleUntil) {
-    if (!cached.promise) {
+    // After a failed refresh the retained value is served without another
+    // attempt until the retry time, so a failing source is not called once
+    // per request.
+    if (!cached.promise && !(now < cached.retryAfterMs)) {
       cached.promise = producer()
         .then((payload) => {
           RESPONSE_CACHE.set(cacheKey, {
@@ -1990,12 +2043,16 @@ async function cachedPayload(
             payload,
             staleUntil: Date.now() + staleMs,
           });
+          if (CACHED_PAYLOAD_KEYS.delete(cacheKey)) {
+            CACHED_PAYLOAD_KEYS.add(cacheKey);
+          }
           return payload;
         })
         .catch((error) => {
           RESPONSE_CACHE.set(cacheKey, {
             ...cached,
             promise: null,
+            retryAfterMs: Date.now() + CACHED_PAYLOAD_REFRESH_RETRY_MS,
           });
           console.error(`Cache refresh failed for ${cacheKey}:`, error);
           return cached.payload;
@@ -2020,14 +2077,18 @@ async function cachedPayload(
     })
     .catch((error) => {
       RESPONSE_CACHE.delete(cacheKey);
+      CACHED_PAYLOAD_KEYS.delete(cacheKey);
       throw error;
     });
+  // Any previous value here is already past its stale window, so it is not
+  // kept beside the build: readers arriving meanwhile join the build instead
+  // of receiving that value as current.
   RESPONSE_CACHE.set(cacheKey, {
     expiresAt: now + ttlMs,
-    payload: cached?.payload,
     promise,
     staleUntil: now + staleMs,
   });
+  trackCachedPayloadKey(cacheKey, now);
   return promise;
 }
 

@@ -1,0 +1,185 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+// cachedPayload exactly as proof-api.mjs defines it, with a controlled clock.
+const source = readFileSync(new URL("./proof-api.mjs", import.meta.url), "utf8");
+const start = source.indexOf("// Keys that cachedPayload created");
+const end = source.indexOf("\nasync function cachedJsonResponse(");
+assert.ok(start > 0 && end > start);
+
+const HOUR = 3_600_000, TTL = 60_000, STALE = 24 * HOUR;
+
+function runtime({ maxEntries = 1_000, retryMs = 15_000 } = {}) {
+  const clock = { now: 0 };
+  const errors = [];
+  const context = vm.createContext({
+    RESPONSE_CACHE: new Map(), Date: { now: () => clock.now }, Set, Promise,
+    RESPONSE_CACHE_TTL_MS: 15_000, RESPONSE_CACHE_STALE_MS: 600_000,
+    CACHED_PAYLOAD_MAX_ENTRIES: maxEntries, CACHED_PAYLOAD_REFRESH_RETRY_MS: retryMs,
+    CACHED_PAYLOAD_SWEEP_INTERVAL_MS: 60_000,
+    console: { error: (...parts) => errors.push(parts.map(String).join(" ")) },
+  });
+  vm.runInContext(source.slice(start, end) +
+    "\nthis.read = cachedPayload; this.keys = CACHED_PAYLOAD_KEYS;", context);
+  return {
+    clock, errors, cache: context.RESPONSE_CACHE, keys: context.keys,
+    read: (key, producer) => context.read(key, producer, TTL, STALE),
+  };
+}
+
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+const never = async () => assert.fail("no build expected");
+
+test("a current value is returned as is, and an expired one inside its stale window while one refresh runs", async () => {
+  const api = runtime();
+  assert.deepEqual(await api.read("k", async () => ["v1"]), ["v1"]);
+  api.clock.now = TTL - 1;
+  assert.deepEqual(await api.read("k", never), ["v1"]);
+  api.clock.now = 23 * HOUR;
+  let builds = 0, finish;
+  const slow = () => { builds += 1; return new Promise((resolve) => { finish = resolve; }); };
+  assert.deepEqual(await Promise.all([api.read("k", slow), api.read("k", slow)]), [["v1"], ["v1"]]);
+  assert.equal(builds, 1);
+  finish(["v2"]);
+  await settle();
+  assert.deepEqual(await api.read("k", never), ["v2"]);
+});
+
+test("past the stale window, readers arriving during the rebuild join it and never receive the old value", async () => {
+  const api = runtime();
+  await api.read("k", async () => ["old"]);
+  api.clock.now = 25 * HOUR;
+  let finish;
+  const building = api.read("k", () => new Promise((resolve) => { finish = resolve; }));
+  await settle();
+  api.clock.now += 1_000;
+  const joined = [api.read("k", never), api.read("k", never)];
+  await settle();
+  finish(["new"]);
+  assert.deepEqual(await Promise.all([building, ...joined]), [["new"], ["new"], ["new"]]);
+});
+
+test("a rebuild that fails past the stale window fails every waiting reader and leaves nothing behind", async () => {
+  const api = runtime();
+  await api.read("k", async () => ["old"]);
+  api.clock.now = 25 * HOUR;
+  const failure = new Error("source unavailable");
+  let refuse;
+  const building = api.read("k", () => new Promise((_resolve, reject) => { refuse = reject; }));
+  await settle();
+  const joined = api.read("k", never);
+  await settle();
+  refuse(failure);
+  const results = await Promise.allSettled([building, joined]);
+  assert.ok(results.every((result) => result.status === "rejected" && result.reason === failure));
+  assert.equal(api.cache.size, 0);
+  assert.equal(api.keys.size, 0);
+  assert.deepEqual(await api.read("k", async () => ["again"]), ["again"]);
+});
+
+test("a failed refresh is not retried until the retry time, then is tried once more", async () => {
+  const api = runtime({ retryMs: 15_000 });
+  await api.read("k", async () => ["v1"]);
+  api.clock.now = 2 * HOUR;
+  let calls = 0;
+  const failing = async () => { calls += 1; throw new Error("source unavailable"); };
+  for (let request = 0; request < 5; request += 1) {
+    assert.deepEqual(await api.read("k", failing), ["v1"]);
+    await settle();
+    api.clock.now += 1_000;
+  }
+  assert.equal(calls, 1, "five requests in five seconds start one refresh");
+  assert.equal(api.errors.length, 1);
+  api.clock.now = 2 * HOUR + 15_000;
+  assert.deepEqual(await api.read("k", failing), ["v1"]);
+  await settle();
+  assert.equal(calls, 2);
+  api.clock.now += 15_000;
+  assert.deepEqual(await api.read("k", async () => { calls += 1; return ["v2"]; }), ["v1"]);
+  await settle();
+  assert.equal(calls, 3);
+  assert.deepEqual(await api.read("k", never), ["v2"], "a successful refresh clears the wait");
+});
+
+test("a retry time of zero retries on the next request, as before", async () => {
+  const api = runtime({ retryMs: 0 });
+  await api.read("k", async () => ["v1"]);
+  api.clock.now = 2 * HOUR;
+  let calls = 0;
+  for (let request = 0; request < 3; request += 1) {
+    await api.read("k", async () => { calls += 1; throw new Error("x"); });
+    await settle();
+  }
+  assert.equal(calls, 3);
+});
+
+test("entries past their stale window are removed by a later build, at most once a minute", async () => {
+  const api = runtime();
+  for (let index = 0; index < 50; index += 1) await api.read("old:" + index, async () => [index]);
+  assert.equal(api.cache.size, 50);
+  api.clock.now = STALE - 1;
+  await api.read("fresh:0", async () => [0]);
+  assert.equal(api.cache.size, 51, "nothing is past its stale window yet");
+  api.clock.now = STALE + 60_000;
+  await api.read("fresh:1", async () => [1]);
+  assert.deepEqual([...api.cache.keys()], ["fresh:0", "fresh:1"]);
+  assert.deepEqual([...api.keys], ["fresh:0", "fresh:1"]);
+});
+
+test("the entry limit removes the oldest settled entries and never a build in flight or the new key", async () => {
+  const api = runtime({ maxEntries: 3 });
+  let finishSlow;
+  const slow = api.read("slow", () => new Promise((resolve) => { finishSlow = resolve; }));
+  await settle();
+  for (const key of ["a", "b", "c", "d", "e"]) {
+    api.clock.now += 1;
+    await api.read(key, async () => [key]);
+  }
+  assert.deepEqual([...api.keys], ["slow", "d", "e"]);
+  assert.deepEqual([...api.cache.keys()].sort(), ["d", "e", "slow"]);
+  finishSlow(["done"]);
+  assert.deepEqual(await slow, ["done"]);
+  assert.deepEqual(await api.read("a", async () => ["rebuilt"]), ["rebuilt"], "a removed key is simply built again");
+  assert.ok(api.cache.size <= 3);
+});
+
+test("a refreshed entry counts as newer, so the limit removes an idle one first", async () => {
+  const api = runtime({ maxEntries: 2 });
+  await api.read("a", async () => ["a1"]);
+  api.clock.now = 1;
+  await api.read("b", async () => ["b1"]);
+  api.clock.now = 2 * HOUR;
+  assert.deepEqual(await api.read("a", async () => ["a2"]), ["a1"]);
+  await settle();
+  api.clock.now += 1;
+  await api.read("c", async () => ["c1"]);
+  assert.deepEqual([...api.cache.keys()].sort(), ["a", "c"]);
+});
+
+test("entries that other code keeps in the same cache are never removed by the limit", async () => {
+  const api = runtime({ maxEntries: 2 });
+  api.cache.set("json:work-summary:livenet:compact", { body: "{}", expiresAt: 0, staleUntil: 0 });
+  api.cache.set("payload:token:livenet:", { payload: {}, expiresAt: 0, staleUntil: 0 });
+  for (let index = 0; index < 10; index += 1) {
+    api.clock.now += 61_000;
+    await api.read("k:" + index, async () => [index]);
+  }
+  assert.ok(api.cache.has("json:work-summary:livenet:compact"));
+  assert.ok(api.cache.has("payload:token:livenet:"));
+  assert.equal(api.keys.size, 2);
+  assert.equal(api.cache.size, 4);
+});
+
+test("a key removed elsewhere is forgotten, and the three callers keep their stale windows", async () => {
+  const api = runtime();
+  await api.read("a", async () => ["a"]);
+  api.cache.delete("a");
+  api.clock.now = 61_000;
+  await api.read("b", async () => ["b"]);
+  assert.deepEqual([...api.keys], ["b"]);
+  const calls = source.match(/return cachedPayload\(\n[\s\S]*?\n {2}\);/gu) ?? [];
+  assert.equal(calls.length, 4);
+  assert.equal(calls.filter((call) => /ACTIVITY_CACHE_TTL_MS,\n\s+ACTIVITY_CACHE_STALE_MS,/u.test(call)).length, 3);
+});

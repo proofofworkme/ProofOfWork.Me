@@ -791,6 +791,37 @@ health verified 31 of 31 archives. The wallet, ledger, mail and marketplace
 checks passed. The effect on slow queries and gate time-outs had not been
 measured when this was recorded.
 
+### Limits on the mail lookup cache (2026-12-26; drafted, not deployed)
+
+`cachedPayload` in `server/proof-api.mjs` holds mail activity for an address,
+for a transaction id and for the seeded ledger set, each with a 60-second cache
+time and a 24-hour stale window. The address and transaction id come from
+public Log and activity search requests. Reading the code and running the
+function with a controlled clock showed three weaknesses; none was observed on
+the node.
+
+- Entries were never removed, so each distinct address or transaction id
+  searched for stayed in memory until a restart. The function now tracks its
+  own keys, removes those past their stale window at most once a minute, and
+  keeps at most `CACHED_PAYLOAD_MAX_ENTRIES` (default 1,000) by removing the
+  oldest settled entries. A removed entry is rebuilt by its next reader.
+  Entries that other code keeps in the same cache are never removed by this.
+- A refresh that failed was started again by every request. The retained value
+  is now served without another attempt for
+  `CACHED_PAYLOAD_REFRESH_RETRY_MS` (default 15,000; zero restores the previous
+  behaviour).
+- While an entry older than its stale window was being rebuilt, other readers
+  received that old value as current. They now join the rebuild and receive
+  its result or its failure.
+
+Serving a value inside its 24-hour stale window while one refresh runs is
+unchanged, as are the three callers and their cache times. The number of
+addresses or transaction ids one request may carry is not limited by this
+change. `server/cached-payload.test.mjs` covers the behaviour, and
+`scripts/check-cached-payload-bounds-live.mjs` is a smoke check that a Log
+search for a recent mail transaction answers twice with the same record; it
+cannot observe the entry limit or the retry wait.
+
 ### Display reads while a summary snapshot is being published (2026-12-21)
 
 A new block is committed to the index before its canonical summary snapshot is

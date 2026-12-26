@@ -1,10 +1,11 @@
 {
   "format": "pow-upgrade-impact-v1",
-  "upgrade": "shared-work-registry-balance",
-  "liveCheck": "scripts/check-liquidity-surface-live.mjs",
+  "upgrade": "cached-payload-bounds",
+  "liveCheck": "scripts/check-cached-payload-bounds-live.mjs",
   "ciTests": [
     "scripts/check-upgrade-impact.test.mjs",
-    "server/work-registry-balance.test.mjs"
+    "server/cached-payload.test.mjs",
+    "scripts/check-cached-payload-bounds-live.test.mjs"
   ],
   "reviews": [
     {
@@ -12,22 +13,24 @@
         "api"
       ],
       "disposition": "affected",
-      "reason": "A new display-only route returns one WORK registry balance shared by all visitors, refreshed at most every ten minutes with a single read. No existing route, gate or response changes.",
+      "reason": "cachedPayload now removes its own lapsed entries, keeps at most CACHED_PAYLOAD_MAX_ENTRIES of them, waits CACHED_PAYLOAD_REFRESH_RETRY_MS before retrying a failed refresh, and no longer answers from a value past its stale window while that value is rebuilt. No route, payload or cache time changes.",
       "evidence": [
-        "server/work-registry-balance.test.mjs",
+        "server/cached-payload.test.mjs",
         "server/proof-api.mjs"
       ]
     },
     {
       "targets": [
-        "liquidity"
+        "activity",
+        "mail",
+        "search",
+        "computer"
       ],
       "disposition": "affected",
-      "reason": "The page takes the WORK registry balance from the shared read and shows the block it was read at. It has no live fallback, so the API is installed before the page is published.",
+      "reason": "Log and activity searches by address or transaction id, and mail history hydration, read mail activity through this cache. Answers are the same; a search for an entry removed by the limit, or older than 24 hours, waits for a new lookup instead of receiving the old value.",
       "evidence": [
-        "tests/browser/liquidity.spec.mjs",
-        "src/features/liquidity/LiquidityRoot.tsx",
-        "src/features/liquidity/liquidityApi.ts"
+        "server/cached-payload.test.mjs",
+        "scripts/check-cached-payload-bounds-live.test.mjs"
       ]
     },
     {
@@ -36,49 +39,45 @@
         "backfill-reorg",
         "local-signing",
         "indexer",
-        "wallet",
+        "accounting",
         "compatibility"
       ],
       "disposition": "compatible",
-      "reason": "The shared balance is never used for spending or signing. The live address output route that wallets use is unchanged, and no encoding, scan, reorg, schema or stored format changes. Rollback order is page first, then API.",
+      "reason": "No encoding, scan, replay, schema, stored format or accounting figure changes. The cache holds display lookups only and is never used for signing or write admission. Rollback is the previous proof-api.mjs.",
       "evidence": [
-        "server/work-registry-balance.test.mjs"
+        "server/cached-payload.test.mjs"
       ]
     },
     {
       "targets": [
-        "work",
-        "token",
-        "marketplace",
-        "computer",
-        "infinity",
-        "inception",
-        "growth",
-        "accounting",
-        "landing",
-        "nft",
         "boost",
-        "publish",
-        "code",
-        "jobs",
-        "permission",
-        "pay",
-        "mail",
-        "activity",
-        "search",
-        "notifications",
-        "files",
-        "desktop",
-        "id",
-        "dns",
         "browser",
-        "pages"
+        "code",
+        "desktop",
+        "dns",
+        "growth",
+        "id",
+        "inception",
+        "infinity",
+        "jobs",
+        "landing",
+        "liquidity",
+        "marketplace",
+        "nft",
+        "pages",
+        "pay",
+        "permission",
+        "publish",
+        "token",
+        "wallet",
+        "work",
+        "files",
+        "notifications"
       ],
       "disposition": "compatible",
-      "reason": "These surfaces do not request the new route and their code is unchanged. Their address reads wait less often behind the WORK registry read. The release also lists the 835bd2326e2c over 6975e2c9e105 pair as the next reviewed ordinary rotation in the storage writer and the publication admission reader; this changes no built surface.",
+      "reason": "These surfaces and lanes do not read through cachedPayload and their code is unchanged. Entries that other code keeps in the shared response cache are never removed by the new limit, which a test pins.",
       "evidence": [
-        "server/work-registry-balance.test.mjs",
-        "deploy/publish/check-preservation-admission.test.py"
+        "server/cached-payload.test.mjs"
       ]
     }
   ]
