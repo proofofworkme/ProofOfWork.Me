@@ -13,7 +13,7 @@
         "api"
       ],
       "disposition": "affected",
-      "reason": "cachedPayload now removes its own lapsed entries, keeps at most CACHED_PAYLOAD_MAX_ENTRIES of them, waits CACHED_PAYLOAD_REFRESH_RETRY_MS before retrying a failed refresh, and no longer answers from a value past its stale window while that value is rebuilt. No route, payload or cache time changes. The three settings are declared beside RESPONSE_CACHE.",
+      "reason": "cachedPayload now removes its own lapsed entries, keeps at most CACHED_PAYLOAD_MAX_ENTRIES of them, waits CACHED_PAYLOAD_REFRESH_RETRY_MS before retrying a failed refresh, and no longer answers from a value past its stale window while that value is rebuilt. No route, payload or cache time changes. The three settings are declared beside RESPONSE_CACHE. One search request starts at most MAIL_RECOVERY_MAX_LOOKUPS_PER_REQUEST direct mail lookups by transaction id and as many by address.",
       "evidence": [
         "server/cached-payload.test.mjs",
         "server/proof-api.mjs"
@@ -27,7 +27,7 @@
         "computer"
       ],
       "disposition": "affected",
-      "reason": "Log and activity searches by address or transaction id, and mail history hydration, read mail activity through this cache. Answers are the same; a search for an entry removed by the limit, or older than 24 hours, waits for a new lookup instead of receiving the old value.",
+      "reason": "Log and activity searches by address or transaction id, and mail history hydration, read mail activity through this cache. Answers are the same; a search for an entry removed by the limit, or older than 24 hours, waits for a new lookup instead of receiving the old value. A request naming more than eight transaction ids or eight addresses has only the first eight of each looked up directly; the first-party search sends one.",
       "evidence": [
         "server/cached-payload.test.mjs",
         "scripts/check-cached-payload-bounds-live.test.mjs"

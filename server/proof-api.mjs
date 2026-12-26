@@ -655,6 +655,13 @@ const MAIL_INDEXED_RECENT_TX_PAGES = Number(
   process.env.MAIL_INDEXED_RECENT_TX_PAGES ??
     Math.max(2, Math.min(MAIL_ADDRESS_TX_PAGES, 4)),
 );
+// One Log or activity search starts at most this many direct mail lookups by
+// transaction id, and as many again by address. The first-party search sends
+// one value. An unreadable setting falls back to the default.
+const MAIL_RECOVERY_MAX_LOOKUPS_PER_REQUEST = (() => {
+  const value = Number(process.env.MAIL_RECOVERY_MAX_LOOKUPS_PER_REQUEST ?? 8);
+  return Number.isSafeInteger(value) && value > 0 ? value : 8;
+})();
 const MAIL_BODY_REPAIR_MAX_TXS = Number(
   process.env.MAIL_BODY_REPAIR_MAX_TXS ?? 12,
 );
@@ -60964,11 +60971,14 @@ async function recoveredMailActivityItemsForHistorySearch(
     return [];
   }
 
-  const recoveryTxids = recoveryTxidsFromSearchParams(searchParams);
+  // Values beyond the limit are not looked up here; the rest of the search
+  // still runs over the indexed history.
+  const recoveryTxids = recoveryTxidsFromSearchParams(searchParams)
+    .slice(0, MAIL_RECOVERY_MAX_LOOKUPS_PER_REQUEST);
   const recoveryAddresses = recoveryAddressesFromSearchParams(
     searchParams,
     network,
-  );
+  ).slice(0, MAIL_RECOVERY_MAX_LOOKUPS_PER_REQUEST);
   if (recoveryTxids.length === 0 && recoveryAddresses.length === 0) {
     return [];
   }

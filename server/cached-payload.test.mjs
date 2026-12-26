@@ -183,3 +183,49 @@ test("a key removed elsewhere is forgotten, and the three callers keep their sta
   assert.equal(calls.length, 4);
   assert.equal(calls.filter((call) => /ACTIVITY_CACHE_TTL_MS,\n\s+ACTIVITY_CACHE_STALE_MS,/u.test(call)).length, 3);
 });
+
+// The Log and activity search path that feeds those lookups, as proof-api.mjs defines it.
+function searchRuntime(limit = 8) {
+  const lookups = { txids: [], addresses: [] };
+  const slice = (from, to) => {
+    const a = source.indexOf(from), b = source.indexOf(to, a);
+    assert.ok(a > 0 && b > a, from);
+    return source.slice(a, b);
+  };
+  const context = vm.createContext({
+    Set, Promise, String, console: { error() {} },
+    MAIL_RECOVERY_MAX_LOOKUPS_PER_REQUEST: limit,
+    isValidBitcoinAddress: (value) => /^addr\d+$/u.test(value),
+    isMailRecoveryHistoryKind: () => true, mailRecoveryKindMatches: () => true,
+    dedupeActivityItems: (items) => items, errorSummary: String,
+    mailActivityItemsForTxidSearch: async (txid) => { lookups.txids.push(txid); return [{ txid }]; },
+    mailActivityItemsForAddressSearch: async (address) => { lookups.addresses.push(address); return [{ address }]; },
+  });
+  vm.runInContext(
+    slice("function recoveryAddressCandidateValuesFromSearchParams(", "\nfunction addressLooksRecoverable(") +
+    slice("function recoveryAddressesFromSearchParams(", "\nfunction valueSearchText(") +
+    slice("async function recoveredMailActivityItemsForHistorySearch(", "\nasync function recoveredWorkTokenActivityItemsForLogSearch(") +
+    "\nthis.search = recoveredMailActivityItemsForHistorySearch;", context);
+  // Results come from another realm; compare them as plain data.
+  return { lookups, search: async (params) => JSON.parse(JSON.stringify(
+    await context.search("livenet", "mail", new URLSearchParams(params)))) };
+}
+const txid = (index) => index.toString(16).padStart(64, "0");
+
+test("one search request starts at most the limit of transaction and address lookups", async () => {
+  const api = searchRuntime(8);
+  const params = [];
+  for (let index = 1; index <= 200; index += 1) params.push(["txid", txid(index)], ["address", "addr" + index]);
+  const items = await api.search(params);
+  assert.deepEqual(api.lookups.txids, Array.from({ length: 8 }, (_, index) => txid(index + 1)));
+  assert.deepEqual(api.lookups.addresses, Array.from({ length: 8 }, (_, index) => "addr" + (index + 1)));
+  assert.equal(items.length, 16);
+});
+
+test("an ordinary search for one transaction or one address is unchanged, and repeats count once", async () => {
+  const api = searchRuntime(8);
+  assert.deepEqual(await api.search([["q", txid(7)]]), [{ txid: txid(7) }]);
+  assert.deepEqual(await api.search([["q", "addr5"], ["address", "addr5"], ["owner", "addr5"]]), [{ address: "addr5" }]);
+  assert.deepEqual(api.lookups, { txids: [txid(7)], addresses: ["addr5"] });
+  assert.deepEqual(await api.search([["q", "plain words"]]), []);
+});

@@ -815,8 +815,12 @@ the node.
   its result or its failure.
 
 Serving a value inside its 24-hour stale window while one refresh runs is
-unchanged, as are the three callers and their cache times. The number of
-addresses or transaction ids one request may carry is not limited by this
+unchanged, as are the three callers and their cache times. One Log or activity search
+now starts at most `MAIL_RECOVERY_MAX_LOOKUPS_PER_REQUEST` (default 8) direct
+mail lookups by transaction id and as many again by address; further values in
+the same request are not looked up, and the rest of the search still runs. The
+first-party search sends one value. Other readers of the same request
+parameters, such as the pending WORK market recovery, are not limited by this
 change. `server/cached-payload.test.mjs` covers the behaviour, and
 `scripts/check-cached-payload-bounds-live.mjs` is a smoke check that a Log
 search for a recent mail transaction answers twice with the same record; it
