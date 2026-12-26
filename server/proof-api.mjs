@@ -39,6 +39,11 @@ import { createPowcatReader, powcatDownloadHeaders } from "./powcat-reader.mjs";
 import { createDnsVerificationStore } from "./dns-verification-store.mjs";
 import { createAmoBrowseSnapshotStore } from "./amo-browse-snapshot.mjs";
 import {
+  builtSummaryServeCheckpoint,
+  canServeWhileRefreshing,
+  summaryServeWhileRefreshingMaxAgeMs,
+} from "./summary-serve-while-refreshing.mjs";
+import {
   PERMISSION_ACTIVATION_HEIGHT, PERMISSION_ACTIVATION_PREVIOUS_BLOCK_HASH,
 } from "../src/shared/protocol/permissions.mjs";
 import {
@@ -752,6 +757,13 @@ const DERIVED_APP_CACHE_STALE_MS = Number(
 const RESPONSE_CACHE_TTL_MS = Number(
   process.env.RESPONSE_CACHE_TTL_MS ?? 15_000,
 );
+// Non-fresh compact WORK and Marketplace summary responses may be answered
+// again for this long after they were built while one refresh runs, and only
+// on the same verified tip. Zero restores the wait-for-build path.
+const SUMMARY_SERVE_WHILE_REFRESHING_MAX_AGE_MS =
+  summaryServeWhileRefreshingMaxAgeMs(
+    process.env.SUMMARY_SERVE_WHILE_REFRESHING_MAX_AGE_MS,
+  );
 const RESPONSE_CACHE_STALE_MS = Number(
   process.env.RESPONSE_CACHE_STALE_MS ?? 10 * 60_000,
 );
@@ -2038,16 +2050,65 @@ async function cachedJsonResponse(
   cacheControl = READ_CACHE_CONTROL,
   ttlMs = RESPONSE_CACHE_TTL_MS,
   staleMs = RESPONSE_CACHE_STALE_MS,
+  serveWhileRefreshingGate = null,
 ) {
   const jsonKey = `json:${cacheKey}`;
   const now = Date.now();
   if (shouldPersistJsonCache(cacheKey)) {
     await hydratePersistedJsonCache(jsonKey, staleMs);
   }
+  const serveWhileRefreshing =
+    Boolean(serveWhileRefreshingGate) &&
+    SUMMARY_SERVE_WHILE_REFRESHING_MAX_AGE_MS > 0;
+  const recordServeCheckpoint = (payload) => {
+    const entry = serveWhileRefreshing ? RESPONSE_CACHE.get(jsonKey) : null;
+    if (entry) {
+      entry.builtAtMs = Date.now();
+      entry.serveCheckpoint = builtSummaryServeCheckpoint(
+        payload,
+        serveWhileRefreshingGate,
+      );
+    }
+  };
 
   const cached = RESPONSE_CACHE.get(jsonKey);
   if (cached?.body && now < cached.expiresAt) {
     writeJsonBody(response, 200, cached.body, cacheControl, "HIT");
+    return;
+  }
+
+  // Bounded serve-while-refreshing: this request's own gate must prove the
+  // settled response still sits on the current tip and summary snapshot.
+  if (
+    serveWhileRefreshing &&
+    cached?.body &&
+    canServeWhileRefreshing({
+      builtAtMs: cached.builtAtMs,
+      checkpoint: cached.serveCheckpoint,
+      gate: serveWhileRefreshingGate,
+      maxAgeMs: SUMMARY_SERVE_WHILE_REFRESHING_MAX_AGE_MS,
+      nowMs: now,
+    })
+  ) {
+    if (!cached.promise) {
+      const refresh = producer().then((payload) => {
+        const body = JSON.stringify(payload);
+        cacheJsonBody(jsonKey, body, ttlMs, staleMs);
+        recordServeCheckpoint(payload);
+        return body;
+      });
+      cached.promise = refresh;
+      // A failed refresh leaves the settled response in place until its age
+      // bound. A reader that joined this refresh after the bound receives the
+      // failure, exactly as a failed build does.
+      refresh.catch((error) => {
+        if (RESPONSE_CACHE.get(jsonKey) === cached) cached.promise = null;
+        console.error(
+          `Summary refresh failed for ${cacheKey}: ${errorSummary(error)}`,
+        );
+      });
+    }
+    writeJsonBody(response, 200, cached.body, cacheControl, "STALE");
     return;
   }
 
@@ -2087,6 +2148,7 @@ async function cachedJsonResponse(
     .then((payload) => {
       const body = JSON.stringify(payload);
       cacheJsonBody(jsonKey, body, ttlMs, staleMs);
+      recordServeCheckpoint(payload);
       if (shouldPersistJsonCache(cacheKey)) {
         void writePersistedJsonCache(jsonKey, body);
       }
@@ -2096,8 +2158,11 @@ async function cachedJsonResponse(
       RESPONSE_CACHE.delete(jsonKey);
       throw error;
     });
+  // A caller with no stale window keeps no previous body beside the build:
+  // readers arriving meanwhile join it instead of receiving an answer of any
+  // age as a HIT.
   RESPONSE_CACHE.set(jsonKey, {
-    body: cached?.body,
+    body: staleMs > 0 ? cached?.body : undefined,
     expiresAt: now + ttlMs,
     promise,
     staleUntil: now + staleMs,
@@ -85728,6 +85793,7 @@ async function handleRequest(request, response) {
           READ_CACHE_CONTROL,
           RESPONSE_CACHE_TTL_MS,
           0,
+          compactRead ? canonicalReadGate : null,
         );
         return;
       }
@@ -85777,6 +85843,7 @@ async function handleRequest(request, response) {
           READ_CACHE_CONTROL,
           RESPONSE_CACHE_TTL_MS,
           0,
+          compactRead ? canonicalReadGate : null,
         );
         return;
       }

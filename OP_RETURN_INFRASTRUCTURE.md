@@ -867,6 +867,48 @@ and release health are recorded once under "Shared token-state builds".
 `scripts/check-work-floor-display-live.mjs` passed at block 981259. The
 two-block case had not been observed in production when this was recorded.
 
+### Summary responses answered while one refresh runs (2026-12-26; drafted, not deployed)
+
+The non-fresh `work-summary` and `marketplace-summary` responses are cached for
+15 seconds with no stale window, so the first reader after each expiry waits
+for a full rebuild. Twenty-eight public reads on 2026-12-26 across blocks
+981719 and 981720 measured 0.45 to 0.83 seconds for a cached answer and 3.3 to
+9.1 seconds for a rebuilt one, and every rebuild within a block returned the
+same snapshot id. A node log window from 2026-12-23 UTC attributes most of a
+rebuild to waiting on SQL. These are samples, not a load test.
+
+The draft lets a `compact=1` response be answered again while one refresh runs,
+only when every condition holds: it was built as an exact-tip, coherent, ready
+summary; it is younger than `SUMMARY_SERVE_WHILE_REFRESHING_MAX_AGE_MS`
+(default and ceiling 60,000, counted from the build; zero or an unreadable
+value disables it); and the request's own canonical read gate is at the Bitcoin
+Core tip with a covering summary snapshot on the same block hash, height and
+stored snapshot id as when the response was built. The reply carries
+`X-PoW-Cache: STALE`. A new block, a republished snapshot, a last-good
+response, a gate off the tip or the age bound each restore the existing
+wait-for-build path. A failed refresh leaves the settled response in place
+until its bound and is logged. `fresh=1` reads, the general stale window of zero
+and every other route are unchanged, the full (non-compact) reads change only
+as the last paragraph of this section describes, and the number of rebuilds
+does not rise. The gap between a block and its published
+snapshot is not shorter.
+
+The rule lives in `server/summary-serve-while-refreshing.mjs` and is covered by
+`server/summary-serve-while-refreshing.test.mjs`. After an install,
+`scripts/check-summary-serve-while-refreshing-live.mjs` reads both routes, waits
+16 seconds and requires a second answer on the same tip without a rebuild wait;
+it fails until the API is installed.
+
+The same change closes a gap in `cachedJsonResponse`. While a rebuild was in
+flight, the function kept the previous body beside it and marked it current, so
+another reader of that key received it as a `HIT`, whatever its age and with no
+tip check. A regression test reproduced this before the fix; it was not
+observed on the node. A caller with no stale window, which is both summary
+routes in compact and full form, now keeps no previous body beside the build,
+and readers arriving meanwhile join it and receive its result or its failure.
+This part does not depend on the setting. `cachedPayload` has a similar shape
+and was not examined.
+
 ### Wallet fallback checkpoints and reserved listing coins (2026-12-22)
 
 A wallet read (`wallet=1`) normally comes from one verified database snapshot.
