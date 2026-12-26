@@ -1,4 +1,5 @@
 import { fetchProofApiJson, ProofApiRequestError } from "../../shared/api/proofApiClient";
+import { JOBS_WORK_REGISTRY_ADDRESS } from "../../shared/protocol/jobs.mjs";
 import { WORK_BATCH_TOKEN_ID } from "../../shared/protocol/workBatch.mjs";
 import { buyBackCandidate, oldestWindowCovered, type BuyBackCandidate } from "./liquidityRanking.mjs";
 
@@ -11,7 +12,7 @@ export type BookRead = {
   sealedCount: number;
   candidates: BuyBackCandidate[];
 };
-export type AddressBalance = { confirmedSats: bigint; pendingSats: bigint; outputs: number };
+export type AddressBalance = { confirmedSats: bigint; pendingSats: bigint; outputs: number; height?: number };
 export type AddressActivity = { txid: string; confirmed: boolean; blockHeight: number | null; netSats: bigint };
 
 const HASH = /^[0-9a-f]{64}$/u;
@@ -111,6 +112,21 @@ export async function fetchAddressBalance(address: string, signal: AbortSignal):
     else pendingSats += BigInt(row.value as number);
   }
   return { confirmedSats, pendingSats, outputs: rows.length };
+}
+
+/**
+ * The WORK registry balance the node shares between visitors. Reading that
+ * address live delays every other address read, so there is no live fallback.
+ */
+export async function fetchWorkRegistryBalance(signal: AbortSignal): Promise<AddressBalance> {
+  const row = await fetchProofApiJson<Record<string, unknown>>("/api/v1/work-registry-balance", "livenet",
+    { signal, timeoutMs: 30_000 });
+  const count = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
+  if (row?.contract !== "proof-registry-balance-v1" || row.network !== "livenet" || row.address !== JOBS_WORK_REGISTRY_ADDRESS ||
+      !count(row.confirmedSats) || !count(row.pendingSats) || !count(row.outputs) || !count(row.height) || row.height === 0) {
+    throw new Error("The address balance is unavailable.");
+  }
+  return { confirmedSats: BigInt(row.confirmedSats), pendingSats: BigInt(row.pendingSats), outputs: row.outputs, height: row.height };
 }
 
 type Transaction = {

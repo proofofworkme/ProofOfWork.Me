@@ -1378,7 +1378,9 @@ oldest-first, which orders by block time; because block time can move
 backward between blocks, the page reads six hours past the first buyable
 listing and then ranks by exact listing position. It needs no wallet, signs
 nothing, and is display evidence only: it does not establish current
-buyability or signing authority.
+buyability or signing authority. The WORK registry balance is one read shared by
+all visitors, refreshed at most every ten minutes and shown with the block it
+was read at.
 
 ## Current Infinity Bond / POWB Model
 
