@@ -1,10 +1,11 @@
 {
   "format": "pow-upgrade-impact-v1",
-  "upgrade": "shared-work-registry-balance",
-  "liveCheck": "scripts/check-liquidity-surface-live.mjs",
+  "upgrade": "summary-serve-while-refreshing",
+  "liveCheck": "scripts/check-summary-serve-while-refreshing-live.mjs",
   "ciTests": [
     "scripts/check-upgrade-impact.test.mjs",
-    "server/work-registry-balance.test.mjs"
+    "server/summary-serve-while-refreshing.test.mjs",
+    "scripts/check-summary-serve-while-refreshing-live.test.mjs"
   ],
   "reviews": [
     {
@@ -12,22 +13,26 @@
         "api"
       ],
       "disposition": "affected",
-      "reason": "A new display-only route returns one WORK registry balance shared by all visitors, refreshed at most every ten minutes with a single read. No existing route, gate or response changes.",
+      "reason": "A non-fresh compact work-summary or marketplace-summary response may be answered again for up to 60 seconds from its build while one refresh runs, only when the request's own gate proves the same tip block and stored summary snapshot. The setting SUMMARY_SERVE_WHILE_REFRESHING_MAX_AGE_MS=0 restores the wait-for-build path. No route, gate, payload or fresh read changes.",
       "evidence": [
-        "server/work-registry-balance.test.mjs",
+        "server/summary-serve-while-refreshing.test.mjs",
+        "server/summary-serve-while-refreshing.mjs",
         "server/proof-api.mjs"
       ]
     },
     {
       "targets": [
-        "liquidity"
+        "work",
+        "marketplace",
+        "computer",
+        "token",
+        "wallet"
       ],
       "disposition": "affected",
-      "reason": "The page takes the WORK registry balance from the shared read and shows the block it was read at. It has no live fallback, so the API is installed before the page is published.",
+      "reason": "Surfaces rendered by src/App.tsx that poll the compact summaries receive the same response contract sooner. An answer can be up to 60 seconds old on the same verified tip, where it was 15 before; it is never from an earlier block, a replaced snapshot or a last-good build. No client code changes, and fresh reads used before writes are unchanged.",
       "evidence": [
-        "tests/browser/liquidity.spec.mjs",
-        "src/features/liquidity/LiquidityRoot.tsx",
-        "src/features/liquidity/liquidityApi.ts"
+        "server/summary-serve-while-refreshing.test.mjs",
+        "scripts/check-summary-serve-while-refreshing-live.test.mjs"
       ]
     },
     {
@@ -36,49 +41,44 @@
         "backfill-reorg",
         "local-signing",
         "indexer",
-        "wallet",
+        "accounting",
         "compatibility"
       ],
       "disposition": "compatible",
-      "reason": "The shared balance is never used for spending or signing. The live address output route that wallets use is unchanged, and no encoding, scan, reorg, schema or stored format changes. Rollback order is page first, then API.",
+      "reason": "No encoding, scan, replay, schema, stored format or accounting figure changes. A reorg or new block changes the gate's block hash, which ends reuse at once. Signing and write admission use fresh reads, which never reach this path. Rollback is the setting or the previous proof-api.mjs.",
       "evidence": [
-        "server/work-registry-balance.test.mjs"
+        "server/summary-serve-while-refreshing.test.mjs"
       ]
     },
     {
       "targets": [
-        "work",
-        "token",
-        "marketplace",
-        "computer",
-        "infinity",
-        "inception",
-        "growth",
-        "accounting",
-        "landing",
-        "nft",
-        "boost",
-        "publish",
-        "code",
-        "jobs",
-        "permission",
-        "pay",
-        "mail",
         "activity",
-        "search",
-        "notifications",
-        "files",
-        "desktop",
-        "id",
-        "dns",
+        "boost",
         "browser",
-        "pages"
+        "code",
+        "desktop",
+        "dns",
+        "growth",
+        "id",
+        "inception",
+        "infinity",
+        "jobs",
+        "landing",
+        "liquidity",
+        "nft",
+        "pages",
+        "pay",
+        "permission",
+        "publish",
+        "search",
+        "files",
+        "mail",
+        "notifications"
       ],
       "disposition": "compatible",
-      "reason": "These surfaces do not request the new route and their code is unchanged. Their address reads wait less often behind the WORK registry read. The release also lists the 835bd2326e2c over 6975e2c9e105 pair as the next reviewed ordinary rotation in the storage writer and the publication admission reader; this changes no built surface.",
+      "reason": "These surfaces and lanes do not request the compact WORK or Marketplace summary routes and their code is unchanged. Every other route passes no gate to the cache function and keeps its existing behaviour, which the route-shape test pins.",
       "evidence": [
-        "server/work-registry-balance.test.mjs",
-        "deploy/publish/check-preservation-admission.test.py"
+        "server/summary-serve-while-refreshing.test.mjs"
       ]
     }
   ]
