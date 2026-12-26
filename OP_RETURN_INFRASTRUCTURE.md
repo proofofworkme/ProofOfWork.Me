@@ -1341,6 +1341,28 @@ In three page loads the next Liquidity listings appeared after about 2 seconds,
 and the WORK registry balance after 11 to 14 seconds. No real payment was made,
 so the new stop before payment has not been observed in production.
 
+## Publication forecast for the 835bd2326e2c rollback pair — 2026-12-25
+
+The live pair is release `835bd2326e2c-20261222T202214Z` over rollback
+`6975e2c9e105-20261220T041546Z`. The next publication carries the shared WORK
+registry balance on the Liquidity page. In the ordinary rotation it retires the
+outgoing rollback's archive group
+(`proofofwork-ui-release-6975e2c9e105-20261220T041546Z.tgz` with its `.sha256`
+and `.provenance`) and the rollback root
+`proofofwork-www-pre-835bd2326e2c-20261222T202214Z`. This candidate adds
+exactly this ordered pair to `deploy/audit30/ui-storage.py` and
+`deploy/publish/publication_admission.py`. The successor storage writer SHA-256
+is `e9e49336e306cc33fbdc0378539cf67bf48437e521cb1927882f677e7530f592`;
+`deploy/audit30/ui-release-policy.py` admits it and keeps every historical
+writer hash. One outdated comment is removed so the admission reader stays
+within its 16,384-byte bound.
+
+The four retired paths are disjoint from the preserved groups, and a forecast
+that names a preserved path, the reversed pair or any later pair is refused.
+This is not installation or deletion authority: the installed retention package
+must be upgraded first, which uses the 23rd of 64 chain places, and the
+retirement needs an owner decision at action time.
+
 ## Publication forecast for the 6975e2c9e105 rollback pair — 2026-12-22
 
 The live pair is release `6975e2c9e105-20261220T041546Z` over rollback
