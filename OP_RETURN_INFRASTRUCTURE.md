@@ -819,9 +819,17 @@ unchanged, as are the three callers and their cache times. One Log or activity s
 now starts at most `MAIL_RECOVERY_MAX_LOOKUPS_PER_REQUEST` (default 8) direct
 mail lookups by transaction id and as many again by address; further values in
 the same request are not looked up, and the rest of the search still runs. The
-first-party search sends one value. Other readers of the same request
-parameters, such as the pending WORK market recovery, are not limited by this
-change. `server/cached-payload.test.mjs` covers the behaviour, and
+first-party search sends one value.
+
+The pending WORK market recovery reads the same request parameters. Its
+transaction lookups were already limited to 25 per request, but it read the
+mempool for every address named, all at once, and its 2.5-second wait returns
+without stopping those reads. One recovery now reads at most
+`PENDING_WORK_MARKET_MAX_ADDRESS_LOOKUPS` (default 8) distinct addresses;
+matching still receives every requested address, and first-party reads name
+one. A search can run this recovery twice, for listings and for invalid events,
+and the reads are still not cancelled when the wait ends; neither is changed
+here. `server/cached-payload.test.mjs` covers the behaviour, and
 `scripts/check-cached-payload-bounds-live.mjs` is a smoke check that a Log
 search for a recent mail transaction answers twice with the same record; it
 cannot observe the entry limit or the retry wait.

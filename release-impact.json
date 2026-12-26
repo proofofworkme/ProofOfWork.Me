@@ -13,7 +13,7 @@
         "api"
       ],
       "disposition": "affected",
-      "reason": "cachedPayload now removes its own lapsed entries, keeps at most CACHED_PAYLOAD_MAX_ENTRIES of them, waits CACHED_PAYLOAD_REFRESH_RETRY_MS before retrying a failed refresh, and no longer answers from a value past its stale window while that value is rebuilt. No route, payload or cache time changes. The three settings are declared beside RESPONSE_CACHE. One search request starts at most MAIL_RECOVERY_MAX_LOOKUPS_PER_REQUEST direct mail lookups by transaction id and as many by address.",
+      "reason": "cachedPayload now removes its own lapsed entries, keeps at most CACHED_PAYLOAD_MAX_ENTRIES of them, waits CACHED_PAYLOAD_REFRESH_RETRY_MS before retrying a failed refresh, and no longer answers from a value past its stale window while that value is rebuilt. No route, payload or cache time changes. The three settings are declared beside RESPONSE_CACHE. One search request starts at most MAIL_RECOVERY_MAX_LOOKUPS_PER_REQUEST direct mail lookups by transaction id and as many by address. One pending WORK market recovery reads the mempool for at most PENDING_WORK_MARKET_MAX_ADDRESS_LOOKUPS distinct addresses.",
       "evidence": [
         "server/cached-payload.test.mjs",
         "server/proof-api.mjs"
@@ -31,6 +31,19 @@
       "evidence": [
         "server/cached-payload.test.mjs",
         "scripts/check-cached-payload-bounds-live.test.mjs"
+      ]
+    },
+    {
+      "targets": [
+        "work",
+        "token",
+        "wallet",
+        "marketplace"
+      ],
+      "disposition": "affected",
+      "reason": "Token and Log reads that name addresses run the pending WORK market recovery. First-party reads name one address and are unchanged. A request naming more than eight distinct addresses has pending WORK market records read for the first eight only; confirmed history and balances do not use this path.",
+      "evidence": [
+        "server/cached-payload.test.mjs"
       ]
     },
     {
@@ -62,15 +75,11 @@
         "jobs",
         "landing",
         "liquidity",
-        "marketplace",
         "nft",
         "pages",
         "pay",
         "permission",
         "publish",
-        "token",
-        "wallet",
-        "work",
         "files",
         "notifications"
       ],

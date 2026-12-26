@@ -1063,6 +1063,13 @@ const PENDING_TOKEN_TRANSACTION_CACHE_MAX_SIZE = Number(
 const PENDING_ADDRESS_MEMPOOL_RECOVERY_MAX_TXS = Number(
   process.env.PENDING_ADDRESS_MEMPOOL_RECOVERY_MAX_TXS ?? 25,
 );
+// One pending WORK market recovery reads the mempool for at most this many
+// distinct addresses. First-party reads name one. An unreadable setting falls
+// back to the default.
+const PENDING_WORK_MARKET_MAX_ADDRESS_LOOKUPS = (() => {
+  const value = Number(process.env.PENDING_WORK_MARKET_MAX_ADDRESS_LOOKUPS ?? 8);
+  return Number.isSafeInteger(value) && value > 0 ? value : 8;
+})();
 const PENDING_WORK_MARKET_READ_RECOVERY_WAIT_MS = Number(
   process.env.PENDING_WORK_MARKET_READ_RECOVERY_WAIT_MS ?? 2_500,
 );
@@ -26804,8 +26811,12 @@ async function pendingWorkMarketPayloadForAddresses(
   ) {
     return null;
   }
+  // Addresses beyond the limit are not read; matching below still receives
+  // every requested address.
+  const lookupAddresses = [...new Set(recoveryAddresses)]
+    .slice(0, PENDING_WORK_MARKET_MAX_ADDRESS_LOOKUPS);
   const txGroups = await Promise.all(
-    recoveryAddresses.map((address) =>
+    lookupAddresses.map((address) =>
       fetchAddressMempoolTransactions(address, network, {
         includeExternal: false,
       }).catch((error) => {

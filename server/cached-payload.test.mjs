@@ -229,3 +229,46 @@ test("an ordinary search for one transaction or one address is unchanged, and re
   assert.deepEqual(api.lookups, { txids: [txid(7)], addresses: ["addr5"] });
   assert.deepEqual(await api.search([["q", "plain words"]]), []);
 });
+
+// The pending WORK market recovery's address lookups, as proof-api.mjs defines them.
+function pendingRuntime(limit = 8) {
+  const seen = { lookups: [], matched: null };
+  const a = source.indexOf("async function pendingWorkMarketPayloadForAddresses(");
+  const b = source.indexOf("\nasync function pendingWorkMarketPayloadForSearch(", a);
+  assert.ok(a > 0 && b > a);
+  const context = vm.createContext({
+    Set, Promise, Array, console: { error() {} }, errorSummary: String,
+    PENDING_WORK_MARKET_MAX_ADDRESS_LOOKUPS: limit,
+    fetchAddressMempoolTransactions: async (address, network, options) => {
+      assert.equal(network, "livenet");
+      assert.equal(options.includeExternal, false);
+      seen.lookups.push(address);
+      return [{ txid: "tx-" + address }];
+    },
+    pendingExpandedLiquidityForTransactions: async () => null,
+    pendingWorkMarketPayloadFromTransactions: async (_network, txs, addresses) => {
+      seen.matched = [...addresses];
+      return { transactions: txs.length };
+    },
+  });
+  vm.runInContext(source.slice(a, b) + "\nthis.run = pendingWorkMarketPayloadForAddresses;", context);
+  return { seen, run: (addresses) => context.run("livenet", addresses) };
+}
+
+test("the pending WORK market recovery looks up at most the limit of addresses per call", async () => {
+  const api = pendingRuntime(8);
+  const addresses = Array.from({ length: 200 }, (_, index) => "addr" + (index + 1));
+  const payload = await api.run(addresses);
+  assert.deepEqual(api.seen.lookups, addresses.slice(0, 8));
+  assert.equal(payload.transactions, 8);
+  assert.deepEqual(api.seen.matched, addresses, "matching still sees every requested address");
+});
+
+test("one address is looked up as before, repeats count once, and none means no lookup", async () => {
+  const api = pendingRuntime(8);
+  assert.equal((await api.run(["addr1"])).transactions, 1);
+  assert.equal((await api.run(["addr2", "addr2", "addr3", "addr2"])).transactions, 2);
+  assert.deepEqual(api.seen.lookups, ["addr1", "addr2", "addr3"]);
+  assert.equal(await api.run([]), null);
+  assert.equal(api.seen.lookups.length, 3);
+});
