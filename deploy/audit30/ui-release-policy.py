@@ -29,7 +29,8 @@ BOOTSTRAP_IDS={'26500e4d2ff7-20261002T054938Z','835e30258d23-20261002T052338Z'}
 # Approved historical writer versions remain admitted after later reviewed
 # upgrades; adding another version needs an explicit source review. No future
 # retirement existed before this canonical plan-serialization contract.
-KNOWN_RETIREMENT_CONTROLLERS={'87a8598fb0671ee5eff19d6d8e9ae4675d55bc6bb7358f88c0473c3cdff337be',
+KNOWN_RETIREMENT_CONTROLLERS={'e9e49336e306cc33fbdc0378539cf67bf48437e521cb1927882f677e7530f592',
+                            '87a8598fb0671ee5eff19d6d8e9ae4675d55bc6bb7358f88c0473c3cdff337be',
                             '3cba735253370ffeca50125b242de6b3db43388e4f6164fd840afc6948f85103',
                             '08d1346f5fda030b9ae2d3c1c2032fd91e48680ea93dc867ebcb7b1ddf19c87c',
                             '9a8027a0a9b885eb66e0476fb33537c2e892d61622b2b8d9cb399f4bde479255',

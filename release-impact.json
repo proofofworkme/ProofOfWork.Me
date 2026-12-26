@@ -75,9 +75,10 @@
         "pages"
       ],
       "disposition": "compatible",
-      "reason": "These surfaces do not request the new route and their code is unchanged. Their address reads wait less often behind the WORK registry read.",
+      "reason": "These surfaces do not request the new route and their code is unchanged. Their address reads wait less often behind the WORK registry read. The release also lists the 835bd2326e2c over 6975e2c9e105 pair as the next reviewed ordinary rotation in the storage writer and the publication admission reader; this changes no built surface.",
       "evidence": [
-        "server/work-registry-balance.test.mjs"
+        "server/work-registry-balance.test.mjs",
+        "deploy/publish/check-preservation-admission.test.py"
       ]
     }
   ]
