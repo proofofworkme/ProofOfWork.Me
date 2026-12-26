@@ -43824,6 +43824,31 @@ async function liveWorkTokenState(network, cachedWorkTokenState, options = {}) {
   return nextState;
 }
 
+const LIVE_WORK_SCANS_IN_FLIGHT = new Map();
+const LIVE_WORK_REQUEST_SCANS = new WeakMap();
+const LIVE_WORK_SCAN_NO_RESULT = Symbol("live-work-scan-no-result");
+
+// Every input liveWorkTokenState reads from its options, apart from the state
+// it starts from. Two scans with the same key do the same work.
+function liveWorkScanKey(network, options = {}) {
+  const list = (values) =>
+    [...new Set(Array.isArray(values) ? values : [])].sort().join(",");
+  return [
+    network,
+    list(options.recoveryAddresses),
+    list(options.recoveryTxids),
+    options.recoverClosedSales !== false ? "sales" : "no-sales",
+    options.recoverClosedSalesOnly === true ? "sales-only" : "full",
+  ].join("|");
+}
+
+// The live WORK scan writes the shared WORK state as it goes and outlives the
+// wait of the caller that started it. So a caller whose inputs match a scan
+// already running waits on that scan, each with its own wait, and the readers
+// of one request (options.recoveryRequest) use one scan even after it has
+// ended. Once a request's wait on its scan has given up, its later readers do
+// not wait on it again. Nothing is kept once the scan has ended and the
+// request is gone.
 async function liveWorkTokenStateWithFallbackAfterMs(
   network,
   cachedWorkTokenState,
@@ -43831,11 +43856,53 @@ async function liveWorkTokenStateWithFallbackAfterMs(
   options = {},
 ) {
   const fallback = workTokenStateWithMintSupplyCounters(cachedWorkTokenState);
-  return payloadWithFallbackAfterMs(
-    liveWorkTokenState(network, fallback, options),
-    fallback,
+  const key = liveWorkScanKey(network, options);
+  const request =
+    options.recoveryRequest !== null &&
+    typeof options.recoveryRequest === "object"
+      ? options.recoveryRequest
+      : null;
+  const requestScans = request
+    ? LIVE_WORK_REQUEST_SCANS.get(request) ??
+      LIVE_WORK_REQUEST_SCANS.set(request, new Map()).get(request)
+    : null;
+  let entry = requestScans?.get(key) ?? null;
+  let startedHere = false;
+  if (!entry) {
+    let scan = LIVE_WORK_SCANS_IN_FLIGHT.get(key);
+    if (!scan) {
+      startedHere = true;
+      scan = liveWorkTokenState(network, fallback, options);
+      LIVE_WORK_SCANS_IN_FLIGHT.set(key, scan);
+    }
+    entry = { gaveUp: false, scan, settled: false };
+    const settle = () => {
+      entry.settled = true;
+      if (LIVE_WORK_SCANS_IN_FLIGHT.get(key) === entry.scan) {
+        LIVE_WORK_SCANS_IN_FLIGHT.delete(key);
+      }
+    };
+    scan.then(settle, settle);
+    requestScans?.set(key, entry);
+  } else if (entry.gaveUp && !entry.settled) {
+    return fallback;
+  }
+  const result = await payloadWithFallbackAfterMs(
+    entry.scan,
+    LIVE_WORK_SCAN_NO_RESULT,
     timeoutMs,
   );
+  if (result === LIVE_WORK_SCAN_NO_RESULT) {
+    if (!entry.settled) {
+      entry.gaveUp = true;
+    }
+    return fallback;
+  }
+  // A scan another caller started began from that caller's state.
+  if (!startedHere && tokenPayloadLooksWorse(result, fallback)) {
+    return fallback;
+  }
+  return result;
 }
 
 function liveWorkReadWaitMs(options = {}) {

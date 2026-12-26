@@ -845,8 +845,18 @@ Electrum again. A request now looks up at most
 `RECOVERY_CONFIRMED_TXID_LOOKUPS_PER_REQUEST` (default 25) of the ids it names,
 once, and its token-history and live WORK reads share the result. The live
 WORK read applies the same limit when reached from other routes. Filtering
-still sees every id named. The live WORK scan these reads can start, its
-30-second wait and the fact that it outlives that wait are not changed here.
+still sees every id named.
+
+Three of those reads can each start the live WORK scan, which writes the
+shared WORK state as it goes and outlives the wait of the caller that started
+it; nothing joined two scans, in one search or between callers. A caller whose
+inputs match a scan already running (network, addresses, transaction ids and
+the two closed-sale flags) now waits on that scan with its own wait, and never
+receives a state worse than the one it brought. The readers of one request use
+one scan, including after it has ended, and once a request's wait on its scan
+has given up its later readers answer from their own state without waiting
+again. The scan is not cancelled, its waits are unchanged, and nothing is kept
+once the scan has ended and the request is gone.
 `server/cached-payload.test.mjs` covers the behaviour, and
 `scripts/check-cached-payload-bounds-live.mjs` is a smoke check that a Log
 search for a recent mail transaction answers twice with the same record; it

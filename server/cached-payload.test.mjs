@@ -455,8 +455,123 @@ test("the token-history and live WORK reads take a request's transactions from t
   assert.equal(history.match(/confirmedRecoveryTransactionsForRequest\(/gu)?.length, 5);
   assert.doesNotMatch(history, /confirmedTransactionsForTxids\(/u);
   assert.match(history, /recoveryRequest: searchParams,/u);
-  const live = piece("async function liveWorkTokenState(", "\nasync function liveWorkTokenStateWithFallbackAfterMs(");
+  const live = piece("async function liveWorkTokenState(", "\nconst LIVE_WORK_SCANS_IN_FLIGHT = ");
   assert.match(live, /confirmedRecoveryTransactionsForRequest\(\s*recoveryTxids,\s*network,\s*options\.recoveryRequest \?\? null,\s*\)/u);
   const read = piece("async function tokenPayloadForRead(", "\nasync function ");
   assert.equal(read.match(/recoveryRequest: options\.recoveryRequest,/gu)?.length, 2);
+});
+
+// Sharing of the live WORK scan between callers and within one request.
+function scanRuntime({ scanMs = 20 } = {}) {
+  const seen = { scans: [], finished: 0 };
+  const context = vm.createContext({
+    Set, Map, WeakMap, Promise, Array, Number, Symbol, setTimeout, clearTimeout,
+    console: { error() {} }, errorSummary: String, WORK_TOKEN_LIVE_WAIT_MS: 1_500,
+    workTokenStateWithMintSupplyCounters: (state) => state,
+    tokenPayloadLooksWorse: (next, previous) => next.sales < previous.sales,
+    liveWorkTokenState: async (network, state, options) => {
+      seen.scans.push({ from: state.name, addresses: options.recoveryAddresses ?? [] });
+      await pause(scanMs);
+      seen.finished += 1;
+      if (options.fail) throw new Error("scan failed");
+      return { name: "scan-from-" + state.name, sales: state.sales + 1 };
+    },
+  });
+  vm.runInContext(
+    piece("const LIVE_WORK_SCANS_IN_FLIGHT = ", "\nfunction liveWorkReadWaitMs(") +
+    piece("function payloadWithFallbackAfterMs(", "\nasync function freshTokenPayloadOrSnapshot(") +
+    "\nthis.read = liveWorkTokenStateWithFallbackAfterMs;", context);
+  return { seen, read: (state, waitMs, options = {}) => context.read("livenet", state, waitMs, options) };
+}
+
+test("callers that overlap with the same inputs share one live WORK scan", async () => {
+  const api = scanRuntime({ scanMs: 30 });
+  const options = { recoveryAddresses: ["addr1"], recoverClosedSales: true };
+  const [first, second] = await Promise.all([
+    api.read({ name: "a", sales: 1 }, 500, options),
+    api.read({ name: "b", sales: 1 }, 500, { recoverClosedSales: true, recoveryAddresses: ["addr1"] }),
+  ]);
+  assert.equal(api.seen.scans.length, 1);
+  assert.equal(first.name, "scan-from-a");
+  assert.equal(second, first);
+  await api.read({ name: "c", sales: 1 }, 500, options);
+  assert.equal(api.seen.scans.length, 2, "nothing is kept once the scan has ended");
+});
+
+test("different inputs get their own scan", async () => {
+  const api = scanRuntime({ scanMs: 20 });
+  const base = { name: "a", sales: 1 };
+  await Promise.all([
+    api.read(base, 500, { recoveryAddresses: ["addr1"] }),
+    api.read(base, 500, { recoveryAddresses: ["addr2"] }),
+    api.read(base, 500, { recoveryAddresses: ["addr1"], recoveryTxids: ["f".repeat(64)] }),
+    api.read(base, 500, { recoveryAddresses: ["addr1"], recoverClosedSalesOnly: true }),
+    api.read(base, 500, { recoveryAddresses: ["addr1"], recoverClosedSales: false }),
+  ]);
+  assert.equal(api.seen.scans.length, 5);
+});
+
+test("a caller that joins a scan never receives a state worse than its own", async () => {
+  const api = scanRuntime({ scanMs: 30 });
+  const better = { name: "better", sales: 9 };
+  const [, joined] = await Promise.all([
+    api.read({ name: "a", sales: 1 }, 500),
+    api.read(better, 500),
+  ]);
+  assert.equal(api.seen.scans.length, 1);
+  assert.equal(joined, better);
+});
+
+test("each caller keeps its own wait, and the shared scan runs on after a wait gives up", async () => {
+  const api = scanRuntime({ scanMs: 80 });
+  const impatient = { name: "impatient", sales: 1 };
+  const [first, second] = await Promise.all([
+    api.read(impatient, 10),
+    api.read({ name: "patient", sales: 1 }, 500),
+  ]);
+  assert.equal(first, impatient, "its wait gave up, so it keeps its own state");
+  assert.equal(second.name, "scan-from-impatient");
+  assert.equal(api.seen.scans.length, 1);
+  assert.equal(api.seen.finished, 1);
+});
+
+test("the reads of one request use one scan, even after it has ended", async () => {
+  const api = scanRuntime({ scanMs: 10 });
+  const recoveryRequest = new URLSearchParams();
+  const options = { recoveryAddresses: ["addr1"], recoverClosedSalesOnly: true, recoveryRequest };
+  const first = await api.read({ name: "sales", sales: 1 }, 500, options);
+  const second = await api.read({ name: "closed", sales: 1 }, 500, { ...options });
+  const third = await api.read({ name: "invalid", sales: 1 }, 500, { ...options });
+  assert.equal(api.seen.scans.length, 1);
+  assert.equal(second, first);
+  assert.equal(third, first);
+  await api.read({ name: "other", sales: 1 }, 500, { ...options, recoveryRequest: new URLSearchParams() });
+  assert.equal(api.seen.scans.length, 2, "another request scans again");
+});
+
+test("once a request's wait on the scan gave up, its later reads do not wait again", async () => {
+  const api = scanRuntime({ scanMs: 120 });
+  const recoveryRequest = new URLSearchParams();
+  const options = { recoveryAddresses: ["addr1"], recoveryRequest };
+  const sales = { name: "sales", sales: 1 };
+  const closed = { name: "closed", sales: 1 };
+  assert.equal(await api.read(sales, 20, options), sales);
+  const before = Date.now();
+  assert.equal(await api.read(closed, 500, options), closed);
+  assert.ok(Date.now() - before < 15, "answered at once");
+  await pause(140);
+  const late = await api.read({ name: "invalid", sales: 1 }, 500, options);
+  assert.equal(late.name, "scan-from-sales", "the finished scan is used once it has ended");
+  assert.equal(api.seen.scans.length, 1);
+});
+
+test("a scan that fails gives every caller its own state, and the next caller scans again", async () => {
+  const api = scanRuntime({ scanMs: 10 });
+  const a = { name: "a", sales: 1 };
+  const b = { name: "b", sales: 1 };
+  const [first, second] = await Promise.all([api.read(a, 500, { fail: true }), api.read(b, 500, { fail: true })]);
+  assert.equal(first, a);
+  assert.equal(second, b);
+  await api.read(a, 500, {});
+  assert.equal(api.seen.scans.length, 2);
 });
