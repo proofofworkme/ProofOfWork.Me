@@ -827,9 +827,12 @@ mempool for every address named, all at once, and its 2.5-second wait returns
 without stopping those reads. One recovery now reads at most
 `PENDING_WORK_MARKET_MAX_ADDRESS_LOOKUPS` (default 8) distinct addresses;
 matching still receives every requested address, and first-party reads name
-one. A search can run this recovery twice, for listings and for invalid events,
-and the reads are still not cancelled when the wait ends; neither is changed
-here. `server/cached-payload.test.mjs` covers the behaviour, and
+one. When the 2.5-second wait gives up, the recovery is now cancelled: its
+first-party mempool page reads are aborted, no further Core transaction read
+starts, and no payload is assembled. A Core or Electrum read already sent runs
+to its end, at most four Core reads per address in flight. A recovery that
+finishes inside the wait is unchanged. A search can still run this recovery
+twice, for listings and for invalid events. `server/cached-payload.test.mjs` covers the behaviour, and
 `scripts/check-cached-payload-bounds-live.mjs` is a smoke check that a Log
 search for a recent mail transaction answers twice with the same record; it
 cannot observe the entry limit or the retry wait.

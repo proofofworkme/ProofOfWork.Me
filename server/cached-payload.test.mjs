@@ -272,3 +272,94 @@ test("one address is looked up as before, repeats count once, and none means no 
   assert.equal(await api.run([]), null);
   assert.equal(api.seen.lookups.length, 3);
 });
+
+// Cancellation of the pending WORK market recovery when its wait gives up.
+const piece = (from, to) => {
+  const a = source.indexOf(from), b = source.indexOf(to, a);
+  assert.ok(a > 0 && b > a, from);
+  return source.slice(a, b);
+};
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function recoveryRuntime({ waitMs = 30, addressLookupMs = 120, coreReadMs = 5, mempoolTxids = 25 } = {}) {
+  const seen = { pages: [], pageAborts: 0, electrum: 0, core: 0, tipReads: 0, built: 0 };
+  const context = vm.createContext({
+    Set, Promise, Array, String, Number, Math, AbortController, AbortSignal, setTimeout, clearTimeout,
+    console: { error() {} }, errorSummary: (error) => String(error?.message ?? error),
+    PENDING_WORK_MARKET_MAX_ADDRESS_LOOKUPS: 8, PENDING_WORK_MARKET_READ_RECOVERY_WAIT_MS: waitMs,
+    PENDING_ADDRESS_MEMPOOL_RECOVERY_MAX_TXS: 25, TX_FETCH_CONCURRENCY: 4,
+    ADDRESS_EXTERNAL_FETCH_TIMEOUT_MS: 5_000, ADDRESS_PAGE_FETCH_TIMEOUT_MS: 5_000,
+    isValidBitcoinAddress: (value) => /^addr\d+$/u.test(value),
+    recoveryAddressHintsFromSearchParams: () => [],
+    firstPartyAddressReadBases: () => ["http://mempool.test"], pendingMempoolBases: () => [],
+    fetchJsonViaHttps: async () => assert.fail("no external read expected"),
+    fetchJson: (url, init) => new Promise((resolve, reject) => {
+      seen.pages.push(url);
+      let finished = false;
+      const timer = setTimeout(() => { finished = true; resolve([]); }, addressLookupMs);
+      // Like fetch, a read that already answered is not affected by a later abort.
+      init.signal.addEventListener("abort", () => {
+        if (finished) return;
+        clearTimeout(timer); seen.pageAborts += 1; reject(init.signal.reason);
+      });
+    }),
+    fetchAddressMempoolTxidsFromElectrum: async () => {
+      seen.electrum += 1;
+      await pause(addressLookupMs);
+      return Array.from({ length: mempoolTxids }, (_, index) => (index + 1).toString(16).padStart(64, "0"));
+    },
+    fetchTransactionFromBitcoinRpc: async (txid) => {
+      seen.core += 1;
+      await pause(coreReadMs);
+      return { txid, status: { mempool_time: 1 } };
+    },
+    transactionTxid: (tx) => tx.txid, transactionConfirmed: () => false,
+    dedupeTransactions: (txs) => txs, cachePendingTokenTransaction: () => {},
+    pendingExpandedLiquidityForTransactions: async () => { seen.tipReads += 1; return null; },
+    pendingWorkMarketPayloadFromTransactions: async (_network, txs) => { seen.built += 1; return { listings: txs, invalidEvents: [], source: "pending" }; },
+    tokenStateWithPreservedListingRecords: (state) => state, mergeTokenStateItemsByKey: () => [],
+    mergedSourceLabel: () => "pending", newerIso: () => "",
+  });
+  vm.runInContext(
+    piece("function recoveryAddressCandidateValuesFromSearchParams(", "\nfunction addressLooksRecoverable(") +
+    piece("function recoveryAddressesFromSearchParams(", "\nfunction valueSearchText(") +
+    piece("async function fetchAddressTransactionsPageFromBase(", "\nfunction addressTransactionPageBases(") +
+    piece("async function fetchAddressMempoolTransactions(", "\nfunction bitcoinNetwork(") +
+    piece("async function mapWithConcurrency(", "\nasync function fetchTransaction(") +
+    piece("async function fetchPendingTransactionsFromCoreTxids(", "\nasync function fetchAddressUtxosFromElectrum(") +
+    piece("function pendingWorkMarketTxidsFromSearch(", "\nfunction pendingWorkMarketAddressMatches(") +
+    piece("function pendingWorkMarketReadWithinWait(", "\nfunction tokenPayloadWithPendingWorkMarketOverlay(") +
+    piece("function payloadWithFallbackAfterMs(", "\nasync function freshTokenPayloadOrSnapshot(") +
+    "\nthis.search = pendingWorkMarketPayloadForSearch;", context);
+  return { seen, search: (params) => context.search("livenet", new URLSearchParams(params), []) };
+}
+
+test("when the wait gives up, the recovery's reads stop: pages are aborted and no further Core reads start", async () => {
+  const api = recoveryRuntime({ waitMs: 30, addressLookupMs: 120 });
+  const addresses = Array.from({ length: 8 }, (_, index) => ["address", "addr" + (index + 1)]);
+  assert.equal(await api.search(addresses), null, "the wait gave up");
+  assert.equal(api.seen.pages.length, 8);
+  await pause(250);
+  assert.equal(api.seen.pageAborts, 8, "every mempool page read was aborted");
+  assert.equal(api.seen.electrum, 8, "lookups already sent cannot be recalled");
+  assert.equal(api.seen.core, 0, "no Core read starts after the wait gave up");
+  assert.equal(api.seen.tipReads, 0);
+  assert.equal(api.seen.built, 0, "no payload is assembled for an answer nobody waits for");
+});
+
+test("a Core read sequence already running stops starting new reads once the wait gives up", async () => {
+  const api = recoveryRuntime({ waitMs: 40, addressLookupMs: 5, coreReadMs: 30 });
+  assert.equal(await api.search([["address", "addr1"]]), null);
+  await pause(250);
+  assert.ok(api.seen.core >= 4 && api.seen.core <= 8, `started ${api.seen.core} of 25 Core reads`);
+  assert.equal(api.seen.built, 0);
+});
+
+test("a recovery that finishes inside the wait is unchanged and nothing is aborted", async () => {
+  const api = recoveryRuntime({ waitMs: 500, addressLookupMs: 5, coreReadMs: 1 });
+  const payload = await api.search([["address", "addr1"], ["txid", "f".repeat(64)]]);
+  assert.equal(payload.source, "pending");
+  assert.equal(api.seen.pageAborts, 0);
+  assert.equal(api.seen.core, 26, "25 for the address and 1 for the transaction id");
+  assert.equal(api.seen.built, 2);
+});

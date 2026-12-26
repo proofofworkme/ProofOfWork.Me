@@ -15449,15 +15449,24 @@ async function hydrateCanonicalAddressHistoryTransaction(
   return transaction;
 }
 
-async function fetchAddressTransactionsPageFromBase(baseUrl, address, path) {
+async function fetchAddressTransactionsPageFromBase(
+  baseUrl,
+  address,
+  path,
+  cancelSignal = null,
+) {
   const timeoutMs = String(baseUrl).startsWith("https://")
     ? ADDRESS_EXTERNAL_FETCH_TIMEOUT_MS
     : ADDRESS_PAGE_FETCH_TIMEOUT_MS;
   const url = `${baseUrl}/api/address/${address}/${path}`;
+  // A caller's cancel signal ends a first-party page read at once. The
+  // external reader keeps only its own timeout.
   const transactions = String(baseUrl).startsWith("https://")
     ? await fetchJsonViaHttps(url, timeoutMs)
     : await fetchJson(url, {
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: cancelSignal
+          ? AbortSignal.any([cancelSignal, AbortSignal.timeout(timeoutMs)])
+          : AbortSignal.timeout(timeoutMs),
       });
   return Array.isArray(transactions) ? transactions : [];
 }
@@ -15484,16 +15493,28 @@ async function fetchAddressMempoolTransactions(address, network, options = {}) {
   const [pages, coreRecoveredTransactions] = await Promise.all([
     Promise.allSettled(
       bases.map((baseUrl) =>
-        fetchAddressTransactionsPageFromBase(baseUrl, address, "txs/mempool"),
+        fetchAddressTransactionsPageFromBase(
+          baseUrl,
+          address,
+          "txs/mempool",
+          options.signal ?? null,
+        ),
       ),
     ),
-    fetchAddressMempoolTransactionsFromCore(address, network).catch((error) => {
+    fetchAddressMempoolTransactionsFromCore(
+      address,
+      network,
+      options.signal ?? null,
+    ).catch((error) => {
       console.error(
         `Core-backed address mempool recovery failed for ${address}: ${errorSummary(error)}`,
       );
       return [];
     }),
   ]);
+  if (options.signal?.aborted) {
+    return [];
+  }
 
   const transactions = dedupeTransactions(
     [
@@ -16384,7 +16405,12 @@ async function fetchAddressMempoolTxidsFromElectrum(address, network) {
   ];
 }
 
-async function fetchPendingTransactionsFromCoreTxids(txids, network, maxTxs) {
+async function fetchPendingTransactionsFromCoreTxids(
+  txids,
+  network,
+  maxTxs,
+  cancelSignal = null,
+) {
   const uniqueTxids = [...new Set(Array.isArray(txids) ? txids : [])]
     .map((txid) => String(txid ?? "").trim().toLowerCase())
     .filter((txid) => /^[0-9a-f]{64}$/u.test(txid))
@@ -16397,6 +16423,11 @@ async function fetchPendingTransactionsFromCoreTxids(txids, network, maxTxs) {
     uniqueTxids,
     Math.min(4, Math.max(1, TX_FETCH_CONCURRENCY)),
     async (txid) => {
+      // A read already sent to Core runs to its end; a cancelled caller only
+      // stops further reads from starting.
+      if (cancelSignal?.aborted) {
+        return null;
+      }
       try {
         const tx = await fetchTransactionFromBitcoinRpc(txid, network, {
           bypassCache: true,
@@ -16424,7 +16455,14 @@ async function fetchPendingTransactionsFromCoreTxids(txids, network, maxTxs) {
   return txs.filter(Boolean);
 }
 
-async function fetchAddressMempoolTransactionsFromCore(address, network) {
+async function fetchAddressMempoolTransactionsFromCore(
+  address,
+  network,
+  cancelSignal = null,
+) {
+  if (cancelSignal?.aborted) {
+    return [];
+  }
   let txids = [];
   try {
     txids = await fetchAddressMempoolTxidsFromElectrum(address, network);
@@ -16434,10 +16472,14 @@ async function fetchAddressMempoolTransactionsFromCore(address, network) {
     );
     return [];
   }
+  if (cancelSignal?.aborted) {
+    return [];
+  }
   return fetchPendingTransactionsFromCoreTxids(
     txids,
     network,
     PENDING_ADDRESS_MEMPOOL_RECOVERY_MAX_TXS,
+    cancelSignal,
   );
 }
 
@@ -26782,16 +26824,33 @@ async function pendingExpandedLiquidityForTransactions(network, txs) {
   }
 }
 
+// Runs one pending WORK market read under the recovery wait. When the wait
+// gives up, or the read ends, its signal is aborted so that reads not yet
+// started never start and first-party page reads end.
+function pendingWorkMarketReadWithinWait(read) {
+  const cancellation = new AbortController();
+  return payloadWithFallbackAfterMs(
+    read(cancellation.signal),
+    null,
+    PENDING_WORK_MARKET_READ_RECOVERY_WAIT_MS,
+  ).finally(() => cancellation.abort());
+}
+
 async function pendingWorkMarketPayloadFromTxids(
   network,
   txids,
   recoveryAddresses = [],
+  cancelSignal = null,
 ) {
   const txs = await fetchPendingTransactionsFromCoreTxids(
     txids,
     network,
     PENDING_ADDRESS_MEMPOOL_RECOVERY_MAX_TXS,
+    cancelSignal,
   );
+  if (cancelSignal?.aborted) {
+    return null;
+  }
   return pendingWorkMarketPayloadFromTransactions(
     network,
     txs,
@@ -26803,6 +26862,7 @@ async function pendingWorkMarketPayloadFromTxids(
 async function pendingWorkMarketPayloadForAddresses(
   network,
   recoveryAddresses,
+  cancelSignal = null,
 ) {
   if (
     network !== "livenet" ||
@@ -26819,6 +26879,7 @@ async function pendingWorkMarketPayloadForAddresses(
     lookupAddresses.map((address) =>
       fetchAddressMempoolTransactions(address, network, {
         includeExternal: false,
+        signal: cancelSignal,
       }).catch((error) => {
         console.error(
           `Pending WORK market address recovery failed for ${address}: ${errorSummary(error)}`,
@@ -26827,6 +26888,9 @@ async function pendingWorkMarketPayloadForAddresses(
       }),
     ),
   );
+  if (cancelSignal?.aborted) {
+    return null;
+  }
   return pendingWorkMarketPayloadFromTransactions(
     network,
     txGroups.flat(),
@@ -26847,18 +26911,21 @@ async function pendingWorkMarketPayloadForSearch(
       : pendingWorkMarketAddressesFromSearch(searchParams, network);
   const [txidPayload, addressPayload] = await Promise.all([
     txids.length > 0
-      ? payloadWithFallbackAfterMs(
-          pendingWorkMarketPayloadFromTxids(network, txids, addresses),
-          null,
-          PENDING_WORK_MARKET_READ_RECOVERY_WAIT_MS,
-        )
+      ? pendingWorkMarketReadWithinWait((cancelSignal) =>
+          pendingWorkMarketPayloadFromTxids(
+            network,
+            txids,
+            addresses,
+            cancelSignal,
+          ))
       : null,
     addresses.length > 0
-      ? payloadWithFallbackAfterMs(
-          pendingWorkMarketPayloadForAddresses(network, addresses),
-          null,
-          PENDING_WORK_MARKET_READ_RECOVERY_WAIT_MS,
-        )
+      ? pendingWorkMarketReadWithinWait((cancelSignal) =>
+          pendingWorkMarketPayloadForAddresses(
+            network,
+            addresses,
+            cancelSignal,
+          ))
       : null,
   ]);
   if (!txidPayload && !addressPayload) {
@@ -26935,11 +27002,12 @@ async function tokenPayloadWithPendingAddressWorkMarketOverlay(
   ) {
     return payload;
   }
-  const overlay = await payloadWithFallbackAfterMs(
-    pendingWorkMarketPayloadForAddresses(network, recoveryAddresses),
-    null,
-    PENDING_WORK_MARKET_READ_RECOVERY_WAIT_MS,
-  );
+  const overlay = await pendingWorkMarketReadWithinWait((cancelSignal) =>
+    pendingWorkMarketPayloadForAddresses(
+      network,
+      recoveryAddresses,
+      cancelSignal,
+    ));
   return tokenPayloadWithPendingWorkMarketOverlay(payload, overlay);
 }
 
