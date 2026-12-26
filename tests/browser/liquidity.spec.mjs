@@ -39,6 +39,8 @@ async function fixtures(page, { available = true } = {}) {
     if (path === `/api/v1/address/${SMALL.address}/utxo`) return route.fulfill({ json: [
       { txid: id(20), vout: 0, value: 6_369, status: { confirmed: true, block_height: 980_658 } },
       { txid: id(21), vout: 0, value: 8_245, status: { confirmed: false, block_height: null } }] });
+    if (path === "/api/v1/work-registry-balance") return route.fulfill({ json: { contract: "proof-registry-balance-v1", network: "livenet",
+      address: JOBS_WORK_REGISTRY_ADDRESS, confirmedSats: 546, pendingSats: 2_730, outputs: 6, height: 981_612, observedAt: "2026-12-25T12:00:00.000Z" } });
     if (path.endsWith("/utxo")) return route.fulfill({ json: [] });
     if (path === `/api/v1/address/${SMALL.address}/txs`) return route.fulfill({ json: [{ txid: id(21), status: { confirmed: false },
       vin: [{ prevout: { value: 9_000, scriptpubkey_address: "1Other" } }], vout: [{ value: 8_245, scriptpubkey_address: SMALL.address }] }] });
@@ -89,7 +91,12 @@ test("Liquidity shows each part as it arrives and reads the WORK registry last",
   await page.route("**/api/v1/address/*/utxo*", async route => {
     const address = new URL(route.request().url()).pathname.split("/").at(-2);
     balanceReads.push(address);
-    if (address === SMALL.address || address === JOBS_WORK_REGISTRY_ADDRESS) await hold(address);
+    if (address === SMALL.address) await hold(address);
+    return route.fallback();
+  });
+  await page.route("**/api/v1/work-registry-balance*", async route => {
+    balanceReads.push(JOBS_WORK_REGISTRY_ADDRESS);
+    await hold(JOBS_WORK_REGISTRY_ADDRESS);
     return route.fallback();
   });
   await page.goto("/?liquidity=1");
@@ -111,6 +118,20 @@ test("Liquidity shows each part as it arrives and reads the WORK registry last",
   await expect.poll(() => balanceReads.at(-1)).toBe(JOBS_WORK_REGISTRY_ADDRESS);
   expect(new Set(balanceReads).size).toBe(5);
   held.get(JOBS_WORK_REGISTRY_ADDRESS)();
-  await expect(registries.nth(0).getByText("0 proofs", { exact: true })).toBeVisible();
+  await expect(registries.nth(0).getByText("546 proofs", { exact: true })).toBeVisible();
+  await expect(registries.nth(0).getByText("2,730 pending · read at block 981,612", { exact: true })).toBeVisible();
+  await expect(registries.nth(1).getByText("0 pending", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Refresh", exact: true })).toBeEnabled();
+});
+
+test("Liquidity never reads the WORK registry live, even when the shared balance fails", async ({ page }) => {
+  await fixtures(page);
+  const liveReads = [];
+  page.on("request", request => { if (request.url().includes(`/address/${JOBS_WORK_REGISTRY_ADDRESS}/`)) liveReads.push(request.url()); });
+  await page.route("**/api/v1/work-registry-balance*", route => route.fulfill({ status: 503, json: { error: "Fixture read unavailable" } }));
+  await page.goto("/?liquidity=1");
+  await expect(page.getByTestId("liquidity-registry").nth(0).getByText("Balance unavailable", { exact: true })).toBeVisible();
+  await expect(page.getByTestId("liquidity-registry").nth(1).getByText("0 proofs", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Refresh", exact: true })).toBeEnabled();
+  expect(liveReads).toEqual([]);
 });

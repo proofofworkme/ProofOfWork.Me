@@ -10,7 +10,7 @@ import { dnsRegistryAddressForNetwork, registryAddressForNetwork } from "../../s
 import { JOBS_WORK_REGISTRY_ADDRESS } from "../../shared/protocol/jobs.mjs";
 import { WORK_AMO_BUY_BACK_BOOKS, WORK_AMO_BUY_BACK_REGISTRY_FEE_SATS } from "../../shared/protocol/workAmoBuyBack.mjs";
 import { fillBasisPoints, rankBuyBack, type RankedBuyBack } from "./liquidityRanking.mjs";
-import { fetchAddressActivity, fetchAddressBalance, fetchBook, fetchWorkFloorQ8,
+import { fetchAddressActivity, fetchAddressBalance, fetchBook, fetchWorkFloorQ8, fetchWorkRegistryBalance,
   type AddressActivity, type AddressBalance, type BookFace, type BookRead } from "./liquidityApi";
 import "./liquidity.css";
 
@@ -171,7 +171,8 @@ export default function LiquidityRoot() {
       const [result] = await Promise.allSettled([read]);
       if (!signal.aborted) setState((previous) => apply(previous, result));
     };
-    const showBalance = (address: string) => show(fetchAddressBalance(address, signal), (previous, result) =>
+    const showBalance = (address: string) => show(
+      address === JOBS_WORK_REGISTRY_ADDRESS ? fetchWorkRegistryBalance(signal) : fetchAddressBalance(address, signal), (previous, result) =>
       ({ ...previous, balances: { ...previous.balances, [address]: settle(previous.balances[address], result) } }));
     const showActivity = (address: string) => show(fetchAddressActivity(address, signal), (previous, result) =>
       ({ ...previous, activity: { ...previous.activity, [address]: settle(previous.activity[address], result) } }));
@@ -179,7 +180,8 @@ export default function LiquidityRoot() {
       await Promise.all(WORK_AMO_BUY_BACK_BOOKS.flatMap(({ address }) => [showBalance(address), showActivity(address)]));
       // Address reads share one node connection, so a long history delays the
       // reads beside it. Registries wait for the buy-back addresses, and the
-      // WORK registry, the longest history, goes last.
+      // WORK registry goes last: its shared balance is usually ready, but a
+      // refresh on the node still reads the longest history.
       for (const { address } of [...REGISTRIES].reverse()) {
         if (signal.aborted) return;
         await showBalance(address);
@@ -233,7 +235,7 @@ export default function LiquidityRoot() {
               <Evidence value={registry.address} label={`${registry.label} address`} href={explorerAddressUrl(registry.address, "livenet")} />
               <div className="liquidity-registry-balance">
                 {balance.value ? <><strong>{proofs(balance.value.confirmedSats)} proofs</strong>
-                  <span className="liquidity-muted">{proofs(balance.value.pendingSats)} pending</span></>
+                  <span className="liquidity-muted">{proofs(balance.value.pendingSats)} pending{balance.value.height ? ` · read at block ${proofs(balance.value.height)}` : ""}</span></>
                   : balance.error ? <span className="liquidity-unavailable" role="alert">Balance unavailable</span>
                   : <span className="liquidity-muted" role="status">Reading…</span>}
               </div>

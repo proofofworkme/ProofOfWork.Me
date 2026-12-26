@@ -16421,6 +16421,84 @@ async function fetchAddressUtxosFromElectrum(address, network) {
     });
 }
 
+// Display only. Electrs rebuilds an unsubscribed address's whole history on
+// every read and serves all connections from one loop, so one read of the WORK
+// registry delays every other address read for seconds. All visitors share one
+// read here. Wallet and signing paths never use it; they keep the live /utxo
+// route.
+function createSharedRegistryBalance({
+  read,
+  now = Date.now,
+  refreshMs = 10 * 60_000,
+  maxAgeMs = 30 * 60_000,
+  retryMs = 60_000,
+}) {
+  let last = null;
+  let failure = null;
+  let inFlight = null;
+  const start = () => {
+    inFlight ??= (async () => {
+      try {
+        const value = await read();
+        last = { at: now(), value };
+        failure = null;
+      } catch (error) {
+        failure = { at: now(), error };
+      } finally {
+        inFlight = null;
+      }
+    })();
+    return inFlight;
+  };
+  return async () => {
+    const usable = () => last !== null && now() - last.at < maxAgeMs;
+    const refreshDue = last === null || now() - last.at >= refreshMs;
+    // A failed read is not repeated by every visitor.
+    const mayRead = failure === null || now() - failure.at >= retryMs;
+    const reading = inFlight ?? (refreshDue && mayRead ? start() : null);
+    if (!usable() && reading) await reading;
+    if (usable()) return last.value;
+    throw failure?.error ?? new Error("The registry balance is unavailable.");
+  };
+}
+
+async function readWorkRegistryBalance() {
+  // The tip is read first, so the balance includes at least that block.
+  const tip = await interactiveElectrumRequest(
+    "blockchain.headers.subscribe",
+    [],
+    ADDRESS_UTXO_FETCH_TIMEOUT_MS,
+  );
+  if (!Number.isSafeInteger(tip?.height) || tip.height <= 0) {
+    throw new Error("Electrum returned an invalid tip.");
+  }
+  const utxos = await fetchAddressUtxosFromElectrum(
+    WORK_TOKEN_DEFAULT_REGISTRY_ADDRESS,
+    "livenet",
+  );
+  if (!Array.isArray(utxos)) {
+    throw new Error("Electrum returned no registry outputs.");
+  }
+  const total = (confirmed) =>
+    utxos
+      .filter((utxo) => utxo.status.confirmed === confirmed)
+      .reduce((sum, utxo) => sum + utxo.value, 0);
+  return {
+    contract: "proof-registry-balance-v1",
+    network: "livenet",
+    address: WORK_TOKEN_DEFAULT_REGISTRY_ADDRESS,
+    confirmedSats: total(true),
+    pendingSats: total(false),
+    outputs: utxos.length,
+    height: tip.height,
+    observedAt: new Date().toISOString(),
+  };
+}
+
+const sharedWorkRegistryBalance = createSharedRegistryBalance({
+  read: readWorkRegistryBalance,
+});
+
 async function fetchAddressUtxosFromBlockchainInfo(address, network) {
   if (network !== "livenet") {
     return null;
@@ -84128,6 +84206,24 @@ async function handleRequest(request, response) {
       }
       if (url.searchParams.get("refresh") === "1" && amoBrowseEnabled()) void amoBrowseStore.refresh();
       jsonResponse(response, 200, amoBrowseStore.read(url.searchParams), "no-store");
+      return;
+    }
+
+    // Shared display data, never a spendable-output read.
+    if (url.pathname === "/api/v1/work-registry-balance") {
+      if (network !== "livenet" || freshRead) {
+        errorResponse(response, 400, "The shared WORK registry balance is a livenet display read.");
+        return;
+      }
+      let balance;
+      try {
+        balance = await sharedWorkRegistryBalance();
+      } catch (error) {
+        console.error(`WORK registry balance read failed: ${errorSummary(error)}`);
+        errorResponse(response, 503, "The WORK registry balance is temporarily unavailable.");
+        return;
+      }
+      jsonResponse(response, 200, balance, "no-store");
       return;
     }
 

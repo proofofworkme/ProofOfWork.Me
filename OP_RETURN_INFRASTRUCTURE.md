@@ -1841,6 +1841,31 @@ time.
 `scripts/check-liquidity-ui-release.test.mjs` runs the V6 to V7 publication,
 rollback, no-downgrade, V7 to V7 and family-limit fixtures.
 
+### Shared WORK registry balance
+
+Not installed or published yet. Electrs keeps no history for an address that is
+not subscribed on the asking connection, so each `listunspent` for the WORK
+registry rebuilds about 26,700 transactions. Its 0.11.0 source serves every
+connection from one loop. On 2026-12-25 that read took 6.9 to 8.0 seconds, and in
+three of three tests a read of another address on a separate connection waited
+for it (0.9 seconds alone, 6.7 to 7.9 beside it). Every open Liquidity tab
+repeated it every two minutes.
+
+`GET /api/v1/work-registry-balance` returns one balance shared by all visitors
+(`proof-registry-balance-v1`): confirmed and pending proofs, output count, the
+Electrum tip read just before it, and the time. It starts no read until asked and
+at most one at a time. A value under ten minutes old is reused; from ten to
+thirty minutes it is served while one refresh runs; older than that, the visitor
+waits for a new read. A failed read is not retried for one minute. The value
+lives only in API memory. `fresh=1` is refused.
+
+This is display data. Wallet, signing and `/api/v1/address/<address>/utxo` reads
+stay live and never use it, so a direct request for that address still causes the
+delay. The page has no live fallback: install the API (`server/proof-api.mjs`
+only) before publishing the UI, or the WORK registry shows "Balance
+unavailable". The page alone can be rolled back at any time; the API must not be
+rolled back while the new page is live.
+
 ### Liquidity V7 publication record — 2026-12-19 UTC
 
 With the owner's approval at each step, release

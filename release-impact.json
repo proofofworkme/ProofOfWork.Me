@@ -1,14 +1,10 @@
 {
   "format": "pow-upgrade-impact-v1",
-  "upgrade": "pending-check-base-reuse",
-  "liveCheck": "scripts/check-work-floor-display-live.mjs",
+  "upgrade": "shared-work-registry-balance",
+  "liveCheck": "scripts/check-liquidity-surface-live.mjs",
   "ciTests": [
     "scripts/check-upgrade-impact.test.mjs",
-    "scripts/check-transition-read-cost.test.mjs",
-    "scripts/check-pending-stage-closing-fence.test.mjs",
-    "scripts/check-pending-base-worker.test.mjs",
-    "scripts/check-readiness-audit-read-cost.test.mjs",
-    "server/work-amo-v8-metadata-readiness.test.mjs"
+    "server/work-registry-balance.test.mjs"
   ],
   "reviews": [
     {
@@ -16,12 +12,22 @@
         "api"
       ],
       "disposition": "affected",
-      "reason": "The pending WORK check's worker thread keeps its last validated confirmed base and reuses it only on the same block, when a digest of every confirmed row version behind it is unchanged, the readiness audit passes again and the transition proof equals the kept one. Otherwise it loads and validates everything as before. The main thread's fences at both ends, the validator and every refusal are unchanged.",
+      "reason": "A new display-only route returns one WORK registry balance shared by all visitors, refreshed at most every ten minutes with a single read. No existing route, gate or response changes.",
       "evidence": [
-        "scripts/check-pending-base-worker.test.mjs",
-        "scripts/check-pending-stage-closing-fence.test.mjs",
-        "server/db/proof-index-reader.mjs",
+        "server/work-registry-balance.test.mjs",
         "server/proof-api.mjs"
+      ]
+    },
+    {
+      "targets": [
+        "liquidity"
+      ],
+      "disposition": "affected",
+      "reason": "The page takes the WORK registry balance from the shared read and shows the block it was read at. It has no live fallback, so the API is installed before the page is published.",
+      "evidence": [
+        "tests/browser/liquidity.spec.mjs",
+        "src/features/liquidity/LiquidityRoot.tsx",
+        "src/features/liquidity/liquidityApi.ts"
       ]
     },
     {
@@ -29,19 +35,18 @@
         "wire",
         "backfill-reorg",
         "local-signing",
-        "indexer"
+        "indexer",
+        "wallet",
+        "compatibility"
       ],
       "disposition": "compatible",
-      "reason": "The indexer sends the same request and receives the same decisions, commitments and error codes. No encoding, scan, reorg or signing path changes.",
+      "reason": "The shared balance is never used for spending or signing. The live address output route that wallets use is unchanged, and no encoding, scan, reorg, schema or stored format changes. Rollback order is page first, then API.",
       "evidence": [
-        "scripts/check-pending-base-worker.test.mjs",
-        "scripts/check-pending-stage-closing-fence.test.mjs",
-        "scripts/check-index-recovery-behavior.mjs"
+        "server/work-registry-balance.test.mjs"
       ]
     },
     {
       "targets": [
-        "wallet",
         "work",
         "token",
         "marketplace",
@@ -50,7 +55,6 @@
         "inception",
         "growth",
         "accounting",
-        "liquidity",
         "landing",
         "nft",
         "boost",
@@ -71,21 +75,9 @@
         "pages"
       ],
       "disposition": "compatible",
-      "reason": "These surfaces receive the same pending WORK decisions. No client code, route or gate changes.",
+      "reason": "These surfaces do not request the new route and their code is unchanged. Their address reads wait less often behind the WORK registry read.",
       "evidence": [
-        "scripts/check-pending-base-worker.test.mjs",
-        "scripts/check-pending-stage-closing-fence.test.mjs"
-      ]
-    },
-    {
-      "targets": [
-        "compatibility"
-      ],
-      "disposition": "compatible",
-      "reason": "No schema, stored format or stage model changes. The kept base lives only in the worker's memory and is gone after a restart, so either API version can follow the other.",
-      "evidence": [
-        "scripts/check-pending-base-worker.test.mjs",
-        "scripts/check-index-recovery-behavior.mjs"
+        "server/work-registry-balance.test.mjs"
       ]
     }
   ]

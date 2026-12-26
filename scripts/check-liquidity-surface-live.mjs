@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
 import { WORK_AMO_BUY_BACK_BOOKS } from "../src/shared/protocol/workAmoBuyBack.mjs";
+import { JOBS_WORK_REGISTRY_ADDRESS } from "../src/shared/protocol/jobs.mjs";
 import { WORK_BATCH_TOKEN_ID } from "../src/shared/protocol/workBatch.mjs";
 import { buyBackCandidate, oldestWindowCovered, rankBuyBack } from "../src/features/liquidity/liquidityRanking.mjs";
 
@@ -66,6 +67,12 @@ export async function checkLiquiditySurface(origin) {
       next: next ? { listingId: next.listingId, sellerAddress: next.sellerAddress, listingBlockHeight: next.listingBlockHeight } : null,
       confirmedSats: outputs.filter((row) => row.status.confirmed).reduce((sum, row) => sum + row.value, 0) });
   }
+  const registry = await read(origin, "/api/v1/work-registry-balance?network=livenet");
+  assert.deepEqual([registry.contract, registry.network, registry.address], ["proof-registry-balance-v1", "livenet", JOBS_WORK_REGISTRY_ADDRESS]);
+  assert([registry.confirmedSats, registry.pendingSats, registry.outputs, registry.height].every((value) => Number.isSafeInteger(value) && value >= 0) &&
+    registry.height > 0, "Malformed WORK registry balance");
+  // The API never shows a value of thirty minutes or more; allow for clock skew.
+  assert(Date.now() - Date.parse(registry.observedAt) < 35 * 60_000, "The WORK registry balance is too old");
   return result;
 }
 
