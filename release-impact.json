@@ -1,53 +1,37 @@
 {
   "format": "pow-upgrade-impact-v1",
-  "upgrade": "summary-serve-while-refreshing",
-  "liveCheck": "scripts/check-summary-serve-while-refreshing-live.mjs",
+  "upgrade": "block-verifier-single-copy",
+  "liveCheck": "scripts/check-work-floor-display-live.mjs",
   "ciTests": [
     "scripts/check-upgrade-impact.test.mjs",
-    "server/summary-serve-while-refreshing.test.mjs",
-    "scripts/check-summary-serve-while-refreshing-live.test.mjs"
+    "server/work-amo-block-verifier-payload.test.mjs"
   ],
   "reviews": [
     {
       "targets": [
-        "api"
+        "api",
+        "indexer"
       ],
       "disposition": "affected",
-      "reason": "A non-fresh compact work-summary or marketplace-summary response may be answered again for up to 60 seconds from its build while one refresh runs, only when the request's own gate proves the same tip block and stored summary snapshot. The setting SUMMARY_SERVE_WHILE_REFRESHING_MAX_AGE_MS=0 restores the wait-for-build path. No route, gate, payload or fresh read changes. Separately, and whatever the setting, a reader arriving while one of these two responses is being rebuilt joins that build instead of receiving the previous body as a HIT.",
+      "reason": "The internal block verifier answer carries the block transition once, as workAmoV5BlockTransition, instead of also spreading it at the top level. The indexer already selects that field, so it receives the same transition from about half the bytes. The refusals for an incomplete or different block are unchanged.",
       "evidence": [
-        "server/summary-serve-while-refreshing.test.mjs",
-        "server/summary-serve-while-refreshing.mjs",
-        "server/proof-api.mjs"
-      ]
-    },
-    {
-      "targets": [
-        "work",
-        "marketplace",
-        "computer",
-        "token",
-        "wallet"
-      ],
-      "disposition": "affected",
-      "reason": "Surfaces rendered by src/App.tsx that poll the compact summaries receive the same response contract sooner. An answer can be up to 60 seconds old on the same verified tip, where it was 15 before; it is never from an earlier block, a replaced snapshot or a last-good build. No client code changes, and fresh reads used before writes are unchanged. A reader that used to receive an older answer at once during a rebuild now waits for the rebuilt one, or receives its failure.",
-      "evidence": [
-        "server/summary-serve-while-refreshing.test.mjs",
-        "scripts/check-summary-serve-while-refreshing-live.test.mjs"
+        "server/work-amo-block-verifier-payload.test.mjs",
+        "server/proof-api.mjs",
+        "scripts/backfill-proof-indexer.mjs"
       ]
     },
     {
       "targets": [
         "wire",
         "backfill-reorg",
-        "local-signing",
-        "indexer",
         "accounting",
         "compatibility"
       ],
       "disposition": "compatible",
-      "reason": "No encoding, scan, replay, schema, stored format or accounting figure changes. A reorg or new block changes the gate's block hash, which ends reuse at once. Signing and write admission use fresh reads, which never reach this path. Rollback is the setting or the previous proof-api.mjs.",
+      "reason": "No encoding, commitment, stored transition, schema, scan or accounting figure changes. Replay and reorg recovery use the same selected transition, and an installed indexer of either version accepts the answer. Rollback is the previous proof-api.mjs.",
       "evidence": [
-        "server/summary-serve-while-refreshing.test.mjs"
+        "server/work-amo-block-verifier-payload.test.mjs",
+        "scripts/backfill-proof-indexer.mjs"
       ]
     },
     {
@@ -56,8 +40,10 @@
         "boost",
         "browser",
         "code",
+        "computer",
         "desktop",
         "dns",
+        "files",
         "growth",
         "id",
         "inception",
@@ -65,20 +51,25 @@
         "jobs",
         "landing",
         "liquidity",
+        "local-signing",
+        "mail",
+        "marketplace",
         "nft",
+        "notifications",
         "pages",
         "pay",
         "permission",
         "publish",
         "search",
-        "files",
-        "mail",
-        "notifications"
+        "token",
+        "wallet",
+        "work"
       ],
       "disposition": "compatible",
-      "reason": "These surfaces and lanes do not request the compact WORK or Marketplace summary routes and their code is unchanged. Every other route passes no gate to the cache function and keeps its existing behaviour, which the route-shape test pins.",
+      "reason": "The route is internal and only the indexer calls it. No public route, page, signing path or client code changes; surfaces keep reading the same indexed state.",
       "evidence": [
-        "server/summary-serve-while-refreshing.test.mjs"
+        "server/work-amo-block-verifier-payload.test.mjs",
+        "scripts/check-work-floor-display-live.mjs"
       ]
     }
   ]

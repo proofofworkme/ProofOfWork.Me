@@ -1930,6 +1930,23 @@ only) before publishing the UI, or the WORK registry shows "Balance
 unavailable". The page alone can be rolled back at any time; the API must not be
 rolled back while the new page is live.
 
+### Block verifier answer sent once
+
+Not installed yet. For every new block the indexer asks the API's internal AMO
+block verifier for the block transition. The answer carried that transition
+twice, at its top level and as `workAmoV5BlockTransition`, and reached about
+139 MB. The indexer reads only `workAmoV5BlockTransition`, so the answer now has
+that copy, `closingState` and `source`. Its checks, commitments and refusals are
+unchanged, and an indexer of either version accepts it, so only the API restarts.
+
+In a local measurement with a made-up transition, the change took the answer
+from 143 to 71 MB and the memory used to build it from about 360 to 217 MB. The
+API's memory peak of 8.9 GB on 2026-12-26 prompted this; it has not been shown
+that these answers caused it. After an install, compare `payloadBytes` of the
+internal `POST` responses in the API log, then the memory peak over a full day.
+`server/work-amo-block-verifier-payload.test.mjs` runs the API function against
+the indexer's own selection. To roll back, restore the previous `proof-api.mjs`.
+
 ### Liquidity V7 publication record — 2026-12-19 UTC
 
 With the owner's approval at each step, release
