@@ -1,47 +1,33 @@
 {
   "format": "pow-upgrade-impact-v1",
-  "upgrade": "block-verifier-single-copy",
-  "liveCheck": "scripts/check-work-floor-display-live.mjs",
+  "upgrade": "node-update-summary-serve",
+  "liveCheck": "scripts/check-summary-serve-while-refreshing-live.mjs",
   "ciTests": [
     "scripts/check-upgrade-impact.test.mjs",
-    "server/work-amo-block-verifier-payload.test.mjs"
+    "server/summary-serve-while-refreshing.test.mjs"
   ],
   "reviews": [
     {
       "targets": [
-        "api",
-        "indexer"
+        "api"
       ],
       "disposition": "affected",
-      "reason": "The internal block verifier answer carries the block transition once, as workAmoV5BlockTransition, instead of also spreading it at the top level. The indexer already selects that field, so it receives the same transition from about half the bytes. The refusals for an incomplete or different block are unchanged. Merged with main after the summary serve-while-refreshing (#167) and cached payload bounds (#168) changes; they edit other functions of server/proof-api.mjs and the three test suites pass together.",
+      "reason": "The node's one-file update may now add server/summary-serve-while-refreshing.mjs, which the merged API imports. The file is create-only: the tool refuses when the path is taken, never overwrites it and restarts nothing. No runtime source changes here.",
       "evidence": [
-        "server/work-amo-block-verifier-payload.test.mjs",
-        "server/proof-api.mjs",
-        "scripts/backfill-proof-indexer.mjs",
-        "server/cached-payload.test.mjs",
-        "server/summary-serve-while-refreshing.test.mjs"
+        "deploy/amo-forward-activation/check-helper-update-node.test.py",
+        "deploy/amo-forward-activation/helper-update-node.py",
+        "server/proof-api.mjs"
       ]
     },
     {
       "targets": [
-        "wire",
-        "backfill-reorg",
         "accounting",
-        "compatibility"
-      ],
-      "disposition": "compatible",
-      "reason": "No encoding, commitment, stored transition, schema, scan or accounting figure changes. Replay and reorg recovery use the same selected transition, and an installed indexer of either version accepts the answer. Rollback is the previous proof-api.mjs.",
-      "evidence": [
-        "server/work-amo-block-verifier-payload.test.mjs",
-        "scripts/backfill-proof-indexer.mjs"
-      ]
-    },
-    {
-      "targets": [
         "activity",
+        "backfill-reorg",
         "boost",
         "browser",
         "code",
+        "compatibility",
         "computer",
         "desktop",
         "dns",
@@ -49,6 +35,7 @@
         "growth",
         "id",
         "inception",
+        "indexer",
         "infinity",
         "jobs",
         "landing",
@@ -65,13 +52,14 @@
         "search",
         "token",
         "wallet",
+        "wire",
         "work"
       ],
       "disposition": "compatible",
-      "reason": "The route is internal and only the indexer calls it. No public route, page, signing path or client code changes; surfaces keep reading the same indexed state.",
+      "reason": "Only the reviewed list of an operator tool changes. No surface, wire format, index, accounting, signing or stored data is touched, and the tool's checks, backups and restore path are unchanged.",
       "evidence": [
-        "server/work-amo-block-verifier-payload.test.mjs",
-        "scripts/check-work-floor-display-live.mjs"
+        "deploy/amo-forward-activation/check-helper-update-node.test.py",
+        "deploy/amo-forward-activation/helper-update-node.py"
       ]
     }
   ]

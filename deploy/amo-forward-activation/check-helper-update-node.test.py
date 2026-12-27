@@ -315,9 +315,9 @@ class HelperUpdateTests(unittest.TestCase):
         self.assertEqual(self.target.read_bytes(), OLD)
         self.assertEqual(self.journal, []); self.assertEqual(self.host.calls, [])
 
-    def test_each_boost_tweet_source_is_created_alone_and_never_replaced_or_merged(self):
+    def test_each_later_new_source_is_created_alone_and_never_replaced_or_merged(self):
         names = ('server/boost-tweet.mjs', 'server/boost-tweet-hide-list.mjs', 'server/boost-tweet-hides.mjs',
-            'server/boost-tweet-preview.mjs')
+            'server/boost-tweet-preview.mjs', 'server/summary-serve-while-refreshing.mjs')
         self.assertEqual(U.NEW_NAMES[1:], names)
         patcher = patch.object(U, 'SOURCE', self.checkout/U.NAME); patcher.start(); self.addCleanup(patcher.stop)
         made = []
