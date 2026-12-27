@@ -69,11 +69,12 @@
         "work"
       ],
       "disposition": "compatible",
-      "reason": "These surfaces and lanes do not run published apps. No wire format, index, API, accounting, stored data or first-party wallet code changes; every host serves the same runner file and headers as before.",
+      "reason": "These surfaces and lanes do not run published apps. No wire format, index, API, accounting, stored data or first-party wallet code changes; every host serves the same runner file and headers as before. The release also lists the 0b476bf0869e over 835bd2326e2c pair as the next reviewed ordinary rotation in the storage writer and the publication admission reader; this changes no built surface.",
       "evidence": [
         "scripts/check-ui-contract.mjs",
         "scripts/check-hardening-contract.mjs",
-        "scripts/check-seo-build.test.mjs"
+        "scripts/check-seo-build.test.mjs",
+        "deploy/publish/check-preservation-admission.test.py"
       ]
     }
   ]

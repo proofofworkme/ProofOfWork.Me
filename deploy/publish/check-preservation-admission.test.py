@@ -167,7 +167,10 @@ class PublicationAdmission(unittest.TestCase):
         self.assert_exact_rotation('6975e2c9e105-20261220T041546Z', 'f130a5bf7ce2-20261218T212737Z')
 
     def test_shared_registry_balance_publication_forecasts_only_the_exact_835b_6975_rotation(self):
-        current, previous = '835bd2326e2c-20261222T202214Z', '6975e2c9e105-20261220T041546Z'
+        self.assert_exact_rotation('835bd2326e2c-20261222T202214Z', '6975e2c9e105-20261220T041546Z')
+
+    def test_app_runner_isolation_publication_forecasts_only_the_exact_0b47_835b_rotation(self):
+        current, previous = '0b476bf0869e-20261226T214953Z', '835bd2326e2c-20261222T202214Z'
         self.assert_exact_rotation(current, previous)
         self.assertLessEqual((HERE / 'publication_admission.py').stat().st_size, 16_384)
         storage = runpy.run_path(str(HERE.parent / 'audit30/ui-storage.py'))
