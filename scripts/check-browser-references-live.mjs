@@ -123,7 +123,8 @@ async function browserRoute(context, host, route) {
       assert.ok(runnerPolicy.has(directive), `${host} app runner is missing CSP directive: ${directive}`);
     }
     await expect(preview).toHaveAttribute("sandbox", "allow-scripts");
-    await expect(frame.locator("body")).toHaveAttribute("data-runner-check", JSON.stringify({
+    // The app runs in the runner's nested frame, out of reach of wallet extensions.
+    await expect(frame.frameLocator("iframe").locator("body")).toHaveAttribute("data-runner-check", JSON.stringify({
       origin: "null", wallet: "undefined", localStorageIsolated: true, sessionStorageIsolated: true,
     }));
     await browser.getByRole("button", { name: "Stop app", exact: true }).click();

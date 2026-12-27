@@ -5103,7 +5103,9 @@ script execution permission does not grant external document navigation. Browser
 standalone parent retains `frame-src 'self'`. Landing permits its public overview
 video, while Boost, Publish and ordinary Computer pages have the narrowly scoped
 YouTube card allowance described in Social YouTube playback headers. The runner
-itself continues to deny frames and all external requests.
+itself continues to deny framed URLs and all external requests. It hosts the app
+in a nested `srcdoc` frame so a wallet extension that injects into every HTTP(S)
+frame does not reach app code; see [PAGES.md](PAGES.md#preview-and-app-execution).
 
 The worker requires the real production cluster unit
 `postgresql@16-main.service`, is installed under both `multi-user.target` and

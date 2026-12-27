@@ -76,11 +76,21 @@ first-party bootstrap in the local runner receives bounded, sanitized source thr
 URL fragment; no message listener or signing bridge accepts requests from the
 app. The runner's scoped HTTP policy permits its first-party bootstrap and
 inline app scripts while blocking
-external subresources, connections, frames, workers, and
-form submissions. The iframe has no same-origin permission, popups, top
-navigation, or wallet provider. A local interactive app can use in-memory page
+external subresources, connections, framed URLs, workers, and
+form submissions. The iframe has no same-origin permission, popups, or top
+navigation. A local interactive app can use in-memory page
 state. It cannot call a live API or request a wallet signature through the
 preview.
+
+The runner never executes the app in its own document. Wallet extensions can
+inject a provider into every HTTP(S) frame, sandboxed frames included, and
+UniSat attributes a request to the browser tab rather than the frame. The runner
+therefore hosts the app in a nested `srcdoc` frame, also limited to
+`allow-scripts`. That frame has no HTTP(S) address for such an extension to
+match and its own opaque origin, so the app cannot read the provider in the
+runner or the parent page. It inherits the runner's content policy and sandbox.
+An extension that also opts into `about:` frames could still reach the app;
+UniSat's public source does not.
 
 Inline script can attempt to navigate its own frame. Pages and Browser install a parent
 `frame-src 'self'` policy, also enforced by production serving headers, to
@@ -287,6 +297,12 @@ The browser fixtures in `tests/browser/pages.spec.mjs` and
 review cancellation, owner/coverage refusals, and name resolution with strict
 production content security policies. They use synthetic chain responses;
 they never establish production activation or request real signatures.
+
+`tests/browser/app-wallet-isolation.spec.mjs` loads a local extension that
+injects into every frame, as UniSat's public source does, and checks that a
+running app cannot see it. It uses Playwright's bundled Chromium because branded
+Chrome ignores `--load-extension`. A mocked wallet in the parent page cannot
+detect this boundary failing.
 
 Run the ordinary development server and inspect standalone Pages first:
 

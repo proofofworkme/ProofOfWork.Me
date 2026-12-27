@@ -1,34 +1,49 @@
 {
   "format": "pow-upgrade-impact-v1",
-  "upgrade": "node-update-summary-serve",
-  "liveCheck": "scripts/check-summary-serve-while-refreshing-live.mjs",
+  "upgrade": "app-runner-wallet-isolation",
+  "liveCheck": "scripts/check-browser-references-live.mjs",
   "ciTests": [
     "scripts/check-upgrade-impact.test.mjs",
-    "server/summary-serve-while-refreshing.test.mjs"
+    "src/features/pages/pagesModel.test.mjs",
+    "scripts/check-seo-build.test.mjs"
   ],
   "reviews": [
     {
       "targets": [
-        "api"
+        "browser",
+        "computer",
+        "pages"
       ],
       "disposition": "affected",
-      "reason": "The node's one-file update may now add server/summary-serve-while-refreshing.mjs, which the merged API imports. The file is create-only: the tool refuses when the path is taken, never overwrites it and restarts nothing. No runtime source changes here.",
+      "reason": "Run app now hosts app source in a nested srcdoc frame inside the shared runner, so a wallet extension that injects a provider into every HTTP(S) frame no longer reaches app code. Static preview, Run, Stop, navigation, source limits and the runner's response policy are unchanged.",
       "evidence": [
-        "deploy/amo-forward-activation/check-helper-update-node.test.py",
-        "deploy/amo-forward-activation/helper-update-node.py",
-        "server/proof-api.mjs"
+        "tests/browser/app-wallet-isolation.spec.mjs",
+        "tests/browser/pages.spec.mjs",
+        "tests/browser/browser-dns-pages.spec.mjs",
+        "tests/browser/computer-continuity.spec.mjs",
+        "scripts/check-hardening-contract.mjs"
+      ]
+    },
+    {
+      "targets": [
+        "local-signing"
+      ],
+      "disposition": "affected",
+      "reason": "Published app code can no longer call an extension provider from the runner document under the parent site's name. First-party wallet connection, transaction review and signing code do not change.",
+      "evidence": [
+        "tests/browser/app-wallet-isolation.spec.mjs",
+        "scripts/check-hardening-contract.mjs"
       ]
     },
     {
       "targets": [
         "accounting",
         "activity",
+        "api",
         "backfill-reorg",
         "boost",
-        "browser",
         "code",
         "compatibility",
-        "computer",
         "desktop",
         "dns",
         "files",
@@ -40,12 +55,10 @@
         "jobs",
         "landing",
         "liquidity",
-        "local-signing",
         "mail",
         "marketplace",
         "nft",
         "notifications",
-        "pages",
         "pay",
         "permission",
         "publish",
@@ -56,10 +69,11 @@
         "work"
       ],
       "disposition": "compatible",
-      "reason": "Only the reviewed list of an operator tool changes. No surface, wire format, index, accounting, signing or stored data is touched, and the tool's checks, backups and restore path are unchanged.",
+      "reason": "These surfaces and lanes do not run published apps. No wire format, index, API, accounting, stored data or first-party wallet code changes; every host serves the same runner file and headers as before.",
       "evidence": [
-        "deploy/amo-forward-activation/check-helper-update-node.test.py",
-        "deploy/amo-forward-activation/helper-update-node.py"
+        "scripts/check-ui-contract.mjs",
+        "scripts/check-hardening-contract.mjs",
+        "scripts/check-seo-build.test.mjs"
       ]
     }
   ]
