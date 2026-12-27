@@ -791,7 +791,7 @@ health verified 31 of 31 archives. The wallet, ledger, mail and marketplace
 checks passed. The effect on slow queries and gate time-outs had not been
 measured when this was recorded.
 
-### Limits on the mail lookup cache (2026-12-26; drafted, not deployed)
+### Limits on the mail lookup cache (2026-12-26; installed 2026-12-27 UTC)
 
 `cachedPayload` in `server/proof-api.mjs` holds mail activity for an address,
 for a transaction id and for the seeded ledger set, each with a 60-second cache
@@ -938,7 +938,7 @@ and release health are recorded once under "Shared token-state builds".
 `scripts/check-work-floor-display-live.mjs` passed at block 981259. The
 two-block case had not been observed in production when this was recorded.
 
-### Summary responses answered while one refresh runs (2026-12-26; drafted, not deployed)
+### Summary responses answered while one refresh runs (2026-12-26; installed 2026-12-27 UTC)
 
 The non-fresh `work-summary` and `marketplace-summary` responses are cached for
 15 seconds with no stale window, so the first reader after each expiry waits
@@ -948,9 +948,9 @@ for a full rebuild. Twenty-eight public reads on 2026-12-26 across blocks
 same snapshot id. A node log window from 2026-12-23 UTC attributes most of a
 rebuild to waiting on SQL. These are samples, not a load test.
 
-The draft lets a `compact=1` response be answered again while one refresh runs,
-only when every condition holds: it was built as an exact-tip, coherent, ready
-summary; it is younger than `SUMMARY_SERVE_WHILE_REFRESHING_MAX_AGE_MS`
+The change lets a `compact=1` response be answered again while one refresh
+runs, only when every condition holds: it was built as an exact-tip, coherent,
+ready summary; it is younger than `SUMMARY_SERVE_WHILE_REFRESHING_MAX_AGE_MS`
 (default and ceiling 60,000, counted from the build; zero or an unreadable
 value disables it); and the request's own canonical read gate is at the Bitcoin
 Core tip with a covering summary snapshot on the same block hash, height and
@@ -958,11 +958,11 @@ stored snapshot id as when the response was built. The reply carries
 `X-PoW-Cache: STALE`. A new block, a republished snapshot, a last-good
 response, a gate off the tip or the age bound each restore the existing
 wait-for-build path. A failed refresh leaves the settled response in place
-until its bound and is logged. `fresh=1` reads, the general stale window of zero
-and every other route are unchanged, the full (non-compact) reads change only
-as the last paragraph of this section describes, and the number of rebuilds
-does not rise. The gap between a block and its published
-snapshot is not shorter.
+until its bound and is logged. `fresh=1` reads, the general stale window of
+zero and every other route are unchanged, the full (non-compact) reads change
+only as the last paragraph of this section describes, and the number of
+rebuilds does not rise. The gap between a block and its published snapshot is
+not shorter.
 
 The rule lives in `server/summary-serve-while-refreshing.mjs` and is covered by
 `server/summary-serve-while-refreshing.test.mjs`. After an install,
@@ -970,11 +970,9 @@ The rule lives in `server/summary-serve-while-refreshing.mjs` and is covered by
 16 seconds and requires a second answer on the same tip without a rebuild wait;
 it fails until the API is installed.
 
-The installed API has no such file yet, so the node's one-file update lists it as
-create-only. It is created first, which restarts nothing, and the `proof-api.mjs`
-merge that imports it follows. Listing it changes the update tool's hash, so
-rollback commands kept for earlier installs need the new hash before use. Rolling
-the API back leaves the file in place, unused.
+The node's one-file update lists this file as create-only. It was created
+first, which restarted nothing, and the `proof-api.mjs` merge that imports it
+followed. Rolling the API back leaves the file in place, unused.
 
 The same change closes a gap in `cachedJsonResponse`. While a rebuild was in
 flight, the function kept the previous body beside it and marked it current, so
@@ -1459,6 +1457,68 @@ snapshot is being published".
 In three page loads the next Liquidity listings appeared after about 2 seconds,
 and the WORK registry balance after 11 to 14 seconds. No real payment was made,
 so the new stop before payment has not been observed in production.
+
+## Shared WORK registry balance publication record — 2026-12-27
+
+With the owner's approval at each step, release `0b476bf0869e-20261226T214953Z`
+(commit `0b476bf0869ed19ee425c1c21005cf616595e050`, tree
+`cdb6780bad96179a5f837d6d60019df9d3a22734`) replaced
+`835bd2326e2c-20261222T202214Z`. It carries the page part of `b1a50bf1`: the
+Liquidity page takes the WORK registry balance from the read all visitors share
+and shows the block it was read at. No other surface's source changed. The API
+part was installed first; see "Shared WORK registry balance".
+
+- Retention package, 22:08 to 22:52 UTC on 2026-12-26, from a plan that
+  reported `packageChain` 22 of 64 used: package
+  `2f6e539841c2e1b507f85c72d7aed72fa26e27a18b7f41a8ff7e36e400d83ca2`, config
+  `7cc9ee46f6b3120bec680f14760d142f20ec34ce6cf393bbabaabde22e691338`, state
+  `870831668241729d3d04b5ab820a1cb9ff8857befb89fea10bb05dbf6c9227f2`, revision
+  477. 23 of 64 places are used. The package was built from `0b476bf0`.
+- Preflight, 22:52 to 23:29 UTC, SHA-256
+  `dcb884e12b8cc286d56a5da98fb51701ebbd5ad31a59342e26f97922accfb025`. Its
+  forecast named exactly the four paths listed in the forecast section below.
+- Upload, 00:10 to 01:32 UTC on 2026-12-27: plan, surfaces, then source. A
+  first attempt at 00:00 was refused before sending anything, because the
+  host's own 15-minute provenance check held the deploy lock; the script had
+  waited for the lock before the transfers but not before the plan. With the
+  owner's approval it resumed from the same verified plan.
+- Publication from plan
+  `aadaccd3111063e20d4fd0bb86503e3251c840ed3e4c86b983c037557cc729e7`
+  (`forward-1`, `deploy-scratch-v1`), 04:03 to 04:41 UTC on 2026-12-27:
+  manifest `5cb91c3d2e2fa23aee574aca6c946763f0bf974e158f6958de69536ef5aee482`,
+  archive `f333092dc23844168ac3564cf996ad97af409dc824890625a539f051d48f736b`,
+  all prior roots preserved, new rollback root
+  `proofofwork-www-pre-0b476bf0869e-20261226T214953Z`.
+- The publisher child ran 26 minutes 30 seconds of its 40-minute bound at 23
+  package states. It took 27 minutes 1 second at 22 states and 26 minutes 33
+  seconds at 21.
+- The HTTPS byte comparison finished at 05:04 UTC with 23 hostnames and 2,967
+  public files matching the archive.
+- The owner approved the rotation before the collector started. It retired the
+  three `proofofwork-ui-release-6975e2c9e105-20261220T041546Z.tgz` files and
+  `proofofwork-www-pre-835bd2326e2c-20261222T202214Z`, and the cycle completed
+  at revision 484 at 06:39 UTC. The live pair is now
+  `0b476bf0869e-20261226T214953Z` over `835bd2326e2c-20261222T202214Z`. A
+  listing of the backup folders taken before and after went from 105 to 101
+  entries, and those four paths were the only difference.
+
+After publication, 23 hostnames served source provenance for `0b476bf0`.
+`scripts/check-liquidity-surface-live.mjs`,
+`scripts/check-wallet-reservations-live.mjs` and
+`scripts/check-work-floor-display-live.mjs` passed.
+`npm run check:release-sync` stopped on the commit difference: `main` had moved to
+`286a9a62` (PR 167, API, tests and docs only) during the release, and the owner
+chose to keep it on `0b476bf0` and let the next UI release carry that commit.
+Every other part of the check passed when run without that comparison. PR 168
+merged after publication.
+
+In three page loads the WORK registry balance appeared after 5.6, 5.7 and 5.8
+seconds, against 11.7 to 12.2 on 2026-12-25, and the page used the shared
+balance instead of a live read of that address. The page asks for it last,
+after its other address reads, so most of that time is waiting for them. The
+first visitor after thirty quiet minutes still waits about seven seconds for
+the read itself, and one visit in each ten minutes starts a refresh on the
+node, which holds up other address reads while it runs.
 
 ## Publication forecast for the 835bd2326e2c rollback pair — 2026-12-25
 
@@ -1984,13 +2044,14 @@ rollback, no-downgrade, V7 to V7 and family-limit fixtures.
 
 ### Shared WORK registry balance
 
-Not installed or published yet. Electrs keeps no history for an address that is
-not subscribed on the asking connection, so each `listunspent` for the WORK
-registry rebuilds about 26,700 transactions. Its 0.11.0 source serves every
-connection from one loop. On 2026-12-25 that read took 6.9 to 8.0 seconds, and in
-three of three tests a read of another address on a separate connection waited
-for it (0.9 seconds alone, 6.7 to 7.9 beside it). Every open Liquidity tab
-repeated it every two minutes.
+Installed on the node on 2026-12-26 UTC and live on the Liquidity page since
+2026-12-27 UTC. Electrs keeps no history for an address that is not subscribed
+on the asking connection, so each `listunspent` for the WORK registry rebuilds
+about 26,700 transactions. Its 0.11.0 source serves every connection from one
+loop. On 2026-12-25 that read took 6.9 to 8.0 seconds, and in three of three
+tests a read of another address on a separate connection waited for it (0.9
+seconds alone, 6.7 to 7.9 beside it). Every open Liquidity tab repeated it
+every two minutes.
 
 `GET /api/v1/work-registry-balance` returns one balance shared by all visitors
 (`proof-registry-balance-v1`): confirmed and pending proofs, output count, the
@@ -2007,14 +2068,61 @@ only) before publishing the UI, or the WORK registry shows "Balance
 unavailable". The page alone can be rolled back at any time; the API must not be
 rolled back while the new page is live.
 
+With the owner's approval this change reached the node on 2026-12-26 UTC, from
+commit `0b476bf0`, through the same install tool. One file,
+`server/proof-api.mjs`, was merged from `067a647f` to `0b476bf0` at 20:47:00
+UTC, with one gateway, API and worker restart and no restore needed:
+`b9dfd570e1841455a683e4b0b863cfb5d0d0a0b2a1e75d345cac02698e54fc19` became
+`e35f5fb001e3cb6b78eebaa3de39ee3e29b3febf09a0b3ed649a076b06ee3972`.
+
+The receipt is `shared-registry-balance-api-20261226T000000Z.json` in
+`/var/lib/proofofwork/amo-forward-settings/`; the time in its name is a label.
+`proofofwork-api-summary-build` was not restarted. The accepted overlay list
+was refreshed for this file, 106 overlays before and after, to manifest
+`d405cba88a9111c595e54d5d502318e2c1a2988eeb988a5e65e063cdbda2afbe`, with
+evidence in
+`/data/proofofwork-release-backups/node-shared-registry-balance-receipts-20261226`.
+The runtime archive that followed has runtime SHA-256
+`de9f059490df9eb439adc9ea6ffcb506511144d8f5f9cdb1848b6cda3f5b84b1` and archive
+SHA-256 `9f270cb5c23e65bb7c478b92face9fdd8c618d7d931b1c82dffc28a3736ee03d`, and
+release health verified 38 of 38 archives.
+
+Before the install, the package was rehearsed on a copy of the installed files:
+a failed start, the install, its rollback, and the 14 earlier rollbacks. The
+merged API also ran without network access against a stand-in for Electrs,
+where five visitors at once caused one address read.
+
+On the node, two requests made together shared the first read and took 7.5 and
+7.7 seconds; a repeat took 1 ms, with the same `observedAt`. It returned 1,638
+confirmed and 2,184 pending proofs in 7 outputs at block 981735; a live read of
+the same address just after returned the same three values. `fresh=1` returned
+400. The WORK floor display, wallet reservation, batch status, marketplace,
+mail and ledger checks all passed.
+
+In the first hour the API did not restart, no new kind of log line appeared,
+all 12 pending checks answered 200, and its memory peaked at 6.2 GB. 503
+answers were 69 of 1,072; about 40 of them came in three minutes around block
+981744, when wallet reads waited for the index. The replaced version had bursts
+of 41 and 38 in five minutes. By 01:32 UTC on 2026-12-27, 4.8 hours in, the
+memory peak was 8.9 GB with 6.9 GB in use, above the 7.8 GB the replaced
+version reached in a full day. At 04:44 UTC the peak was unchanged with 5.3 GB
+in use. In a 20-minute reading, building the 139 MB block verifier answer
+raised memory by 0.57 GB for a few seconds; that alone does not explain the
+peak.
+
+The page that uses the balance was published on 2026-12-27 UTC. To roll back,
+restore the previous page first, then this API file, then any earlier change to
+it.
+
 ### Block verifier answer sent once
 
-Not installed yet. For every new block the indexer asks the API's internal AMO
-block verifier for the block transition. The answer carried that transition
-twice, at its top level and as `workAmoV5BlockTransition`, and reached about
-139 MB. The indexer reads only `workAmoV5BlockTransition`, so the answer now has
-that copy, `closingState` and `source`. Its checks, commitments and refusals are
-unchanged, and an indexer of either version accepts it, so only the API restarts.
+Installed on the node on 2026-12-27 UTC; see the record below. For every new
+block the indexer asks the API's internal AMO block verifier for the block
+transition. The answer carried that transition twice, at its top level and as
+`workAmoV5BlockTransition`, and reached about 139 MB. The indexer reads only
+`workAmoV5BlockTransition`, so the answer now has that copy, `closingState` and
+`source`. Its checks, commitments and refusals are unchanged, and an indexer of
+either version accepts it, so only the API restarts.
 
 In a local measurement with a made-up transition, the change took the answer
 from 143 to 71 MB and the memory used to build it from about 360 to 217 MB. The
@@ -2023,6 +2131,86 @@ that these answers caused it. After an install, compare `payloadBytes` of the
 internal `POST` responses in the API log, then the memory peak over a full day.
 `server/work-amo-block-verifier-payload.test.mjs` runs the API function against
 the indexer's own selection. To roll back, restore the previous `proof-api.mjs`.
+
+### API memory and summaries install record — 2026-12-27 UTC
+
+With the owner's approval, pull requests 167, 168 and 169 reached the node on
+2026-12-27 UTC from commit `07b39163c53b9fa9d22544e75b5d774d84da9a07`, through
+the same install tool. Pull request 170 had first added the new file's name to
+the tool's create-only list.
+
+- `server/summary-serve-while-refreshing.mjs` was created at 06:39:51 UTC,
+  SHA-256 `e783966afafbae6a048dfa604483b315e81bb3a264b73033c5a77cff5f6c22b3`.
+  Nothing restarted.
+- `server/proof-api.mjs` was merged from `0b476bf0` to `07b39163` at 06:39:57
+  UTC, with one gateway, API and worker restart and no restore needed:
+  `e35f5fb001e3cb6b78eebaa3de39ee3e29b3febf09a0b3ed649a076b06ee3972` became
+  `5dea22ae4ed8d075ee1f9146e7fdf968e404c7e0a339b849627d35921b64f44f`.
+
+The receipts are `api-memory-and-summaries-create-20261227T000000Z.json` and
+`api-memory-and-summaries-api-20261227T000000Z.json` in
+`/var/lib/proofofwork/amo-forward-settings/`; the times in their names are
+labels. `proofofwork-api-summary-build` was not restarted. The accepted overlay
+list was refreshed for these two files, from 106 overlays to 107, to manifest
+`e63a6ee07d19abf4e6b8aa0f76b6a2d4e1df050c33d3d3e0fb0243934e2dad48`, with
+evidence in
+`/data/proofofwork-release-backups/node-api-memory-and-summaries-receipts-20261227`.
+The runtime archive that followed has runtime SHA-256
+`0e2db9e3cdbb490c99178ba9c49510e2dcddfa2a7068a765c7d1ed2646c9d174` and archive
+SHA-256 `c83c6ea4fcd0645c4c4dfae975fff9556c7a5435f49e615d5ed54f159d53dcb2`, and
+release health verified 39 of 39 archives.
+
+Before the install, the package was rehearsed on a copy of the installed files:
+a failed and a good file creation, a failed start, the install, its rollback,
+and the 15 earlier rollbacks. The install tool's hash changed with pull request
+170, so those 15 commands were given the new hash first; the older copies no
+longer run. The merged API also started and answered without network access.
+
+| Check | Before | After |
+|---|---|---|
+| Block verifier answer | 139.3 to 139.4 MB in 4.5 to 4.9 s | 70.9 to 71.1 MB in 4.6 to 5.1 s, and 7.3 s once |
+| Compact summaries answer while one refresh runs | check fails | passes |
+| Log transaction read through the bounded cache | check passes | passes |
+
+The third check passed before the install too, so it shows only that the read
+still works, not that the limits apply; `server/cached-payload.test.mjs` covers
+those. The "before" readings are from 02:25 to 05:26 UTC on 2026-12-27. The
+WORK floor display, wallet reservation, mail and ledger checks passed after the
+install. The marketplace check passed on its third run: the first ran out of
+time while other checks ran, and the second stopped on a 503 while the index
+caught up with block 981801.
+
+Public reads 18 seconds apart, timed before and after the install, show the
+effect once a saved summary has expired and no new block has arrived:
+
+| Expired summary, same block | Before, median | After, median |
+|---|---|---|
+| WORK | 7.1 s (7 reads) | 1.0 s (6 reads) |
+| Marketplace | 10.2 s (6 reads) | 1.7 s (5 reads) |
+
+These are small samples, not a load test. Reads that had to wait for a rebuild
+after the install, most of them around new blocks, still took 3.7 to 16.1
+seconds. Marketplace summaries also answered 503 for about a minute after
+blocks 981801 and 981809; the two previous versions did the same, with 503 for
+15 of 137 and 64 of 599 of those reads.
+
+In the first hour the API did not restart and all 12 pending checks answered
+200. One kind of log line looked new, an Electrum time-out on
+`blockchain.block.header`, but the replaced version had logged the same line at
+05:24 UTC. 503 answers were 57 of 1,424, against 69 of 1,072 in the replaced
+version's first hour, mostly while the index caught up with a block. The watch
+had treated a confirmed registry balance of zero as an error; a live address
+read returned the same zero, so the rule was corrected.
+
+Memory peaked at 7.0 GB in that hour, against 6.2 GB for the replaced version,
+which answered fewer requests. The smaller verifier answer has therefore not
+been shown to lower the peak, and building it takes about as long as before. A
+full-day reading was still running when this was recorded.
+
+To roll back, restore this API file before any earlier change to it. The
+created file can stay: the restored API does not import it.
+`SUMMARY_SERVE_WHILE_REFRESHING_MAX_AGE_MS=0` with an API restart turns off
+only the summary change.
 
 ### Liquidity V7 publication record — 2026-12-19 UTC
 
@@ -2749,8 +2937,12 @@ were 88 of 2,520 against 120 of 3,543, about the same share.
 
 API memory peaked at 5.8 GB in these three hours, against 10.5 GB in the first
 three hours of the version it replaced, and did not climb across blocks. That
-version reached 12.5 GB in its 42 hours, so a longer run is needed to compare
-peaks.
+version reached 12.5 GB in its 42 hours. After 24.1 hours the new version had
+peaked at 7.8 GB, against 11.2 GB at about 10 hours and 12.5 GB by about 39
+hours before. Its lowest readings rose by about 1 GB overnight, then held
+nearly level for 12 hours; typical use was 0.6 GB higher in the last three. The
+15-minute log has a gap from 01:10 to 01:38 UTC on 2026-12-26, when the
+desktop app running it restarted; the peak comes from the node, which kept counting.
 
 One live canonical summary build qualifies each WORK batch and WORK Mail batch
 family once. The activity log and the token tables both need those families;
