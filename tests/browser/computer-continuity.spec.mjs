@@ -4,6 +4,7 @@ import {
   ADDRESS, OTHER_ADDRESS, PAGE_TXID, CODE_REPO, CODE_VERSION, CODE_HTML,
   fixture, expectNoSignature, htmlFileMessage,
 } from "../fixtures/pagesFixture.mjs";
+import { BROWSER_APP, PAGES_APP, runningApp } from "../fixtures/runningApp.mjs";
 
 // These synthetic API records prove local task continuity only. They do not
 // establish production discovery, consensus, or permission to sign or run.
@@ -164,8 +165,8 @@ test("Pages retains authoring form state and source while its app runtime stops 
   await page.getByRole("combobox", { name: "Publication format", exact: true }).selectOption("attachment");
   await page.getByRole("button", { name: "Preview", exact: true }).click();
   await page.getByRole("button", { name: "Run app", exact: true }).click();
-  await page.frameLocator('iframe[title="Pages app preview"]').getByRole("button", { name: "Add one", exact: true }).click();
-  await expect(page.frameLocator('iframe[title="Pages app preview"]').locator("#count")).toHaveText("1");
+  await runningApp(page, PAGES_APP).getByRole("button", { name: "Add one", exact: true }).click();
+  await expect(runningApp(page, PAGES_APP).locator("#count")).toHaveText("1");
   await openApp(page, "Browser");
   await expect(page.locator('iframe[title="Pages app preview"]')).toHaveCount(0);
   await backTo(page, "Pages");
@@ -203,7 +204,7 @@ test("Browser resumes its active tab and independent history without restoring e
   await browser.getByRole("tab").first().click();
   await expect(browser.getByLabel("Transaction ID or .pow name", { exact: true })).toHaveValue(SECOND_PAGE);
   await browser.getByRole("button", { name: "Run app", exact: true }).click();
-  await page.frameLocator('iframe[title="Published Pages app"]').getByRole("button", { name: "Add one", exact: true }).click();
+  await runningApp(page, BROWSER_APP).getByRole("button", { name: "Add one", exact: true }).click();
   await openApp(page, "Pages");
   await expect(page.locator('iframe[title="Published Pages app"]')).toHaveCount(0);
   const beforeResume = state.requests.filter(url => url.pathname === `/api/v1/tx/${SECOND_PAGE}`).length;

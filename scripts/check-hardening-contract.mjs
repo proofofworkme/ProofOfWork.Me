@@ -238,12 +238,15 @@ assert.equal(caddy.match(/sandbox allow-scripts/gu)?.length, 1);
 assert.doesNotMatch(pagesRunnerHtml, /<script\s+[^>]*src=/u);
 assert.equal(pagesRunnerHtml.match(/<script\b/gu)?.length, 1);
 assert.doesNotMatch(pagesRunnerScript, /\b(?:parent|top)\s*\.|\b(?:postMessage|addEventListener|onmessage|unisat|signPsbt|sendBitcoin)\b/u);
+// The runner has an http(s) address, so wallet extensions can inject into it.
+// App source must only ever reach the nested srcdoc frame.
+assert.doesNotMatch(pagesRunnerScript, /document\.(?:open|write|writeln)\b|innerHTML|allow-same-origin/u);
 assert.match(pagesRunnerScript, /MAX_FRAGMENT_CHARACTERS = 1_000_000/u);
 assert.match(pagesRunnerScript, /MAX_DOCUMENT_BYTES = 120_000/u);
 assert.match(pagesRunnerScript, /new TextEncoder\(\)\.encode\(html\)\.byteLength > MAX_DOCUMENT_BYTES/u);
 
 function runPagesRunner(hash, historyAllowed = true) {
-  const result = { errors: [], writes: [] };
+  const result = { errors: [], frames: [] };
   runInNewContext(pagesRunnerScript, {
     TextEncoder,
     window: {
@@ -253,24 +256,32 @@ function runPagesRunner(hash, historyAllowed = true) {
     },
     document: {
       readyState: "complete",
-      body: { replaceChildren(node) { result.errors.push(node.textContent); } },
-      createElement() { return {}; },
-      open() {},
-      write(source) { result.writes.push(source); },
-      close() {},
+      body: { replaceChildren(node) {
+        if (node.tag === "iframe") result.frames.push(node);
+        else result.errors.push(node.textContent);
+      } },
+      createElement(tag) {
+        const attributes = {};
+        return { tag, attributes, style: {}, setAttribute(name, value) { attributes[name] = value; } };
+      },
     },
   });
   return result;
 }
 const previewSource = "<!doctype html><p>Proof page</p>";
-assert.deepEqual(runPagesRunner(`#${encodeURIComponent(previewSource)}`).writes, [previewSource]);
-assert.deepEqual(runPagesRunner(`#${encodeURIComponent(previewSource)}`, false).writes, [previewSource]);
+for (const historyAllowed of [true, false]) {
+  const { frames, errors } = runPagesRunner(`#${encodeURIComponent(previewSource)}`, historyAllowed);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(frames.map((frame) => frame.srcdoc), [previewSource]);
+  assert.deepEqual(frames[0].attributes, { sandbox: "allow-scripts" });
+  assert.equal(frames[0].src, undefined, "The app frame must not have an http(s) address.");
+}
 for (const invalidSource of ["", "#%E0%A4%A", `#${"a".repeat(1_000_001)}`, `#${encodeURIComponent("é".repeat(60_001))}`, `#${encodeURIComponent("a".repeat(120_001))}`]) {
   const result = runPagesRunner(invalidSource);
-  assert.equal(result.writes.length, 0, "Invalid Pages source must never reach document.write.");
+  assert.equal(result.frames.length, 0, "Invalid Pages source must never reach an app frame.");
   assert.equal(result.errors.length, 1, "Invalid Pages source needs a plain-text error.");
 }
-assert.equal(runPagesRunner(`#${encodeURIComponent("a".repeat(120_000))}`).writes.length, 1);
+assert.equal(runPagesRunner(`#${encodeURIComponent("a".repeat(120_000))}`).frames.length, 1);
 const localViteConfig = await loadConfigFromFile(
   { command: "serve", mode: "development" }, join(process.cwd(), "vite.config.ts"),
 );

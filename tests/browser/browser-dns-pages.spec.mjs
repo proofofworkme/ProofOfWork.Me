@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import * as bitcoin from "bitcoinjs-lib";
 import { createOwnerOutputCommitmentFixture } from "../fixtures/ownerOutputCommitment.mjs";
 import { dnsChildPageSnapshot } from "../fixtures/dnsChildPageSnapshot.mjs";
+import { BROWSER_APP, runningApp } from "../fixtures/runningApp.mjs";
 import { readDnsSubdomainPageLinkSnapshot } from "../../src/features/pages/dnsSubdomainPageLinkClient.mjs";
 
 const OWNER = createOwnerOutputCommitmentFixture().ownerAddress;
@@ -500,7 +501,7 @@ for (const route of ["/?browser=1", "/?folder=browser"]) {
     await expect(frame.locator("#scope")).toBeEmpty();
     await expect(page.locator(".browser-preview-card iframe")).toHaveAttribute("sandbox", "");
     await page.getByRole("button", { name: "Run app", exact: true }).click();
-    const app = page.frameLocator('iframe[title="Published Pages app"]');
+    const app = runningApp(page, BROWSER_APP);
     await expect(page.locator('iframe[title="Published Pages app"]')).toHaveAttribute("sandbox", "allow-scripts");
     await expect(app.locator("#scope")).toHaveText('{"wallet":"undefined","parent":"blocked","storage":"blocked"}');
     await app.getByRole("button", { name: "Add proof", exact: true }).click();
@@ -524,7 +525,7 @@ test("Published app frame cannot navigate outside the Browser's frame policy", a
   state.pageOptions = { sourceHtml: '<!doctype html><html><body><button id="navigate">Navigate app</button><script>document.getElementById("navigate").onclick=()=>location.assign("https://example.invalid/browser-runtime/document");</script></body></html>' };
   await page.goto(`/?browser=1&txid=${PAGE}`);
   await page.getByRole("button", { name: "Run app", exact: true }).click();
-  await page.frameLocator('iframe[title="Published Pages app"]').getByRole("button", { name: "Navigate app", exact: true }).click();
+  await runningApp(page, BROWSER_APP).getByRole("button", { name: "Navigate app", exact: true }).click();
   await page.waitForTimeout(250);
   expect(state.external).toEqual([]);
   await expect(page).toHaveURL(new RegExp(PAGE, "u"));
@@ -656,7 +657,7 @@ for (const route of ["/?browser=1", "/?folder=browser"]) {
       }
 
       await page.getByRole("button", { name: "Run app", exact: true }).click();
-      const app = page.frameLocator(".browser-preview-card iframe");
+      const app = runningApp(page, BROWSER_APP);
       await app.getByRole("button", { name: "Count 0", exact: true }).click();
       await expect(app.getByRole("button", { name: "Count 1", exact: true })).toBeVisible();
       await page.getByRole("button", { name: "Full screen", exact: true }).click();

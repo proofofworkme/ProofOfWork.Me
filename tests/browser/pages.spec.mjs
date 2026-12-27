@@ -5,6 +5,7 @@ import { readFile } from "node:fs/promises";
 import { ADDRESS, OTHER_ADDRESS, HASH, PAGE_TXID, FILE_TXID, LINK_TXID, CODE_REPO, CODE_VERSION,
   CODE_FILE_TXID, DNS_EPOCH, NOW, CHAIN_HTML, FILE_HTML, CODE_HTML, fixture, connect,
   activeDnsPageLink, expectNoSignature, RUNNER_POLICY } from "../fixtures/pagesFixture.mjs";
+import { PAGES_APP, runningApp } from "../fixtures/runningApp.mjs";
 import { dnsChildPageSnapshot } from "../fixtures/dnsChildPageSnapshot.mjs";
 import { parseDnsSubdomainPageLinkPayload } from "../../src/shared/protocol/dnsSubdomainPages.mjs";
 
@@ -75,7 +76,7 @@ for (const colorScheme of ["light", "dark"]) {
     const html = await page.getByLabel("HTML source", { exact: true }).inputValue();
     await page.getByRole("button", { name: "Preview", exact: true }).click();
     await page.getByRole("button", { name: "Run app", exact: true }).click();
-    const app = page.frameLocator('iframe[title="Pages app preview"]');
+    const app = runningApp(page, PAGES_APP);
     await expect(app.locator("body")).toHaveCSS("background-color", background);
     await expect(app.getByRole("heading", { name: "My ProofOfWork app", exact: true })).toBeVisible();
     await expect(app.getByRole("button", { name: "Add one", exact: true })).toHaveCSS("min-height", "44px");
@@ -124,7 +125,7 @@ test("Run app enables local interaction while isolating parent, storage, wallet 
   await page.getByRole("button", { name: "Run app", exact: true }).click();
   const iframe = page.locator('iframe[title="Pages app preview"]');
   await expect(iframe).toHaveAttribute("sandbox", "allow-scripts");
-  const app = page.frameLocator('iframe[title="Pages app preview"]');
+  const app = runningApp(page, PAGES_APP);
   await expect(app.locator("#scope")).toHaveText('{"wallet":"undefined","parent":"blocked","storage":"blocked"}');
   await app.getByRole("button", { name: "Add proof", exact: true }).click();
   await expect(app.locator("#counter")).toHaveText("1");
@@ -153,7 +154,7 @@ test("Pages parent frame policy contains external document navigation", async ({
   await source(page, html, "Navigation boundary");
   await page.getByRole("button", { name: "Preview", exact: true }).click();
   await page.getByRole("button", { name: "Run app", exact: true }).click();
-  const app = page.frameLocator('iframe[title="Pages app preview"]');
+  const app = runningApp(page, PAGES_APP);
   await app.getByRole("button", { name: "Navigate app", exact: true }).click();
   await page.waitForTimeout(250); // allow the browser's attempted navigation to be refused
   await expect(page).toHaveURL(/\?pages=1$/u);
@@ -167,7 +168,7 @@ test("Direct Pages runner opening retains its HTTP sandbox and exposes no wallet
   expect(response.status()).toBe(200);
   expect(response.headers()["content-security-policy"]).toBe(RUNNER_POLICY);
   await page.goto(`/pages-runner.html#${encodeURIComponent(directHtml)}`, { waitUntil: "commit" });
-  await expect(page.locator("#scope")).toHaveText("blocked:undefined");
+  await expect(page.frameLocator("iframe").locator("#scope")).toHaveText("blocked:undefined");
 });
 
 for (const confirmed of [true, false]) {
