@@ -970,6 +970,13 @@ The rule lives in `server/summary-serve-while-refreshing.mjs` and is covered by
 16 seconds and requires a second answer on the same tip without a rebuild wait;
 it fails until the API is installed.
 
+`deploy/amo-forward-activation/helper-update-node.py` lists
+`server/summary-serve-while-refreshing.mjs` as a create-only source. The API
+imports it when it starts, so the file is created on the node before the merge
+update of `server/proof-api.mjs`; creating it restarts nothing. Once created,
+the tool neither replaces nor merges it, so a later change to that file needs
+it moved to the replaceable set in a reviewed change.
+
 The same change closes a gap in `cachedJsonResponse`. While a rebuild was in
 flight, the function kept the previous body beside it and marked it current, so
 another reader of that key received it as a `HIT`, whatever its age and with no

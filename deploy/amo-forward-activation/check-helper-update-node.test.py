@@ -318,7 +318,7 @@ class HelperUpdateTests(unittest.TestCase):
     def test_each_boost_tweet_source_is_created_alone_and_never_replaced_or_merged(self):
         names = ('server/boost-tweet.mjs', 'server/boost-tweet-hide-list.mjs', 'server/boost-tweet-hides.mjs',
             'server/boost-tweet-preview.mjs')
-        self.assertEqual(U.NEW_NAMES[1:], names)
+        self.assertEqual(U.NEW_NAMES[1:5], names)
         patcher = patch.object(U, 'SOURCE', self.checkout/U.NAME); patcher.start(); self.addCleanup(patcher.stop)
         made = []
         for name in names:
@@ -338,6 +338,28 @@ class HelperUpdateTests(unittest.TestCase):
             self.assertEqual((self.runtime/name).read_bytes(), NEW)
         self.assertEqual(self.target.read_bytes(), OLD)
         self.assertEqual(self.host.calls, ['check '+name for name in made])
+
+    def test_summary_serve_source_is_created_alone_and_never_replaced_or_merged(self):
+        name = 'server/summary-serve-while-refreshing.mjs'
+        self.assertEqual(U.NEW_NAMES[5:], (name,))
+        self.assertNotIn(name, U.NAMES + U.OVERLAY_NAMES)
+        patcher = patch.object(U, 'SOURCE', self.checkout/U.NAME); patcher.start(); self.addCleanup(patcher.stop)
+        (self.checkout/name).write_bytes(NEW)
+        receipt = self.run_create(name)
+        self.assertTrue(receipt['complete'] and receipt['created'])
+        self.assertEqual((self.runtime/name).read_bytes(), NEW)
+        self.assertEqual(sorted(path.name for path in (self.runtime/name).parent.iterdir()),
+            sorted(['proof-api.mjs', 'work-amo-expanded-liquidity.mjs', Path(name).name]))
+        # Once present it can be neither created again nor replaced or merged by this controller.
+        with self.assertRaises(ValueError): self.run_create(name)
+        for extra in ({}, {'baseCommit':'1'*40, 'targetCommit':'2'*40}):
+            with self.assertRaises(ValueError):
+                U.apply(self.host.helper(), {'path':name, 'beforeSha256':U.sha(NEW), 'afterSha256':U.sha(OLD), **extra},
+                    lambda value: self.journal.append(dict(value)), lambda raw: None, self.checkout)
+        self.assertEqual((self.runtime/name).read_bytes(), NEW)
+        self.assertEqual(self.target.read_bytes(), OLD)
+        # Creating it restarts nothing: the only host call is the syntax check of the new file.
+        self.assertEqual(self.host.calls, ['check '+Path(name).name])
 
     def test_failed_create_removes_only_the_file_it_made(self):
         name, target = self.new_file()
