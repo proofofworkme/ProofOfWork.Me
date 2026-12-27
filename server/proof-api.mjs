@@ -72782,8 +72782,9 @@ async function workAmoV5BlockVerifierPayload(
     };
     throw error;
   }
+  // The indexer reads only workAmoV5BlockTransition. Spreading the same
+  // transition here as well sent it twice, about 70 MB more per block.
   return {
-    ...projection.transition,
     closingState: projection.closingState,
     source: "canonical-block-scan-db-core-amo-v5-verifier",
     workAmoV5BlockTransition: projection.transition,

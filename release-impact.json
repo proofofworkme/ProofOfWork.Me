@@ -1,73 +1,51 @@
 {
   "format": "pow-upgrade-impact-v1",
-  "upgrade": "cached-payload-bounds",
-  "liveCheck": "scripts/check-cached-payload-bounds-live.mjs",
+  "upgrade": "block-verifier-single-copy",
+  "liveCheck": "scripts/check-work-floor-display-live.mjs",
   "ciTests": [
     "scripts/check-upgrade-impact.test.mjs",
-    "server/cached-payload.test.mjs",
-    "scripts/check-cached-payload-bounds-live.test.mjs"
+    "server/work-amo-block-verifier-payload.test.mjs"
   ],
   "reviews": [
     {
       "targets": [
-        "api"
+        "api",
+        "indexer"
       ],
       "disposition": "affected",
-      "reason": "cachedPayload now removes its own lapsed entries, keeps at most CACHED_PAYLOAD_MAX_ENTRIES of them, waits CACHED_PAYLOAD_REFRESH_RETRY_MS before retrying a failed refresh, and no longer answers from a value past its stale window while that value is rebuilt. No route, payload or cache time changes. The three settings are declared beside RESPONSE_CACHE. One search request starts at most MAIL_RECOVERY_MAX_LOOKUPS_PER_REQUEST direct mail lookups by transaction id and as many by address. One pending WORK market recovery reads the mempool for at most PENDING_WORK_MARKET_MAX_ADDRESS_LOOKUPS distinct addresses. When the pending WORK market recovery wait gives up, its page reads are aborted and no further Core read starts. Two patterns in scripts/check-live-data-contract.mjs now expect the cancel argument on the same two calls. One request runs that recovery once and shares the result among its readers; nothing is kept across requests. A request looks up at most RECOVERY_CONFIRMED_TXID_LOOKUPS_PER_REQUEST of the transaction ids it names as confirmed transactions, once, shared by its token-history and live WORK reads. The ordering assertion in scripts/check-index-recovery-behavior.mjs names the new lookup and also requires it to be present. Callers of the live WORK scan with the same inputs share a scan that is in flight, each with its own wait, and the readers of one request use one scan. Merged with main after the summary serve-while-refreshing change (#167); the two changes edit separate functions of server/proof-api.mjs and both test suites pass together.",
+      "reason": "The internal block verifier answer carries the block transition once, as workAmoV5BlockTransition, instead of also spreading it at the top level. The indexer already selects that field, so it receives the same transition from about half the bytes. The refusals for an incomplete or different block are unchanged. Merged with main after the summary serve-while-refreshing (#167) and cached payload bounds (#168) changes; they edit other functions of server/proof-api.mjs and the three test suites pass together.",
       "evidence": [
+        "server/work-amo-block-verifier-payload.test.mjs",
+        "server/proof-api.mjs",
+        "scripts/backfill-proof-indexer.mjs",
         "server/cached-payload.test.mjs",
-        "server/proof-api.mjs"
-      ]
-    },
-    {
-      "targets": [
-        "activity",
-        "mail",
-        "search",
-        "computer"
-      ],
-      "disposition": "affected",
-      "reason": "Log and activity searches by address or transaction id, and mail history hydration, read mail activity through this cache. Answers are the same; a search for an entry removed by the limit, or older than 24 hours, waits for a new lookup instead of receiving the old value. A request naming more than eight transaction ids or eight addresses has only the first eight of each looked up directly; the first-party search sends one.",
-      "evidence": [
-        "server/cached-payload.test.mjs",
-        "scripts/check-cached-payload-bounds-live.test.mjs"
-      ]
-    },
-    {
-      "targets": [
-        "work",
-        "token",
-        "wallet",
-        "marketplace"
-      ],
-      "disposition": "affected",
-      "reason": "Token and Log reads that name addresses run the pending WORK market recovery. First-party reads name one address and are unchanged. A request naming more than eight distinct addresses has pending WORK market records read for the first eight only; confirmed history and balances do not use this path.",
-      "evidence": [
-        "server/cached-payload.test.mjs"
+        "server/summary-serve-while-refreshing.test.mjs"
       ]
     },
     {
       "targets": [
         "wire",
         "backfill-reorg",
-        "local-signing",
-        "indexer",
         "accounting",
         "compatibility"
       ],
       "disposition": "compatible",
-      "reason": "No encoding, scan, replay, schema, stored format or accounting figure changes. The cache holds display lookups only and is never used for signing or write admission. Rollback is the previous proof-api.mjs.",
+      "reason": "No encoding, commitment, stored transition, schema, scan or accounting figure changes. Replay and reorg recovery use the same selected transition, and an installed indexer of either version accepts the answer. Rollback is the previous proof-api.mjs.",
       "evidence": [
-        "server/cached-payload.test.mjs"
+        "server/work-amo-block-verifier-payload.test.mjs",
+        "scripts/backfill-proof-indexer.mjs"
       ]
     },
     {
       "targets": [
+        "activity",
         "boost",
         "browser",
         "code",
+        "computer",
         "desktop",
         "dns",
+        "files",
         "growth",
         "id",
         "inception",
@@ -75,18 +53,25 @@
         "jobs",
         "landing",
         "liquidity",
+        "local-signing",
+        "mail",
+        "marketplace",
         "nft",
+        "notifications",
         "pages",
         "pay",
         "permission",
         "publish",
-        "files",
-        "notifications"
+        "search",
+        "token",
+        "wallet",
+        "work"
       ],
       "disposition": "compatible",
-      "reason": "These surfaces and lanes do not read through cachedPayload and their code is unchanged. Entries that other code keeps in the shared response cache are never removed by the new limit, which a test pins.",
+      "reason": "The route is internal and only the indexer calls it. No public route, page, signing path or client code changes; surfaces keep reading the same indexed state.",
       "evidence": [
-        "server/cached-payload.test.mjs"
+        "server/work-amo-block-verifier-payload.test.mjs",
+        "scripts/check-work-floor-display-live.mjs"
       ]
     }
   ]
