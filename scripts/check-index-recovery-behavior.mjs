@@ -55212,9 +55212,10 @@ check("exact dropped market misses are terminal without loading broad history", 
       .length,
     2,
   );
+  assert.ok(apiSource.includes("confirmedRecoveryTransactionsForRequest"));
   assert.ok(
     apiSource.indexOf("proofIndexTokenMarketHistoryOverlayPayload") <
-      apiSource.indexOf("confirmedTransactionsForTxids"),
+      apiSource.indexOf("confirmedRecoveryTransactionsForRequest"),
   );
   const isTerminalTokenMarketHistoryPage = isolatedFunction(
     API_PATH,

@@ -1,11 +1,11 @@
 {
   "format": "pow-upgrade-impact-v1",
-  "upgrade": "summary-serve-while-refreshing",
-  "liveCheck": "scripts/check-summary-serve-while-refreshing-live.mjs",
+  "upgrade": "cached-payload-bounds",
+  "liveCheck": "scripts/check-cached-payload-bounds-live.mjs",
   "ciTests": [
     "scripts/check-upgrade-impact.test.mjs",
-    "server/summary-serve-while-refreshing.test.mjs",
-    "scripts/check-summary-serve-while-refreshing-live.test.mjs"
+    "server/cached-payload.test.mjs",
+    "scripts/check-cached-payload-bounds-live.test.mjs"
   ],
   "reviews": [
     {
@@ -13,26 +13,37 @@
         "api"
       ],
       "disposition": "affected",
-      "reason": "A non-fresh compact work-summary or marketplace-summary response may be answered again for up to 60 seconds from its build while one refresh runs, only when the request's own gate proves the same tip block and stored summary snapshot. The setting SUMMARY_SERVE_WHILE_REFRESHING_MAX_AGE_MS=0 restores the wait-for-build path. No route, gate, payload or fresh read changes. Separately, and whatever the setting, a reader arriving while one of these two responses is being rebuilt joins that build instead of receiving the previous body as a HIT.",
+      "reason": "cachedPayload now removes its own lapsed entries, keeps at most CACHED_PAYLOAD_MAX_ENTRIES of them, waits CACHED_PAYLOAD_REFRESH_RETRY_MS before retrying a failed refresh, and no longer answers from a value past its stale window while that value is rebuilt. No route, payload or cache time changes. The three settings are declared beside RESPONSE_CACHE. One search request starts at most MAIL_RECOVERY_MAX_LOOKUPS_PER_REQUEST direct mail lookups by transaction id and as many by address. One pending WORK market recovery reads the mempool for at most PENDING_WORK_MARKET_MAX_ADDRESS_LOOKUPS distinct addresses. When the pending WORK market recovery wait gives up, its page reads are aborted and no further Core read starts. Two patterns in scripts/check-live-data-contract.mjs now expect the cancel argument on the same two calls. One request runs that recovery once and shares the result among its readers; nothing is kept across requests. A request looks up at most RECOVERY_CONFIRMED_TXID_LOOKUPS_PER_REQUEST of the transaction ids it names as confirmed transactions, once, shared by its token-history and live WORK reads. The ordering assertion in scripts/check-index-recovery-behavior.mjs names the new lookup and also requires it to be present. Callers of the live WORK scan with the same inputs share a scan that is in flight, each with its own wait, and the readers of one request use one scan. Merged with main after the summary serve-while-refreshing change (#167); the two changes edit separate functions of server/proof-api.mjs and both test suites pass together.",
       "evidence": [
-        "server/summary-serve-while-refreshing.test.mjs",
-        "server/summary-serve-while-refreshing.mjs",
+        "server/cached-payload.test.mjs",
         "server/proof-api.mjs"
       ]
     },
     {
       "targets": [
-        "work",
-        "marketplace",
-        "computer",
-        "token",
-        "wallet"
+        "activity",
+        "mail",
+        "search",
+        "computer"
       ],
       "disposition": "affected",
-      "reason": "Surfaces rendered by src/App.tsx that poll the compact summaries receive the same response contract sooner. An answer can be up to 60 seconds old on the same verified tip, where it was 15 before; it is never from an earlier block, a replaced snapshot or a last-good build. No client code changes, and fresh reads used before writes are unchanged. A reader that used to receive an older answer at once during a rebuild now waits for the rebuilt one, or receives its failure.",
+      "reason": "Log and activity searches by address or transaction id, and mail history hydration, read mail activity through this cache. Answers are the same; a search for an entry removed by the limit, or older than 24 hours, waits for a new lookup instead of receiving the old value. A request naming more than eight transaction ids or eight addresses has only the first eight of each looked up directly; the first-party search sends one.",
       "evidence": [
-        "server/summary-serve-while-refreshing.test.mjs",
-        "scripts/check-summary-serve-while-refreshing-live.test.mjs"
+        "server/cached-payload.test.mjs",
+        "scripts/check-cached-payload-bounds-live.test.mjs"
+      ]
+    },
+    {
+      "targets": [
+        "work",
+        "token",
+        "wallet",
+        "marketplace"
+      ],
+      "disposition": "affected",
+      "reason": "Token and Log reads that name addresses run the pending WORK market recovery. First-party reads name one address and are unchanged. A request naming more than eight distinct addresses has pending WORK market records read for the first eight only; confirmed history and balances do not use this path.",
+      "evidence": [
+        "server/cached-payload.test.mjs"
       ]
     },
     {
@@ -45,14 +56,13 @@
         "compatibility"
       ],
       "disposition": "compatible",
-      "reason": "No encoding, scan, replay, schema, stored format or accounting figure changes. A reorg or new block changes the gate's block hash, which ends reuse at once. Signing and write admission use fresh reads, which never reach this path. Rollback is the setting or the previous proof-api.mjs.",
+      "reason": "No encoding, scan, replay, schema, stored format or accounting figure changes. The cache holds display lookups only and is never used for signing or write admission. Rollback is the previous proof-api.mjs.",
       "evidence": [
-        "server/summary-serve-while-refreshing.test.mjs"
+        "server/cached-payload.test.mjs"
       ]
     },
     {
       "targets": [
-        "activity",
         "boost",
         "browser",
         "code",
@@ -70,15 +80,13 @@
         "pay",
         "permission",
         "publish",
-        "search",
         "files",
-        "mail",
         "notifications"
       ],
       "disposition": "compatible",
-      "reason": "These surfaces and lanes do not request the compact WORK or Marketplace summary routes and their code is unchanged. Every other route passes no gate to the cache function and keeps its existing behaviour, which the route-shape test pins.",
+      "reason": "These surfaces and lanes do not read through cachedPayload and their code is unchanged. Entries that other code keeps in the shared response cache are never removed by the new limit, which a test pins.",
       "evidence": [
-        "server/summary-serve-while-refreshing.test.mjs"
+        "server/cached-payload.test.mjs"
       ]
     }
   ]
