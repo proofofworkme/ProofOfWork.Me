@@ -970,6 +970,12 @@ The rule lives in `server/summary-serve-while-refreshing.mjs` and is covered by
 16 seconds and requires a second answer on the same tip without a rebuild wait;
 it fails until the API is installed.
 
+The installed API has no such file yet, so the node's one-file update lists it as
+create-only. It is created first, which restarts nothing, and the `proof-api.mjs`
+merge that imports it follows. Listing it changes the update tool's hash, so
+rollback commands kept for earlier installs need the new hash before use. Rolling
+the API back leaves the file in place, unused.
+
 The same change closes a gap in `cachedJsonResponse`. While a rebuild was in
 flight, the function kept the previous body beside it and marked it current, so
 another reader of that key received it as a `HIT`, whatever its age and with no
