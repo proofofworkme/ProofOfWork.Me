@@ -1520,6 +1520,28 @@ first visitor after thirty quiet minutes still waits about seven seconds for
 the read itself, and one visit in each ten minutes starts a refresh on the
 node, which holds up other address reads while it runs.
 
+## Publication forecast for the 0b476bf0869e rollback pair — 2026-12-27
+
+The live pair is release `0b476bf0869e-20261226T214953Z` over rollback
+`835bd2326e2c-20261222T202214Z`. The next publication carries the app
+runner change that keeps wallet extensions out of running apps in Pages, Browser
+and Computer. In the ordinary rotation it retires the outgoing rollback's archive
+group (`proofofwork-ui-release-835bd2326e2c-20261222T202214Z.tgz` with its
+`.sha256` and `.provenance`) and the rollback root
+`proofofwork-www-pre-0b476bf0869e-20261226T214953Z`. This candidate adds
+exactly this ordered pair to `deploy/audit30/ui-storage.py` and
+`deploy/publish/publication_admission.py`. The successor storage writer SHA-256
+is `d72caa543b76876c9462f64b48bfd1961136e7047ed1925a9bd2bbaf72799af6`;
+`deploy/audit30/ui-release-policy.py` admits it and keeps every historical
+writer hash. The admission reader is now 16,372 bytes, 12 below its 16,384-byte
+bound, so the pair after this one does not fit until that file is shortened.
+
+The four retired paths are disjoint from the preserved groups, and a forecast
+that names a preserved path, the reversed pair or any later pair is refused.
+This is not installation or deletion authority: the installed retention package
+must be upgraded first, which uses the 24th of 64 chain places, and the
+retirement needs an owner decision at action time.
+
 ## Publication forecast for the 835bd2326e2c rollback pair — 2026-12-25
 
 The live pair is release `835bd2326e2c-20261222T202214Z` over rollback
