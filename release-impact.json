@@ -13,11 +13,13 @@
         "indexer"
       ],
       "disposition": "affected",
-      "reason": "The internal block verifier answer carries the block transition once, as workAmoV5BlockTransition, instead of also spreading it at the top level. The indexer already selects that field, so it receives the same transition from about half the bytes. The refusals for an incomplete or different block are unchanged.",
+      "reason": "The internal block verifier answer carries the block transition once, as workAmoV5BlockTransition, instead of also spreading it at the top level. The indexer already selects that field, so it receives the same transition from about half the bytes. The refusals for an incomplete or different block are unchanged. Merged with main after the summary serve-while-refreshing (#167) and cached payload bounds (#168) changes; they edit other functions of server/proof-api.mjs and the three test suites pass together.",
       "evidence": [
         "server/work-amo-block-verifier-payload.test.mjs",
         "server/proof-api.mjs",
-        "scripts/backfill-proof-indexer.mjs"
+        "scripts/backfill-proof-indexer.mjs",
+        "server/cached-payload.test.mjs",
+        "server/summary-serve-while-refreshing.test.mjs"
       ]
     },
     {

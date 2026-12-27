@@ -660,6 +660,13 @@ const MAIL_INDEXED_RECENT_TX_PAGES = Number(
   process.env.MAIL_INDEXED_RECENT_TX_PAGES ??
     Math.max(2, Math.min(MAIL_ADDRESS_TX_PAGES, 4)),
 );
+// One Log or activity search starts at most this many direct mail lookups by
+// transaction id, and as many again by address. The first-party search sends
+// one value. An unreadable setting falls back to the default.
+const MAIL_RECOVERY_MAX_LOOKUPS_PER_REQUEST = (() => {
+  const value = Number(process.env.MAIL_RECOVERY_MAX_LOOKUPS_PER_REQUEST ?? 8);
+  return Number.isSafeInteger(value) && value > 0 ? value : 8;
+})();
 const MAIL_BODY_REPAIR_MAX_TXS = Number(
   process.env.MAIL_BODY_REPAIR_MAX_TXS ?? 12,
 );
@@ -1068,6 +1075,22 @@ const PENDING_TOKEN_TRANSACTION_CACHE_MAX_SIZE = Number(
 const PENDING_ADDRESS_MEMPOOL_RECOVERY_MAX_TXS = Number(
   process.env.PENDING_ADDRESS_MEMPOOL_RECOVERY_MAX_TXS ?? 25,
 );
+// One pending WORK market recovery reads the mempool for at most this many
+// distinct addresses. First-party reads name one. An unreadable setting falls
+// back to the default.
+const PENDING_WORK_MARKET_MAX_ADDRESS_LOOKUPS = (() => {
+  const value = Number(process.env.PENDING_WORK_MARKET_MAX_ADDRESS_LOOKUPS ?? 8);
+  return Number.isSafeInteger(value) && value > 0 ? value : 8;
+})();
+// One request looks up at most this many of the transaction ids it names as
+// confirmed transactions. First-party searches name one. An unreadable setting
+// falls back to the default.
+const RECOVERY_CONFIRMED_TXID_LOOKUPS_PER_REQUEST = (() => {
+  const value = Number(
+    process.env.RECOVERY_CONFIRMED_TXID_LOOKUPS_PER_REQUEST ?? 25,
+  );
+  return Number.isSafeInteger(value) && value > 0 ? value : 25;
+})();
 const PENDING_WORK_MARKET_READ_RECOVERY_WAIT_MS = Number(
   process.env.PENDING_WORK_MARKET_READ_RECOVERY_WAIT_MS ?? 2_500,
 );
@@ -1735,6 +1758,18 @@ const BACKGROUND_PAYLOAD_REFRESHES = new Set();
 const BACKGROUND_TOKEN_REFRESHES = new Set();
 const BACKGROUND_REFRESH_LAST_STARTED = new Map();
 const RESPONSE_CACHE = new Map();
+// cachedPayload keeps at most this many of its own entries, waits this long
+// before retrying a refresh that failed, and looks for lapsed entries at most
+// this often. An unreadable setting falls back to the default.
+const CACHED_PAYLOAD_MAX_ENTRIES = (() => {
+  const value = Number(process.env.CACHED_PAYLOAD_MAX_ENTRIES ?? 1_000);
+  return Number.isSafeInteger(value) && value > 0 ? value : 1_000;
+})();
+const CACHED_PAYLOAD_REFRESH_RETRY_MS = (() => {
+  const value = Number(process.env.CACHED_PAYLOAD_REFRESH_RETRY_MS ?? 15_000);
+  return Number.isSafeInteger(value) && value >= 0 ? value : 15_000;
+})();
+const CACHED_PAYLOAD_SWEEP_INTERVAL_MS = 60_000;
 const EXACT_TIP_TOKEN_CACHE = new Map();
 const WALLET_SCOPED_TOKEN_CACHE = new Map();
 const WALLET_SCOPED_TOKEN_IN_FLIGHT = new Map();
@@ -1981,6 +2016,44 @@ async function hydratePersistedJsonCache(jsonKey, staleMs) {
   });
 }
 
+// Keys that cachedPayload created, oldest build first. Only these entries are
+// ever removed by its limit; every other RESPONSE_CACHE entry is left alone.
+const CACHED_PAYLOAD_KEYS = new Set();
+let cachedPayloadSweptAtMs = 0;
+
+function trackCachedPayloadKey(cacheKey, now) {
+  CACHED_PAYLOAD_KEYS.delete(cacheKey);
+  CACHED_PAYLOAD_KEYS.add(cacheKey);
+  const overLimit = CACHED_PAYLOAD_KEYS.size > CACHED_PAYLOAD_MAX_ENTRIES;
+  if (
+    !overLimit &&
+    now >= cachedPayloadSweptAtMs &&
+    now - cachedPayloadSweptAtMs < CACHED_PAYLOAD_SWEEP_INTERVAL_MS
+  ) {
+    return;
+  }
+  cachedPayloadSweptAtMs = now;
+  // First drop what can no longer be served: past its stale window, or
+  // already removed by another path. A build in flight is never dropped.
+  for (const key of CACHED_PAYLOAD_KEYS) {
+    const entry = RESPONSE_CACHE.get(key);
+    if (!entry) {
+      CACHED_PAYLOAD_KEYS.delete(key);
+    } else if (!entry.promise && !(now < entry.staleUntil)) {
+      RESPONSE_CACHE.delete(key);
+      CACHED_PAYLOAD_KEYS.delete(key);
+    }
+  }
+  // Then, if still over the limit, drop the oldest settled entries. Losing
+  // one only means its next reader waits for a new build.
+  for (const key of CACHED_PAYLOAD_KEYS) {
+    if (CACHED_PAYLOAD_KEYS.size <= CACHED_PAYLOAD_MAX_ENTRIES) break;
+    if (key === cacheKey || RESPONSE_CACHE.get(key)?.promise) continue;
+    RESPONSE_CACHE.delete(key);
+    CACHED_PAYLOAD_KEYS.delete(key);
+  }
+}
+
 async function cachedPayload(
   cacheKey,
   producer,
@@ -1994,7 +2067,10 @@ async function cachedPayload(
   }
 
   if (cached?.payload && now < cached.staleUntil) {
-    if (!cached.promise) {
+    // After a failed refresh the retained value is served without another
+    // attempt until the retry time, so a failing source is not called once
+    // per request.
+    if (!cached.promise && !(now < cached.retryAfterMs)) {
       cached.promise = producer()
         .then((payload) => {
           RESPONSE_CACHE.set(cacheKey, {
@@ -2002,12 +2078,16 @@ async function cachedPayload(
             payload,
             staleUntil: Date.now() + staleMs,
           });
+          if (CACHED_PAYLOAD_KEYS.delete(cacheKey)) {
+            CACHED_PAYLOAD_KEYS.add(cacheKey);
+          }
           return payload;
         })
         .catch((error) => {
           RESPONSE_CACHE.set(cacheKey, {
             ...cached,
             promise: null,
+            retryAfterMs: Date.now() + CACHED_PAYLOAD_REFRESH_RETRY_MS,
           });
           console.error(`Cache refresh failed for ${cacheKey}:`, error);
           return cached.payload;
@@ -2032,14 +2112,18 @@ async function cachedPayload(
     })
     .catch((error) => {
       RESPONSE_CACHE.delete(cacheKey);
+      CACHED_PAYLOAD_KEYS.delete(cacheKey);
       throw error;
     });
+  // Any previous value here is already past its stale window, so it is not
+  // kept beside the build: readers arriving meanwhile join the build instead
+  // of receiving that value as current.
   RESPONSE_CACHE.set(cacheKey, {
     expiresAt: now + ttlMs,
-    payload: cached?.payload,
     promise,
     staleUntil: now + staleMs,
   });
+  trackCachedPayloadKey(cacheKey, now);
   return promise;
 }
 
@@ -15439,15 +15523,24 @@ async function hydrateCanonicalAddressHistoryTransaction(
   return transaction;
 }
 
-async function fetchAddressTransactionsPageFromBase(baseUrl, address, path) {
+async function fetchAddressTransactionsPageFromBase(
+  baseUrl,
+  address,
+  path,
+  cancelSignal = null,
+) {
   const timeoutMs = String(baseUrl).startsWith("https://")
     ? ADDRESS_EXTERNAL_FETCH_TIMEOUT_MS
     : ADDRESS_PAGE_FETCH_TIMEOUT_MS;
   const url = `${baseUrl}/api/address/${address}/${path}`;
+  // A caller's cancel signal ends a first-party page read at once. The
+  // external reader keeps only its own timeout.
   const transactions = String(baseUrl).startsWith("https://")
     ? await fetchJsonViaHttps(url, timeoutMs)
     : await fetchJson(url, {
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: cancelSignal
+          ? AbortSignal.any([cancelSignal, AbortSignal.timeout(timeoutMs)])
+          : AbortSignal.timeout(timeoutMs),
       });
   return Array.isArray(transactions) ? transactions : [];
 }
@@ -15474,16 +15567,28 @@ async function fetchAddressMempoolTransactions(address, network, options = {}) {
   const [pages, coreRecoveredTransactions] = await Promise.all([
     Promise.allSettled(
       bases.map((baseUrl) =>
-        fetchAddressTransactionsPageFromBase(baseUrl, address, "txs/mempool"),
+        fetchAddressTransactionsPageFromBase(
+          baseUrl,
+          address,
+          "txs/mempool",
+          options.signal ?? null,
+        ),
       ),
     ),
-    fetchAddressMempoolTransactionsFromCore(address, network).catch((error) => {
+    fetchAddressMempoolTransactionsFromCore(
+      address,
+      network,
+      options.signal ?? null,
+    ).catch((error) => {
       console.error(
         `Core-backed address mempool recovery failed for ${address}: ${errorSummary(error)}`,
       );
       return [];
     }),
   ]);
+  if (options.signal?.aborted) {
+    return [];
+  }
 
   const transactions = dedupeTransactions(
     [
@@ -16374,7 +16479,12 @@ async function fetchAddressMempoolTxidsFromElectrum(address, network) {
   ];
 }
 
-async function fetchPendingTransactionsFromCoreTxids(txids, network, maxTxs) {
+async function fetchPendingTransactionsFromCoreTxids(
+  txids,
+  network,
+  maxTxs,
+  cancelSignal = null,
+) {
   const uniqueTxids = [...new Set(Array.isArray(txids) ? txids : [])]
     .map((txid) => String(txid ?? "").trim().toLowerCase())
     .filter((txid) => /^[0-9a-f]{64}$/u.test(txid))
@@ -16387,6 +16497,11 @@ async function fetchPendingTransactionsFromCoreTxids(txids, network, maxTxs) {
     uniqueTxids,
     Math.min(4, Math.max(1, TX_FETCH_CONCURRENCY)),
     async (txid) => {
+      // A read already sent to Core runs to its end; a cancelled caller only
+      // stops further reads from starting.
+      if (cancelSignal?.aborted) {
+        return null;
+      }
       try {
         const tx = await fetchTransactionFromBitcoinRpc(txid, network, {
           bypassCache: true,
@@ -16414,7 +16529,14 @@ async function fetchPendingTransactionsFromCoreTxids(txids, network, maxTxs) {
   return txs.filter(Boolean);
 }
 
-async function fetchAddressMempoolTransactionsFromCore(address, network) {
+async function fetchAddressMempoolTransactionsFromCore(
+  address,
+  network,
+  cancelSignal = null,
+) {
+  if (cancelSignal?.aborted) {
+    return [];
+  }
   let txids = [];
   try {
     txids = await fetchAddressMempoolTxidsFromElectrum(address, network);
@@ -16424,10 +16546,14 @@ async function fetchAddressMempoolTransactionsFromCore(address, network) {
     );
     return [];
   }
+  if (cancelSignal?.aborted) {
+    return [];
+  }
   return fetchPendingTransactionsFromCoreTxids(
     txids,
     network,
     PENDING_ADDRESS_MEMPOOL_RECOVERY_MAX_TXS,
+    cancelSignal,
   );
 }
 
@@ -26772,16 +26898,33 @@ async function pendingExpandedLiquidityForTransactions(network, txs) {
   }
 }
 
+// Runs one pending WORK market read under the recovery wait. When the wait
+// gives up, or the read ends, its signal is aborted so that reads not yet
+// started never start and first-party page reads end.
+function pendingWorkMarketReadWithinWait(read) {
+  const cancellation = new AbortController();
+  return payloadWithFallbackAfterMs(
+    read(cancellation.signal),
+    null,
+    PENDING_WORK_MARKET_READ_RECOVERY_WAIT_MS,
+  ).finally(() => cancellation.abort());
+}
+
 async function pendingWorkMarketPayloadFromTxids(
   network,
   txids,
   recoveryAddresses = [],
+  cancelSignal = null,
 ) {
   const txs = await fetchPendingTransactionsFromCoreTxids(
     txids,
     network,
     PENDING_ADDRESS_MEMPOOL_RECOVERY_MAX_TXS,
+    cancelSignal,
   );
+  if (cancelSignal?.aborted) {
+    return null;
+  }
   return pendingWorkMarketPayloadFromTransactions(
     network,
     txs,
@@ -26793,6 +26936,7 @@ async function pendingWorkMarketPayloadFromTxids(
 async function pendingWorkMarketPayloadForAddresses(
   network,
   recoveryAddresses,
+  cancelSignal = null,
 ) {
   if (
     network !== "livenet" ||
@@ -26801,10 +26945,15 @@ async function pendingWorkMarketPayloadForAddresses(
   ) {
     return null;
   }
+  // Addresses beyond the limit are not read; matching below still receives
+  // every requested address.
+  const lookupAddresses = [...new Set(recoveryAddresses)]
+    .slice(0, PENDING_WORK_MARKET_MAX_ADDRESS_LOOKUPS);
   const txGroups = await Promise.all(
-    recoveryAddresses.map((address) =>
+    lookupAddresses.map((address) =>
       fetchAddressMempoolTransactions(address, network, {
         includeExternal: false,
+        signal: cancelSignal,
       }).catch((error) => {
         console.error(
           `Pending WORK market address recovery failed for ${address}: ${errorSummary(error)}`,
@@ -26813,6 +26962,9 @@ async function pendingWorkMarketPayloadForAddresses(
       }),
     ),
   );
+  if (cancelSignal?.aborted) {
+    return null;
+  }
   return pendingWorkMarketPayloadFromTransactions(
     network,
     txGroups.flat(),
@@ -26820,6 +26972,8 @@ async function pendingWorkMarketPayloadForAddresses(
     await pendingExpandedLiquidityForTransactions(network, txGroups.flat()),
   );
 }
+
+const PENDING_WORK_MARKET_SEARCH_RECOVERIES = new WeakMap();
 
 async function pendingWorkMarketPayloadForSearch(
   network,
@@ -26831,20 +26985,47 @@ async function pendingWorkMarketPayloadForSearch(
     recoveryAddresses.length > 0
       ? recoveryAddresses
       : pendingWorkMarketAddressesFromSearch(searchParams, network);
+  // One request passes the same parameters object to every reader, so the
+  // recovery runs once per request and set of addresses and its result,
+  // including a wait that gave up, is shared. Nothing is kept across requests.
+  const shared =
+    searchParams !== null && typeof searchParams === "object"
+      ? PENDING_WORK_MARKET_SEARCH_RECOVERIES.get(searchParams) ??
+        PENDING_WORK_MARKET_SEARCH_RECOVERIES
+          .set(searchParams, new Map())
+          .get(searchParams)
+      : null;
+  const sharedKey = `${network}|${[...addresses].sort().join(",")}`;
+  if (shared?.has(sharedKey)) {
+    return shared.get(sharedKey);
+  }
+  const recovery = pendingWorkMarketPayloadForSearchOnce(
+    network,
+    txids,
+    addresses,
+  );
+  shared?.set(sharedKey, recovery);
+  return recovery;
+}
+
+async function pendingWorkMarketPayloadForSearchOnce(network, txids, addresses) {
   const [txidPayload, addressPayload] = await Promise.all([
     txids.length > 0
-      ? payloadWithFallbackAfterMs(
-          pendingWorkMarketPayloadFromTxids(network, txids, addresses),
-          null,
-          PENDING_WORK_MARKET_READ_RECOVERY_WAIT_MS,
-        )
+      ? pendingWorkMarketReadWithinWait((cancelSignal) =>
+          pendingWorkMarketPayloadFromTxids(
+            network,
+            txids,
+            addresses,
+            cancelSignal,
+          ))
       : null,
     addresses.length > 0
-      ? payloadWithFallbackAfterMs(
-          pendingWorkMarketPayloadForAddresses(network, addresses),
-          null,
-          PENDING_WORK_MARKET_READ_RECOVERY_WAIT_MS,
-        )
+      ? pendingWorkMarketReadWithinWait((cancelSignal) =>
+          pendingWorkMarketPayloadForAddresses(
+            network,
+            addresses,
+            cancelSignal,
+          ))
       : null,
   ]);
   if (!txidPayload && !addressPayload) {
@@ -26921,11 +27102,12 @@ async function tokenPayloadWithPendingAddressWorkMarketOverlay(
   ) {
     return payload;
   }
-  const overlay = await payloadWithFallbackAfterMs(
-    pendingWorkMarketPayloadForAddresses(network, recoveryAddresses),
-    null,
-    PENDING_WORK_MARKET_READ_RECOVERY_WAIT_MS,
-  );
+  const overlay = await pendingWorkMarketReadWithinWait((cancelSignal) =>
+    pendingWorkMarketPayloadForAddresses(
+      network,
+      recoveryAddresses,
+      cancelSignal,
+    ));
   return tokenPayloadWithPendingWorkMarketOverlay(payload, overlay);
 }
 
@@ -43083,6 +43265,34 @@ async function confirmedTransactionsForTxids(txids, network, maxTxs) {
   return txs.filter(Boolean);
 }
 
+const RECOVERY_CONFIRMED_REQUEST_LOOKUPS = new WeakMap();
+
+// The confirmed transactions among the ids a request names, limited to
+// RECOVERY_CONFIRMED_TXID_LOOKUPS_PER_REQUEST. Readers of one request pass its
+// parameters object as `request` and share one lookup, so an id that does not
+// resolve is not tried again within the request. Nothing is kept across
+// requests. Callers must not change the returned array.
+function confirmedRecoveryTransactionsForRequest(txids, network, request = null) {
+  const lookupTxids = [...new Set(Array.isArray(txids) ? txids : [])]
+    .slice(0, RECOVERY_CONFIRMED_TXID_LOOKUPS_PER_REQUEST);
+  const shared =
+    request !== null && typeof request === "object"
+      ? RECOVERY_CONFIRMED_REQUEST_LOOKUPS.get(request) ??
+        RECOVERY_CONFIRMED_REQUEST_LOOKUPS.set(request, new Map()).get(request)
+      : null;
+  const sharedKey = `${network}|${[...lookupTxids].sort().join(",")}`;
+  if (shared?.has(sharedKey)) {
+    return shared.get(sharedKey);
+  }
+  const lookup = confirmedTransactionsForTxids(
+    lookupTxids,
+    network,
+    lookupTxids.length,
+  );
+  shared?.set(sharedKey, lookup);
+  return lookup;
+}
+
 async function quickConfirmedTransactionsForTxids(
   txids,
   network,
@@ -43320,10 +43530,10 @@ async function liveWorkTokenState(network, cachedWorkTokenState, options = {}) {
       network,
       maxPendingConfirmationTxs,
     ),
-    confirmedTransactionsForTxids(
+    confirmedRecoveryTransactionsForRequest(
       recoveryTxids,
       network,
-      Math.max(0, recoveryTxids.length),
+      options.recoveryRequest ?? null,
     ),
   ]);
 
@@ -43679,6 +43889,31 @@ async function liveWorkTokenState(network, cachedWorkTokenState, options = {}) {
   return nextState;
 }
 
+const LIVE_WORK_SCANS_IN_FLIGHT = new Map();
+const LIVE_WORK_REQUEST_SCANS = new WeakMap();
+const LIVE_WORK_SCAN_NO_RESULT = Symbol("live-work-scan-no-result");
+
+// Every input liveWorkTokenState reads from its options, apart from the state
+// it starts from. Two scans with the same key do the same work.
+function liveWorkScanKey(network, options = {}) {
+  const list = (values) =>
+    [...new Set(Array.isArray(values) ? values : [])].sort().join(",");
+  return [
+    network,
+    list(options.recoveryAddresses),
+    list(options.recoveryTxids),
+    options.recoverClosedSales !== false ? "sales" : "no-sales",
+    options.recoverClosedSalesOnly === true ? "sales-only" : "full",
+  ].join("|");
+}
+
+// The live WORK scan writes the shared WORK state as it goes and outlives the
+// wait of the caller that started it. So a caller whose inputs match a scan
+// already running waits on that scan, each with its own wait, and the readers
+// of one request (options.recoveryRequest) use one scan even after it has
+// ended. Once a request's wait on its scan has given up, its later readers do
+// not wait on it again. Nothing is kept once the scan has ended and the
+// request is gone.
 async function liveWorkTokenStateWithFallbackAfterMs(
   network,
   cachedWorkTokenState,
@@ -43686,11 +43921,53 @@ async function liveWorkTokenStateWithFallbackAfterMs(
   options = {},
 ) {
   const fallback = workTokenStateWithMintSupplyCounters(cachedWorkTokenState);
-  return payloadWithFallbackAfterMs(
-    liveWorkTokenState(network, fallback, options),
-    fallback,
+  const key = liveWorkScanKey(network, options);
+  const request =
+    options.recoveryRequest !== null &&
+    typeof options.recoveryRequest === "object"
+      ? options.recoveryRequest
+      : null;
+  const requestScans = request
+    ? LIVE_WORK_REQUEST_SCANS.get(request) ??
+      LIVE_WORK_REQUEST_SCANS.set(request, new Map()).get(request)
+    : null;
+  let entry = requestScans?.get(key) ?? null;
+  let startedHere = false;
+  if (!entry) {
+    let scan = LIVE_WORK_SCANS_IN_FLIGHT.get(key);
+    if (!scan) {
+      startedHere = true;
+      scan = liveWorkTokenState(network, fallback, options);
+      LIVE_WORK_SCANS_IN_FLIGHT.set(key, scan);
+    }
+    entry = { gaveUp: false, scan, settled: false };
+    const settle = () => {
+      entry.settled = true;
+      if (LIVE_WORK_SCANS_IN_FLIGHT.get(key) === entry.scan) {
+        LIVE_WORK_SCANS_IN_FLIGHT.delete(key);
+      }
+    };
+    scan.then(settle, settle);
+    requestScans?.set(key, entry);
+  } else if (entry.gaveUp && !entry.settled) {
+    return fallback;
+  }
+  const result = await payloadWithFallbackAfterMs(
+    entry.scan,
+    LIVE_WORK_SCAN_NO_RESULT,
     timeoutMs,
   );
+  if (result === LIVE_WORK_SCAN_NO_RESULT) {
+    if (!entry.settled) {
+      entry.gaveUp = true;
+    }
+    return fallback;
+  }
+  // A scan another caller started began from that caller's state.
+  if (!startedHere && tokenPayloadLooksWorse(result, fallback)) {
+    return fallback;
+  }
+  return result;
 }
 
 function liveWorkReadWaitMs(options = {}) {
@@ -45101,6 +45378,7 @@ async function tokenPayloadForRead(
           recoverClosedSalesOnly: options.recoverWorkSalesOnly === true,
           recoveryAddresses: options.recoveryAddresses,
           recoveryTxids: options.recoveryTxids,
+          recoveryRequest: options.recoveryRequest,
         };
         // The scan outlives its wait, so a public read does not start one.
         payload = options.skipLiveWork === true
@@ -45140,6 +45418,7 @@ async function tokenPayloadForRead(
       recoverClosedSalesOnly: options.recoverWorkSalesOnly === true,
       recoveryAddresses: options.recoveryAddresses,
       recoveryTxids: options.recoveryTxids,
+      recoveryRequest: options.recoveryRequest,
     };
     payload = options.skipLiveWork === true
       ? workTokenStateWithMintSupplyCounters(payload)
@@ -60968,11 +61247,14 @@ async function recoveredMailActivityItemsForHistorySearch(
     return [];
   }
 
-  const recoveryTxids = recoveryTxidsFromSearchParams(searchParams);
+  // Values beyond the limit are not looked up here; the rest of the search
+  // still runs over the indexed history.
+  const recoveryTxids = recoveryTxidsFromSearchParams(searchParams)
+    .slice(0, MAIL_RECOVERY_MAX_LOOKUPS_PER_REQUEST);
   const recoveryAddresses = recoveryAddressesFromSearchParams(
     searchParams,
     network,
-  );
+  ).slice(0, MAIL_RECOVERY_MAX_LOOKUPS_PER_REQUEST);
   if (recoveryTxids.length === 0 && recoveryAddresses.length === 0) {
     return [];
   }
@@ -62004,10 +62286,10 @@ async function tokenHistoryPayload(network, tokenScope, kind, searchParams, fres
     recoveryTxids.length > 0 &&
     network === "livenet"
   ) {
-    const recoveryTxs = await confirmedTransactionsForTxids(
+    const recoveryTxs = await confirmedRecoveryTransactionsForRequest(
       recoveryTxids,
       network,
-      recoveryTxids.length,
+      searchParams,
     );
     let recoveredPayload = await recoveredBondTokenPayloadFromTransactions(
       network,
@@ -62056,10 +62338,10 @@ async function tokenHistoryPayload(network, tokenScope, kind, searchParams, fres
     network === "livenet" &&
     (safeKind === "transfers" || safeKind === "invalidEvents")
   ) {
-    const recoveryTxs = await confirmedTransactionsForTxids(
+    const recoveryTxs = await confirmedRecoveryTransactionsForRequest(
       recoveryTxids,
       network,
-      recoveryTxids.length,
+      searchParams,
     );
     const recoveredTransfers = workTransfersFromTransactions(
       recoveryTxs,
@@ -62107,10 +62389,10 @@ async function tokenHistoryPayload(network, tokenScope, kind, searchParams, fres
     network === "livenet" &&
     safeKind === "invalidEvents"
   ) {
-    const recoveryTxs = await confirmedTransactionsForTxids(
+    const recoveryTxs = await confirmedRecoveryTransactionsForRequest(
       recoveryTxids,
       network,
-      recoveryTxids.length,
+      searchParams,
     );
     const recoveredPayload = await recoveredWorkMarketPayloadFromTransactions(
       network,
@@ -62148,10 +62430,10 @@ async function tokenHistoryPayload(network, tokenScope, kind, searchParams, fres
     recoveryTxids.length > 0 &&
     network === "livenet"
   ) {
-    const recoveryTxs = await confirmedTransactionsForTxids(
+    const recoveryTxs = await confirmedRecoveryTransactionsForRequest(
       recoveryTxids,
       network,
-      recoveryTxids.length,
+      searchParams,
     );
     if (recoveryTxs.length > 0) {
       let recoveredPayload = {
@@ -62392,6 +62674,7 @@ async function tokenHistoryPayload(network, tokenScope, kind, searchParams, fres
     reconcileSpendable: false,
     recoveryAddresses,
     recoveryTxids,
+    recoveryRequest: searchParams,
     useLedgerSnapshot:
       (workBalanceHistoryKind && (queriedWorkHistory || freshWorkHolderHistory)) ||
       scopedWorkMarketHistory
@@ -62407,10 +62690,10 @@ async function tokenHistoryPayload(network, tokenScope, kind, searchParams, fres
   );
   if (workMarketHistoryKind) {
     if (scope === WORK_TOKEN_ID && recoveryTxids.length > 0) {
-      const recoveryTxs = await confirmedTransactionsForTxids(
+      const recoveryTxs = await confirmedRecoveryTransactionsForRequest(
         recoveryTxids,
         network,
-        recoveryTxids.length,
+        searchParams,
       );
       let recoveredPayload = workTokenStateWithRecoveredListingsFromTransactions(
         payload,

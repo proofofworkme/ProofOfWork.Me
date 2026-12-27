@@ -1055,10 +1055,10 @@ expectAll("pending WORK listing reads hydrate address misses from Core before re
   /const PENDING_ADDRESS_MEMPOOL_RECOVERY_MAX_TXS = Number/,
   /async function fetchAddressMempoolTxidsFromElectrum\([\s\S]*?blockchain\.scripthash\.get_history[\s\S]*?Number\(entry\?\.height\) <= 0/,
   /async function fetchPendingTransactionsFromCoreTxids\([\s\S]*?fetchTransactionFromBitcoinRpc\(txid, network, \{[\s\S]*?includeRawHex: true,[\s\S]*?requireCanonicalPrevouts: true/,
-  /async function fetchAddressMempoolTransactions\(address, network, options = \{\}\)[\s\S]*?fetchAddressMempoolTransactionsFromCore\(address, network\)[\s\S]*?\.\.\.coreRecoveredTransactions/,
+  /async function fetchAddressMempoolTransactions\(address, network, options = \{\}\)[\s\S]*?fetchAddressMempoolTransactionsFromCore\(\s*address,\s*network,\s*options\.signal \?\? null,\s*\)[\s\S]*?\.\.\.coreRecoveredTransactions/,
   /function pendingWorkMarketListingFromRecord\([\s\S]*?validateWorkAmoV8StaticAuthorization\(authorization\)[\s\S]*?tokenListingAnchorIsPresent\(vout, staticAuthorization\)/,
   /function pendingWorkMarketPayloadFromTransactions\([\s\S]*?tx\._powCanonicalRpcHydration === true[\s\S]*?pendingWorkVerifierStageRawTransaction\(tx, txid, network\)/,
-  /async function tokenPayloadWithPendingAddressWorkMarketOverlay\([\s\S]*?pendingWorkMarketPayloadForAddresses\(network, recoveryAddresses\)/,
+  /async function tokenPayloadWithPendingAddressWorkMarketOverlay\([\s\S]*?pendingWorkMarketPayloadForAddresses\(\s*network,\s*recoveryAddresses,\s*cancelSignal,\s*\)/,
 ]);
 expectAll("pending WORK listing visibility cannot be bypassed by indexed fast paths", server, [
   /async function walletScopedPayloadWithIndexedEnrichment\([\s\S]*?tokenPayloadWithPendingAddressWorkMarketOverlay\([\s\S]*?walletScopedPayloadUsesAuthoritativeOverlay/,

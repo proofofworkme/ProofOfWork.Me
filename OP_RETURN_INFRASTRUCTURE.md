@@ -791,6 +791,77 @@ health verified 31 of 31 archives. The wallet, ledger, mail and marketplace
 checks passed. The effect on slow queries and gate time-outs had not been
 measured when this was recorded.
 
+### Limits on the mail lookup cache (2026-12-26; drafted, not deployed)
+
+`cachedPayload` in `server/proof-api.mjs` holds mail activity for an address,
+for a transaction id and for the seeded ledger set, each with a 60-second cache
+time and a 24-hour stale window. The address and transaction id come from
+public Log and activity search requests. Reading the code and running the
+function with a controlled clock showed three weaknesses; none was observed on
+the node.
+
+- Entries were never removed, so each distinct address or transaction id
+  searched for stayed in memory until a restart. The function now tracks its
+  own keys, removes those past their stale window at most once a minute, and
+  keeps at most `CACHED_PAYLOAD_MAX_ENTRIES` (default 1,000) by removing the
+  oldest settled entries. A removed entry is rebuilt by its next reader.
+  Entries that other code keeps in the same cache are never removed by this.
+- A refresh that failed was started again by every request. The retained value
+  is now served without another attempt for
+  `CACHED_PAYLOAD_REFRESH_RETRY_MS` (default 15,000; zero restores the previous
+  behaviour).
+- While an entry older than its stale window was being rebuilt, other readers
+  received that old value as current. They now join the rebuild and receive
+  its result or its failure.
+
+Serving a value inside its 24-hour stale window while one refresh runs is
+unchanged, as are the three callers and their cache times. One Log or activity search
+now starts at most `MAIL_RECOVERY_MAX_LOOKUPS_PER_REQUEST` (default 8) direct
+mail lookups by transaction id and as many again by address; further values in
+the same request are not looked up, and the rest of the search still runs. The
+first-party search sends one value.
+
+The pending WORK market recovery reads the same request parameters. Its
+transaction lookups were already limited to 25 per request, but it read the
+mempool for every address named, all at once, and its 2.5-second wait returns
+without stopping those reads. One recovery now reads at most
+`PENDING_WORK_MARKET_MAX_ADDRESS_LOOKUPS` (default 8) distinct addresses;
+matching still receives every requested address, and first-party reads name
+one. When the 2.5-second wait gives up, the recovery is now cancelled: its
+first-party mempool page reads are aborted, no further Core transaction read
+starts, and no payload is assembled. A Core or Electrum read already sent runs
+to its end, at most four Core reads per address in flight. A recovery that
+finishes inside the wait is unchanged. A request ran this recovery up to
+twice, for listings and then for invalid events. It now runs once per request
+and set of addresses, and every reader in that request receives the one
+result; a wait that gave up is not tried again within the request. Nothing is
+kept from one request to the next.
+
+The fresh WORK token-history reads behind the same search looked up every
+transaction id the request named as a confirmed transaction, with no limit, and
+repeated the lookup up to about nine times in one search. An id that does not
+resolve is not cached, so each repeat asked the mempool service, Core and
+Electrum again. A request now looks up at most
+`RECOVERY_CONFIRMED_TXID_LOOKUPS_PER_REQUEST` (default 25) of the ids it names,
+once, and its token-history and live WORK reads share the result. The live
+WORK read applies the same limit when reached from other routes. Filtering
+still sees every id named.
+
+Three of those reads can each start the live WORK scan, which writes the
+shared WORK state as it goes and outlives the wait of the caller that started
+it; nothing joined two scans, in one search or between callers. A caller whose
+inputs match a scan already running (network, addresses, transaction ids and
+the two closed-sale flags) now waits on that scan with its own wait, and never
+receives a state worse than the one it brought. The readers of one request use
+one scan, including after it has ended, and once a request's wait on its scan
+has given up its later readers answer from their own state without waiting
+again. The scan is not cancelled, its waits are unchanged, and nothing is kept
+once the scan has ended and the request is gone.
+`server/cached-payload.test.mjs` covers the behaviour, and
+`scripts/check-cached-payload-bounds-live.mjs` is a smoke check that a Log
+search for a recent mail transaction answers twice with the same record; it
+cannot observe the entry limit or the retry wait.
+
 ### Display reads while a summary snapshot is being published (2026-12-21)
 
 A new block is committed to the index before its canonical summary snapshot is
