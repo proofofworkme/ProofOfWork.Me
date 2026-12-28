@@ -45933,6 +45933,15 @@ function rememberWalletScopedTokenPayload(cacheKey, payload, now = Date.now()) {
   ) {
     return payload;
   }
+  // Entries are kept in expiry order. Drop the ones no read can use any more:
+  // each can hold several megabytes, and a new block never reuses its old key.
+  WALLET_SCOPED_TOKEN_CACHE.delete(cacheKey);
+  for (const [key, cached] of WALLET_SCOPED_TOKEN_CACHE) {
+    if (cached.expiresAt > now) {
+      break;
+    }
+    WALLET_SCOPED_TOKEN_CACHE.delete(key);
+  }
   while (WALLET_SCOPED_TOKEN_CACHE.size >= WALLET_SCOPED_TOKEN_CACHE_MAX_ENTRIES) {
     const oldestKey = WALLET_SCOPED_TOKEN_CACHE.keys().next().value;
     if (!oldestKey) {

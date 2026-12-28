@@ -938,6 +938,29 @@ and release health are recorded once under "Shared token-state builds".
 `scripts/check-work-floor-display-live.mjs` passed at block 981259. The
 two-block case had not been observed in production when this was recorded.
 
+### Expired wallet replies leave the API's memory (2026-12-28; not installed)
+
+The API keeps each finished wallet credit reply (`wallet=1`) for 10 seconds, so
+that a repeated read does not rebuild it. An expired reply was removed only when
+the same key was read again. For a current read the key includes the block, so
+after a new block nothing asked for the old key, and the reply stayed until 300
+newer ones pushed it out.
+
+Storing a reply now first removes every expired one. How long a reply may be
+reused, the 300-entry limit, the key and all proof, Core and mempool checks are
+unchanged, so no answer changes. The last few replies stay until the next
+wallet read stores one.
+
+The large replies are about 6.6 MB of JSON. Replaying about 30 hours of API log
+entries up to 2026-12-28 12:44 UTC gave an estimate of 0.9 to 1.1 GB of held
+JSON, of which at most 28 MB could still be used. The log does not name wallets,
+so reply sizes stood in for them, and the size in memory was not measured on the
+node. This cache was not shown to cause the API's memory peaks.
+
+After an install, compare the API's memory over a full day.
+`server/wallet-scoped-token-cache.test.mjs` runs the two cache functions from
+`proof-api.mjs`. To roll back, restore the previous `proof-api.mjs`.
+
 ### Summary responses answered while one refresh runs (2026-12-26; installed 2026-12-27 UTC)
 
 The non-fresh `work-summary` and `marketplace-summary` responses are cached for
