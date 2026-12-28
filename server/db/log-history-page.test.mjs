@@ -15,7 +15,7 @@ const TIME = "2026-10-31T12:00:00.000Z";
 const GENESIS = Date.parse("2009-01-03T18:15:05.000Z");
 const plain = value => JSON.parse(JSON.stringify(value));
 
-function harness({ total = 27_145, ids, offset = 0, limit = 20, fallback = [], mutate, qualify, indexedAt = TIME } = {}) {
+function harness({ total = 27_145, confirmed = String(total), ids, offset = 0, limit = 20, fallback = [], mutate, qualify, indexedAt = TIME } = {}) {
   const selected = ids ?? Array.from({ length: Math.min(limit, Math.max(0, total - offset)) }, (_, i) => total - offset - i);
   const calls = { queries: [], canonical: [] };
   const pool = { async query(sql, params) {
@@ -25,7 +25,8 @@ function harness({ total = 27_145, ids, offset = 0, limit = 20, fallback = [], m
     assert.doesNotMatch(sql, /SELECT\s+e\.payload\s*[,\n]/u);
     assert.match(sql, /event_tx\.updated_at <= \$\d+::timestamptz/u);
     assert.match(sql, /date_trunc\('milliseconds', display_time\) DESC, txid DESC/u);
-    return { rows: [{ total_count: String(total), latest_event_block: 974041,
+    assert.match(sql, /count\(\*\) FILTER \(WHERE status = 'confirmed'\) AS confirmed_count/u);
+    return { rows: [{ total_count: String(total), confirmed_count: confirmed, latest_event_block: 974041,
       fallback_time_count: String(fallback.length), event_ids: selected.map(String) }] };
   } };
   const context = vm.createContext({
@@ -68,6 +69,16 @@ test("a 27k-event Log hydrates only the requested page and retains full snapshot
       assert.equal(h.calls.canonical[0].options.snapshotId, "snapshot");
       assert.equal(h.calls.canonical[0].options.includePending, false);
     }
+  }
+});
+
+test("a page reports its confirmed rows and refuses a missing or impossible confirmed count", async () => {
+  assert.equal((await harness().run()).confirmedCount, 27145);
+  assert.equal((await harness({ confirmed: "27136" }).run()).confirmedCount, 27136);
+  for (const confirmed of [undefined, null, "-1", "27146", "1.5", "many"]) {
+    const h = harness({ total: 27145, confirmed: confirmed === undefined ? null : confirmed });
+    await assert.rejects(h.run(), /no exact relational count/u);
+    assert.equal(h.calls.canonical.length, 0);
   }
 });
 

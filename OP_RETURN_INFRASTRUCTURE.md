@@ -3894,7 +3894,9 @@ The pending WORK stage clears and rewrites its governed pending events in one
 transaction on every verifier pass. A pending event written back under the same
 event key keeps the row id and creation time it had before the clear, so an
 unchanged pending set leaves the public Log fingerprint unchanged and the
-stored summary is reused. A changed status, validity, event time or payload
+stored summary is reused. The Mail and other companion rows of a pending WORK
+transaction carry the same verified Core mempool time as its WORK rows, never
+the clock of the verifier pass. A changed status, validity, event time or payload
 still changes the fingerprint. Rows that were dropped or orphaned before the
 clear, and every confirmed write, take a new id as before.
 
@@ -4116,6 +4118,14 @@ cursors, out-of-snapshot rows, and unproved exact txid misses fail closed. Exact
 txid Log membership is bounded to the returned relational event ids and their
 snapshot-fenced canonical transaction/block rows; it never authenticates a page
 by scanning the entire activity ledger.
+An unfiltered stable Log or Log-history read must serve exactly the confirmed
+count proven by the summary's `canonical-activity-count-matches-public-log`
+check. Its pending count may differ in either direction, because pending rows
+change between summary publications. `totalCount`, `confirmedCount` and
+`pendingCount` describe the rows served; `snapshotTotalCount` and
+`snapshotPendingCount` describe the summary. If the summary does not prove a
+confirmed count, the complete total must match. A confirmed count, height,
+snapshot or hash mismatch is always a 503.
 Fresh reads and every signing/broadcast admission path remain exact-tip-only.
 Exact-tip truth is the canonical indexed height and hash matching Core, not the
 age of the worker heartbeat. A stale worker heartbeat keeps `/health` readiness
@@ -4301,6 +4311,8 @@ same hash-bound exact-tip Log summary. `indexedThroughBlock` is verified scan
 coverage, while `latestEventBlock` is the newest block containing a matching
 protocol event; an empty run of Bitcoin blocks must not be presented as index
 lag. A count, snapshot, height, hash, or readiness mismatch remains a 503.
+Fresh reads compare the complete total, pending rows included; only stable
+last-good reads accept a pending difference.
 Confirmed Log rows are pinned by snapshot height, hash, and `updated_at`.
 Pending Log visibility is noncanonical and best-effort: membership is bounded
 by `created_at` and the row's current `pending` status, so a later liveness

@@ -47,6 +47,8 @@ test("pending writer validates every Mail batch child and independently resolves
   };
   globals.assertWorkQ16PendingStatefulCompanionIsolation = extract("assertWorkQ16PendingStatefulCompanionIsolation", "function pendingWorkMintOutcomeItems", globals);
   globals.assertWorkQ16PendingCompanionCoverage = extract("assertWorkQ16PendingCompanionCoverage", "async function preparedWorkQ16PendingStageDecisions", globals);
+  globals.itemTime = extract("itemTime", "function normalizedText");
+  globals.pendingCompanionsAtMempoolTime = extract("pendingCompanionsAtMempoolTime", "async function preparedWorkQ16PendingStageDecisions", globals);
   const prepare = extract("preparedWorkQ16PendingStageDecisions", "async function clearWorkQ16PendingStageDecision", globals);
   const result = await prepare({ decisions: [{ txid: tx.txid, items }] });
   assert.equal(result[0].prepared.length, 3);
@@ -58,6 +60,19 @@ test("pending writer validates every Mail batch child and independently resolves
     [items[0], { ...items[1], containerPosition: { protocolVout: 0, recordOrdinal: 0 } }, items[2]]]) {
     await assert.rejects(() => prepare({ decisions: [{ txid: tx.txid, items: changed }] }), /complete signed carrier/u);
   }
+  // Each verifier pass rebuilds the companion with its own clock. The stored
+  // row must keep the mempool time already bound to the WORK items.
+  const MEMPOOL = "2026-12-28T12:12:44.000Z";
+  const timed = items.map(item => ({ ...item, createdAt: MEMPOOL }));
+  const passes = [];
+  for (const clock of ["2026-12-28T12:27:32.542Z", "2026-12-28T12:36:33.443Z"]) {
+    companions = [{ item: { ...mail, blockTime: clock, timestamp: clock }, sourceLabel: "mail" }];
+    const [pass] = await prepare({ decisions: [{ txid: tx.txid, items: timed }] });
+    assert.equal(pass.companionPrepared[0].sourceLabel, "mail");
+    assert.equal(globals.itemTime(pass.companionPrepared[0].item), MEMPOOL);
+    passes.push(JSON.stringify(pass.companionPrepared));
+  }
+  assert.equal(passes[0], passes[1], "an unchanged pending Mail is rewritten byte for byte");
   companions = [];
   await assert.rejects(() => prepare({ decisions: [{ txid: tx.txid, items }] }), /pwm1 evidence was not resolved/u);
   assert.equal(validateWorkMailBatchV1PendingDecision({ items: [{ protocol: "pwt1", kind: "token-transfer-batch", transferVersion: "batch1", valid: true }] }).applicable, false);
