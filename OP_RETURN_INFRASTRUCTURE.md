@@ -963,7 +963,7 @@ and release health are recorded once under "Shared token-state builds".
 `scripts/check-work-floor-display-live.mjs` passed at block 981259. The
 two-block case had not been observed in production when this was recorded.
 
-### Expired wallet replies leave the API's memory (2026-12-28; not installed)
+### Expired wallet replies leave the API's memory (2026-12-28; installed 2026-12-28 UTC)
 
 The API keeps each finished wallet credit reply (`wallet=1`) for 10 seconds, so
 that a repeated read does not rebuild it. An expired reply was removed only when
@@ -982,7 +982,8 @@ JSON, of which at most 28 MB could still be used. The log does not name wallets,
 so reply sizes stood in for them, and the size in memory was not measured on the
 node. This cache was not shown to cause the API's memory peaks.
 
-After an install, compare the API's memory over a full day.
+The install and the memory reading are in "Log and wallet reply install record —
+2026-12-28 UTC".
 `server/wallet-scoped-token-cache.test.mjs` runs the two cache functions from
 `proof-api.mjs`. To roll back, restore the previous `proof-api.mjs`.
 
@@ -2361,6 +2362,79 @@ To roll back, restore this API file before any earlier change to it. The
 created file can stay: the restored API does not import it.
 `SUMMARY_SERVE_WHILE_REFRESHING_MAX_AGE_MS=0` with an API restart turns off
 only the summary change.
+
+### Log and wallet reply install record — 2026-12-28 UTC
+
+With the owner's approval, pull requests 178 and 180 reached the node together
+on 2026-12-28 UTC from commit `50c88e6fbebc381bf236103a60f578293520aa22`,
+through the same install tool. The owner granted 45,500 bytes; 38,333 were sent.
+
+| File | Update started (UTC) | Before, SHA-256 | After, SHA-256 |
+|---|---|---|---|
+| `server/db/proof-index-reader.mjs` | 15:40:40 | `e2854c2b9e874bd0a85e5dfc3e44836b81a2e69e13d1cb3b0cf04c96a1ff17c6` | `d91d051cd7ece1cc16ba9142898c70d1564d16a1ae64109e9262a2a9c607b078` |
+| `server/proof-api.mjs` | 15:40:47 | `5dea22ae4ed8d075ee1f9146e7fdf968e404c7e0a339b849627d35921b64f44f` | `a3f5c96a923094fceaa29bdee4be515f70e54ce4c8abcb991dfd2f16f6c22251` |
+| `scripts/backfill-proof-indexer.mjs` | 15:40:54 | `ae1c112d4e5a0b72fa29cd5f5310f79c84b12bf730f3f0c4ebfc16b5edaf6ba0` | `00cfa1d8efd52b60328e4c1c633c87967f5ab0a643d495f6890cb928d2fb91b5` |
+
+Each update restarted the gateway, API and worker once, the last at 15:40:54 UTC,
+and no restore was needed. The receipts are
+`log-fixes-{reader,api,indexer}-20261228T000000Z.json` in
+`/var/lib/proofofwork/amo-forward-settings/`; the time in their names is a
+label. The accepted overlay list kept its 107 overlays and moved to manifest
+`e8aa8680bb6e0d67975b590f1897ace031a2429272b224b17fe578a90319e5a4`, with
+evidence in
+`/data/proofofwork-release-backups/node-log-fixes-receipts-20261228`. The runtime
+archive that followed has runtime SHA-256
+`941548d819c266a47fb27ddf79c265c1b0e62688f042bc2b5c42ec01bfc14b89` and archive
+SHA-256 `7e55ef3f142dcbb44c42b777f905114edd990cbfeead73ce8d496c89b7d9bdbe`, and
+release health verified 40 of 40 archives.
+
+A first attempt at 15:39:43 UTC stopped in the install script's own opening
+check, before anything was sent: the check expected the backup service to be
+idle, and it read "failed" after the previous night's timeout. The check now
+refuses only a running backup.
+
+Before the install, the package was rehearsed on a copy of the installed files:
+a failed start and a good install of each file, the three new rollbacks and the
+16 earlier ones. On that copy the new Log tests failed before the update and
+passed after it, and the index recovery check went from 551 to 553 of 558. The
+other five are existing differences in the installed files.
+
+| Check | Before | After |
+|---|---|---|
+| Log page reports proven and pending counts (`scripts/check-log-pending-drift-live.mjs`) | fails | passes at block 982024: 55,736 confirmed, 4 pending |
+| WORK floor display, wallet reservation, mail | not rerun | pass |
+| Published articles | not rerun | 34 of 34 |
+| Marketplace | not rerun | passes on its third run |
+| One-hour watch | | 13 clean readings: no restart, 25 answers of 503 and no other 5xx |
+
+The first Marketplace run used a local address by mistake, and the second ran
+out of the time its caller allowed.
+
+Refused `/api/v1/log-history` reads, from the API log:
+
+| Reason | 24 hours before | First 69 minutes after |
+|---|---|---|
+| Page does not match its summary (what pull request 178 changes) | 74 | 0 |
+| Fresh read does not match the exact summary | 16 | 0 |
+| Reader's cursor belongs to an older snapshot (unchanged) | 175 | 8 |
+| Tip changed during the read (unchanged) | 2 | 1 |
+
+These refusals come in bursts, so 69 minutes are too short to compare; a full
+day's count is pending. Between 15:55:27 and 15:56:19 UTC four pending items
+confirmed before the next summary was published, and the Log page kept
+answering. A pending Mail keeping its first time (the indexer's part) had not
+been seen in production when this was recorded.
+
+API memory in use was 7.6 GB, with a peak of 10.3 GB, just before the first
+restart, after 33 hours. Sixty-nine minutes after the last restart it was 2.6 GB with
+a peak of 4.9 GB. A restart also empties the memory, so this shows no saving; the
+full-day comparison is pending.
+
+To roll back, send the held undo commands newest first: indexer, API, reader.
+Each expects the file hash above and restarts the services once. They hold 7,155
+bytes. Undoing the API file alone removes the wallet reply change together with
+the API's part of the Log change. An API update installed later must be undone
+first.
 
 ### Liquidity V7 publication record — 2026-12-19 UTC
 
