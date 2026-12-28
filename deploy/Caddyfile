@@ -32,7 +32,7 @@
 
 (common_headers) {
 	import common_access_log
-	@parent_document not path /pages-runner.html
+	@parent_document not path /pages-runner.html /pages-runner-v2.html
 	header @parent_document {
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		Content-Security-Policy "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https://*.proofofwork.me wss://*.proofofwork.me; frame-src 'self'; worker-src 'self' blob:; manifest-src 'self'; upgrade-insecure-requests"
@@ -44,7 +44,7 @@
 	}
 	@socialIdentityParents {
 		host code.proofofwork.me
-		not path /pages-runner.html
+		not path /pages-runner.html /pages-runner-v2.html
 	}
 	header @socialIdentityParents {
 		defer
@@ -52,7 +52,7 @@
 	}
 	@socialVideoParents {
 		host boost.proofofwork.me publish.proofofwork.me
-		not path /pages-runner.html
+		not path /pages-runner.html /pages-runner-v2.html
 	}
 	header @socialVideoParents {
 		defer
@@ -60,7 +60,7 @@
 	}
 	@computerVideoParent {
 		host computer.proofofwork.me
-		not path /pages-runner.html
+		not path /pages-runner.html /pages-runner-v2.html
 		not {
 			path /
 			expression `{http.request.uri.query} == "social-identity-bridge=1"`
@@ -85,7 +85,7 @@
 
 (landing_headers) {
 	import common_access_log
-	@parent_document not path /pages-runner.html
+	@parent_document not path /pages-runner.html /pages-runner-v2.html
 	header @parent_document {
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		Content-Security-Policy "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https://*.proofofwork.me wss://*.proofofwork.me; frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com; worker-src 'self' blob:; manifest-src 'self'; upgrade-insecure-requests"
@@ -99,7 +99,7 @@
 }
 
 (pages_runner_headers) {
-	@pages_runner path /pages-runner.html
+	@pages_runner path /pages-runner.html /pages-runner-v2.html
 	header @pages_runner {
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		Content-Security-Policy "default-src 'none'; base-uri 'none'; object-src 'none'; frame-ancestors 'self'; form-action 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data: blob:; connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; manifest-src 'none'; sandbox allow-scripts"
@@ -199,7 +199,7 @@
 		path /articles /articles/ /articles-sitemap.xml /publish-render-provenance.json
 	}
 	@seo_internal_documents path /app.html /noindex-app.html /404.html
-	@seo_runner path /pages-runner.html
+	@seo_runner path /pages-runner.html /pages-runner-v2.html
 	@seo_publish_writer {
 		host publish.proofofwork.me
 		path /write /write/

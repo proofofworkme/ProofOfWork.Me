@@ -92,6 +92,12 @@ runner or the parent page. It inherits the runner's content policy and sandbox.
 An extension that also opts into `about:` frames could still reach the app;
 UniSat's public source does not.
 
+The runner is `public/pages-runner-v2.html`. Its published bytes never change under
+the same name, so any edit needs a new file name and matching Caddy rules; see
+[Mandatory release synchronization](OP_RETURN_INFRASTRUCTURE.md#mandatory-release-synchronization).
+The earlier `pages-runner.html` stays served for tabs opened before the rename. It
+runs the app in its own document, so it does not have this protection.
+
 Inline script can attempt to navigate its own frame. Pages and Browser install a parent
 `frame-src 'self'` policy, also enforced by production serving headers, to
 contain external document navigation. The runner's content policy alone is not

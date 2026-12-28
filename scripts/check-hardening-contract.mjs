@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
@@ -119,7 +120,13 @@ const privateApiProxy = readFileSync(
   "utf8",
 );
 const html = readFileSync("index.html", "utf8");
-const pagesRunnerHtml = readFileSync("public/pages-runner.html", "utf8");
+const pagesRunnerHtml = readFileSync("public/pages-runner-v2.html", "utf8");
+// Publication refuses changed bytes under a name the live site already references.
+assert.equal(
+  createHash("sha256").update(pagesRunnerHtml).digest("hex"),
+  "9ebb9fa539b3666f9f7e287b660a84267f7bc6d5a360e00a17454fa003973a93",
+  "To change the Pages runner, give it a new file name and add that name to every runner matcher in the Caddyfile.",
+);
 const pagesRunnerScript = pagesRunnerHtml.match(/<script>([\s\S]*?)<\/script>/u)?.[1];
 assert.ok(pagesRunnerScript, "Pages runner needs its trusted inline bootstrap.");
 
@@ -179,19 +186,19 @@ const parentPolicy = headerPolicy("parent_document");
 assert.ok(parentPolicy.includes("frame-src 'self';"));
 assert.doesNotMatch(parentPolicy, /youtube/u);
 assert.deepEqual(headerMatcher("socialIdentityParents"), [
-  "host code.proofofwork.me", "not path /pages-runner.html",
+  "host code.proofofwork.me", "not path /pages-runner.html /pages-runner-v2.html",
 ]);
 assert.equal(headerPolicy("socialIdentityParents"), parentPolicy.replace(
   "frame-src 'self';", "frame-src 'self' https://computer.proofofwork.me;",
 ));
 assert.deepEqual(headerMatcher("socialVideoParents"), [
-  "host boost.proofofwork.me publish.proofofwork.me", "not path /pages-runner.html",
+  "host boost.proofofwork.me publish.proofofwork.me", "not path /pages-runner.html /pages-runner-v2.html",
 ]);
 assert.equal(headerPolicy("socialVideoParents"), parentPolicy.replace(
   "frame-src 'self';", "frame-src 'self' https://computer.proofofwork.me https://www.youtube-nocookie.com;",
 ));
 assert.deepEqual(headerMatcher("computerVideoParent"), [
-  "host computer.proofofwork.me", "not path /pages-runner.html",
+  "host computer.proofofwork.me", "not path /pages-runner.html /pages-runner-v2.html",
   "not {", "path /",
   'expression `{http.request.uri.query} == "social-identity-bridge=1"`', "}",
 ]);
@@ -211,7 +218,7 @@ assert.equal(caddy.match(/https:\/\/www\.youtube\.com/gu)?.length, 1,
 const runnerHeaders = caddy.match(/^\(pages_runner_headers\) \{[\s\S]*?^\}/mu)?.[0];
 assert.ok(runnerHeaders, "Pages needs its own HTTP runner policy.");
 assert.doesNotMatch(caddy.replace(runnerHeaders, ""), /browser-sandbox|navigate-to|sandbox allow-scripts/u);
-assert.match(runnerHeaders, /@pages_runner path \/pages-runner\.html\n\theader @pages_runner \{/u);
+assert.match(runnerHeaders, /@pages_runner path \/pages-runner\.html \/pages-runner-v2\.html\n\theader @pages_runner \{/u);
 assert.match(runnerHeaders, /X-Frame-Options "SAMEORIGIN"/u);
 assert.match(runnerHeaders, /Referrer-Policy "no-referrer"/u);
 assert.match(runnerHeaders, /sandbox allow-scripts"/u);
@@ -227,7 +234,7 @@ for (const directive of [
 for (const name of ["common_headers", "landing_headers"]) {
   const parentHeaders = caddy.match(new RegExp(`^\\(${name}\\) \\{[\\s\\S]*?^\\}`, "mu"))?.[0];
   assert.ok(parentHeaders, `Caddy is missing ${name}.`);
-  assert.match(parentHeaders, /@parent_document not path \/pages-runner\.html\n\theader @parent_document \{/u);
+  assert.match(parentHeaders, /@parent_document not path \/pages-runner\.html \/pages-runner-v2\.html\n\theader @parent_document \{/u);
   assert.match(parentHeaders, /script-src 'self';/u);
   assert.match(parentHeaders, /frame-ancestors 'none'/u);
   assert.match(parentHeaders, /X-Frame-Options "DENY"/u);
@@ -250,7 +257,7 @@ function runPagesRunner(hash, historyAllowed = true) {
   runInNewContext(pagesRunnerScript, {
     TextEncoder,
     window: {
-      location: { hash, pathname: "/pages-runner.html", search: "" },
+      location: { hash, pathname: "/pages-runner-v2.html", search: "" },
       history: { replaceState() { if (!historyAllowed) throw new Error("Opaque origin."); } },
       setTimeout(callback) { callback(); },
     },
@@ -293,7 +300,7 @@ for (const hook of ["configureServer", "configurePreviewServer"]) {
   let middleware;
   runnerHeaderPlugin[hook]({ middlewares: { use(handler) { middleware = handler; } } });
   assert.equal(typeof middleware, "function");
-  for (const path of ["/pages-runner.html", "/pages-runner.html?preview=1", "/%70ages-runner.html", "/folder/%2e%2e/pages-runner.html"]) {
+  for (const path of ["/pages-runner-v2.html", "/pages-runner-v2.html?preview=1", "/%70ages-runner-v2.html", "/folder/%2e%2e/pages-runner-v2.html"]) {
     const headers = {};
     let continued = 0;
     middleware({ url: path }, { setHeader(name, value) { headers[name] = value; } }, () => { continued += 1; });
@@ -302,7 +309,7 @@ for (const hook of ["configureServer", "configurePreviewServer"]) {
     assert.equal(headers["X-Frame-Options"], "SAMEORIGIN");
     assert.equal(headers["Referrer-Policy"], "no-referrer");
   }
-  for (const path of ["/", "/pages-runner.js", "/pages-runner.html/other", "/?path=/pages-runner.html"]) {
+  for (const path of ["/", "/pages-runner-v2.js", "/pages-runner-v2.html/other", "/?path=/pages-runner-v2.html"]) {
     const headers = {};
     middleware({ url: path }, { setHeader(name, value) { headers[name] = value; } }, () => {});
     assert.deepEqual(headers, {}, "Runner relaxation must not reach another document or script.");

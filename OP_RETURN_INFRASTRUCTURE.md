@@ -11769,7 +11769,7 @@ Boost, Publish and ordinary Computer pages allow frames from only the added
 `https://www.youtube-nocookie.com` origin for click-to-load video cards. Boost
 and Publish retain their exact Computer identity-bridge allowance. Code keeps
 its existing bridge policy; other app parents gain no video-frame permission.
-The exact Computer identity bridge and `/pages-runner.html` continue to deny
+The exact Computer identity bridge and the Pages runner continue to deny
 video frames. External poster images use the existing HTTPS image policy.
 
 The browser derives cards from allowlisted YouTube video URLs. It downloads no
@@ -11790,8 +11790,15 @@ only recognized document paths through these shells; missing resources and
 unsupported paths retain real HTTP 404 responses. Browser transaction/name
 paths and Publish `/write` preserve their existing application behavior.
 Private query states receive a noindex response header as well as HTML metadata.
-The unversioned Pages runner receives its noindex policy through response headers;
-its established file bytes stay compatible with previously loaded applications.
+The Pages runner receives its noindex policy through response headers. Its bytes
+are fixed once published, because publication refuses changed bytes under a name
+the live bundles reference. A runner change therefore needs a new file name;
+`pages-runner-v2.html` is the current one. The Caddyfile lists every served runner
+name in each runner matcher and must be installed and verified before the release
+that introduces a name is published: without it the new page receives the parent
+policy, which blocks its bootstrap and omits its sandbox. Publication carries the
+previous `pages-runner.html` forward for tabs that are already open. Keep its name
+in the Caddyfile while that file is served by the live or any rollback release.
 Static shell files remain byte-verifiable release artifacts and do not contain
 user state. API proxies, CSP, sandboxing and accepted node runtime overlays are
 unchanged by this frontend discovery policy. Publish's additional content
@@ -12469,7 +12476,7 @@ The surface-root `index.html`, `app.html`, `noindex-app.html`, and `404.html`
 are generated navigation documents replaced with each release. Both the stager
 and the publisher exclude exactly those four resolved root paths when route
 literals point to them. They still traverse the prior entrypoint's asset graph,
-preserve unversioned `pages-runner.html`, runner scripts and nested
+preserve unhashed files such as the Pages runner, runner scripts and nested
 `assets/index.html`, and reject differing bytes at every real dependency path.
 This permits navigation-document replacement while retaining the independent
 asset, graph and capacity checks.

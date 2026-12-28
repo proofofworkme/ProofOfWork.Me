@@ -168,9 +168,9 @@ export async function fixture(page, { mailDraft, chainConfirmed = true } = {}) {
   await page.route("**/*", async route => {
     const request = route.request();
     const url = new URL(request.url());
-    if (!request.isNavigationRequest() || url.pathname !== "/" && url.pathname !== "/pages-runner.html") return route.fallback();
+    if (!request.isNavigationRequest() || url.pathname !== "/" && url.pathname !== "/pages-runner-v2.html") return route.fallback();
     const response = await route.fetch();
-    const policy = url.pathname === "/pages-runner.html" ? RUNNER_POLICY
+    const policy = url.pathname === "/pages-runner-v2.html" ? RUNNER_POLICY
       : process.env.POW_PLAYWRIGHT_PRODUCTION_BUILD === "1"
         ? "default-src 'self'; base-uri 'self'; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self'; frame-src 'self'; worker-src 'self' blob:"
         : "frame-src 'self'; object-src 'none'; base-uri 'self'";
