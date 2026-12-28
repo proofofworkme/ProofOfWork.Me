@@ -467,3 +467,93 @@ test("actual browse route accepts refresh scheduling, rejects fresh authority, a
   assert.equal(response.status, 400);
   await assert.rejects(run("version=missing"), code("AMO_BROWSE_VERSION_EXPIRED"));
 });
+
+async function browseBuild(gates, { build = {} } = {}) {
+  const source = await readFile(new URL("./proof-api.mjs", import.meta.url), "utf8");
+  const match = source.match(/^async function buildAmoBrowseSnapshot\(\) \{[\s\S]*?^\}$/mu);
+  assert.ok(match);
+  const calls = { gate: [], heavy: 0, order: [] };
+  const heavy = (value) => async () => { calls.heavy += 1; calls.order.push("heavy"); return value; };
+  const component = { snapshotId: "s", indexedThroughBlock: checkpoint.height, indexedThroughBlockHash: checkpoint.blockHash };
+  const context = {
+    URLSearchParams, Date, Object, Promise, Error, BigInt,
+    canonicalPublicReadGate: async (network, options) => {
+      calls.gate.push([network, options.force]); calls.order.push("gate");
+      return gates[Math.min(calls.gate.length, gates.length) - 1];
+    },
+    withWorkMarketplaceV4Metadata: async (value) => value,
+    summaryPayloadWithCanonicalProvenance: async (value) => value,
+    compactMarketplaceSummaryReadPayload: (value) => value,
+    deduplicatedSummaryRead: async (_key, read) => read(),
+    marketplaceSummaryPayload: heavy({ ...component }),
+    completeTokenListingHistoryPayload: heavy({ ...component, items: [] }),
+    bondSummaryPayload: heavy({ ...component, floorQ8: "100000000" }),
+    INFINITY_BOND_CONFIG: { tokenId: assets.powb, summaryRoute: "infinity-summary" },
+    INCEPTION_BOND_CONFIG: { tokenId: assets.incb, summaryRoute: "inception-summary" },
+    canonicalIntegerText: (value) => value, decimalTextFromQ8: () => "1",
+    verifiedSummaryPayloadCheckpoint: async () => ({ exactTip: true,
+      indexedThroughBlock: checkpoint.height, indexedThroughBlockHash: checkpoint.blockHash }),
+    ...build,
+  };
+  return { calls, run: vm.runInNewContext(`(${match[0]})`, context) };
+}
+
+test("a browse build reads nothing heavy until the index and its worker are ready on the current block", async () => {
+  for (const gate of [
+    { ok: true, atTip: false, ready: false, lagBlocks: 1 },
+    { ok: true, atTip: true, ready: false },
+    { ok: false, timedOut: true },
+    { ok: true }, null,
+  ]) {
+    const { calls, run } = await browseBuild([gate]);
+    await assert.rejects(run(), /waits for the index to reach the current block/u);
+    assert.deepEqual(calls.gate, [["livenet", true]]);
+    assert.equal(calls.heavy, 0);
+  }
+});
+
+test("a ready index builds the same snapshot and still ends with the full checkpoint check", async () => {
+  const { calls, run } = await browseBuild([{ ok: true, atTip: true, ready: true }]);
+  const built = await run();
+  assert.equal(calls.order[0], "gate");
+  assert.equal(calls.heavy, 4);
+  assert.deepEqual({ ...built.checkpoint }, checkpoint);
+  assert.deepEqual(Object.keys(built.summary.browseBondReferences).sort(), [assets.powb, assets.incb].sort());
+  const late = await browseBuild([{ ready: true }], { build: {
+    verifiedSummaryPayloadCheckpoint: async () => ({ exactTip: false,
+      indexedThroughBlock: checkpoint.height, indexedThroughBlockHash: checkpoint.blockHash }),
+  } });
+  await assert.rejects(late.run(), /changed checkpoint while warming/u);
+});
+
+test("the early check is a condition the final checkpoint check already demands", async () => {
+  const source = await readFile(new URL("./proof-api.mjs", import.meta.url), "utf8");
+  const final = source.match(/^async function verifiedSummaryPayloadCheckpoint\([\s\S]*?^\}$/mu)[0];
+  assert.match(final, /exactTip:\s*finalGate\?\.ready === true &&/u);
+});
+
+test("skipped builds keep the qualified snapshot, and the first ready one replaces it", async () => {
+  let time = start, ready = true, builds = 0;
+  const store = createAmoBrowseSnapshotStore({
+    assets, isSealed, now: () => time,
+    build: async () => {
+      if (!ready) throw new Error("AMO browse build waits for the index to reach the current block.");
+      builds += 1;
+      return candidate(undefined, time);
+    },
+  });
+  assert.equal(await store.refresh(), true);
+  const { version } = store.read();
+  assert.ok(version);
+  ready = false;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    time += 15_000;
+    assert.equal(await store.refresh(), false);
+    assert.equal(store.read().version, version);
+  }
+  assert.equal(builds, 1);
+  ready = true;
+  time += 15_000;
+  assert.equal(await store.refresh(), true);
+  assert.equal(builds, 2);
+});

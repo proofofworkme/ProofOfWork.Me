@@ -1,22 +1,23 @@
 {
   "format": "pow-upgrade-impact-v1",
-  "upgrade": "wallet-reply-cache-expiry",
+  "upgrade": "amo-browse-early-check",
   "liveCheck": "scripts/check-work-floor-display-live.mjs",
   "ciTests": [
-    "server/wallet-scoped-token-cache.test.mjs"
+    "server/amo-browse-snapshot.test.mjs"
   ],
   "reviews": [
     {
       "targets": [
         "api",
-        "token",
-        "wallet"
+        "marketplace",
+        "liquidity"
       ],
       "disposition": "affected",
-      "reason": "Storing a finished wallet credit reply first removes the expired ones from the API memory. The 10 second reuse window, the 300 entry limit, the cache key and every proof, Core and mempool check are unchanged, so no reply changes. Rollback is the previous proof-api.mjs.",
+      "reason": "The background AMO browse build asks the canonical read gate before reading the market and stops when the index or its worker is not ready on the current block. The final checkpoint check already required that readiness and still runs, so the same snapshots are published. A build that starts just before the index is ready waits for the next attempt, normally within 15 seconds, while the last verified snapshot stays up. Rollback is the previous proof-api.mjs.",
       "evidence": [
-        "server/wallet-scoped-token-cache.test.mjs",
-        "server/proof-api.mjs"
+        "server/amo-browse-snapshot.test.mjs",
+        "server/proof-api.mjs",
+        "server/amo-browse-snapshot.mjs"
       ]
     },
     {
@@ -39,10 +40,8 @@
         "infinity",
         "jobs",
         "landing",
-        "liquidity",
         "local-signing",
         "mail",
-        "marketplace",
         "nft",
         "notifications",
         "pages",
@@ -50,13 +49,15 @@
         "permission",
         "publish",
         "search",
+        "token",
+        "wallet",
         "wire",
         "work"
       ],
       "disposition": "compatible",
-      "reason": "Only the in-memory cache of wallet credit replies changes, and only by dropping entries that no read could use. No page, indexer, wire format, accounting, signing or stored data changes.",
+      "reason": "Only the timing of one background read inside the API changes. No page, indexer, wire format, accounting, signing, stored data or other route changes.",
       "evidence": [
-        "server/wallet-scoped-token-cache.test.mjs"
+        "server/amo-browse-snapshot.test.mjs"
       ]
     }
   ]
