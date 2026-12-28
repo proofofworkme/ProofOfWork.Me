@@ -24,7 +24,7 @@ const files = [
   "src/features/boost/boostProtocol.ts",
   "src/features/browser/BrowserWindow.tsx",
   "src/features/browser/browserAppDocument.ts",
-  "public/pages-runner.html",
+  "public/pages-runner-v2.html",
   "src/main.tsx",
   "src/shared/activity/logHistoryCache.ts",
   "src/shared/api/proofApiClient.ts",
@@ -1883,7 +1883,7 @@ expect(
 );
 const browserWindow = contents.get("src/features/browser/BrowserWindow.tsx");
 const browserAppDocument = contents.get("src/features/browser/browserAppDocument.ts");
-const pagesRunner = contents.get("public/pages-runner.html");
+const pagesRunner = contents.get("public/pages-runner-v2.html");
 const browserAppBlock = topLevelFunctionSource(app, "BrowserApp");
 const browserWorkspaceBlock = topLevelFunctionSource(app, "BrowserWorkspace");
 expect(
@@ -1922,7 +1922,7 @@ expect(
   "Browser app execution is explicit, opaque, and has no parent or wallet bridge",
   /function runApp\(\)/.test(browserWindow) &&
     /browserAppDocument\(displayedPage\.html, document\)/.test(browserWindow) &&
-    /sandbox="allow-scripts"/.test(browserWindow) && /src=\{`\/pages-runner\.html#/.test(browserWindow) &&
+    /sandbox="allow-scripts"/.test(browserWindow) && /src=\{`\/pages-runner-v2\.html#/.test(browserWindow) &&
     !/allow-same-origin|postMessage|POW_CONTEXT|browserPageContext|browser-sandbox/.test(browserWindow + browserAppDocument + pagesRunner) &&
     !existsSync("public/browser-sandbox.html") && !existsSync("public/browser-sandbox.js"),
 );

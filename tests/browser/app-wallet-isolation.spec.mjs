@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { PAGE_TXID, fixture } from "../fixtures/pagesFixture.mjs";
 
 const EXTENSION = fileURLToPath(new URL("../fixtures/all-frames-wallet", import.meta.url));
-const RUNNER = "/pages-runner.html";
+const RUNNER = "/pages-runner-v2.html";
 // The delay outlasts the extension's asynchronous provider script.
 const APP = `<!doctype html><html><head><title>Wallet probe</title></head><body><h1>Wallet probe</h1><pre id="result"></pre>
 <button id="child">Open child frame</button><button id="leave">Navigate app</button>

@@ -100,7 +100,7 @@ test("Browser keeps current and historical valid transaction/name routes", () =>
 });
 
 test("private, writer, local and test-network state cannot acquire indexable metadata", () => {
-  const cases = [["publish", "/write"], ["publish", "/write/"], ["publish", "/?write=1"], ["computer", "/?folder=code"], ["computer", "/?social-identity-bridge=1"], ["pages", "/?draft=private"], ["search", "/?q=anything"], ["jobs", "/?mode=create"], ["publish", `/?article=${TX}&network=testnet4`], ["code", `/?repo=${TX}&repo=${TX}`], ["publish", `/?article=${TX}&unexpected=1`], ["browser", "/pages-runner.html"]];
+  const cases = [["publish", "/write"], ["publish", "/write/"], ["publish", "/?write=1"], ["computer", "/?folder=code"], ["computer", "/?social-identity-bridge=1"], ["pages", "/?draft=private"], ["search", "/?q=anything"], ["jobs", "/?mode=create"], ["publish", `/?article=${TX}&network=testnet4`], ["code", `/?repo=${TX}&repo=${TX}`], ["publish", `/?article=${TX}&unexpected=1`], ["browser", "/pages-runner-v2.html"]];
   for (const [surface, path] of cases) {
     const metadata = resolvePageMetadata(surface, `${getSurfaceSeo(surface).origin}${path}`, { title: "Private draft text", description: "Do not expose this" });
     assert.equal(metadata.kind, "private", path);

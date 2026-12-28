@@ -15,7 +15,7 @@ const fixture = async () => {
   await writeFile(join(root, "entry.js"), 'document.documentElement.dataset.test = "loaded";');
   await mkdir(join(root, "public"));
   await writeFile(join(root, "public", "real.txt"), "real asset\n");
-  await writeFile(join(root, "public", "pages-runner.html"), await readFile(new URL("../public/pages-runner.html", import.meta.url)));
+  await writeFile(join(root, "public", "pages-runner-v2.html"), await readFile(new URL("../public/pages-runner-v2.html", import.meta.url)));
   return root;
 };
 
@@ -104,7 +104,7 @@ test("Vite dev and preview serve crawl types, valid routes, private headers and 
       }
       assert.equal((await request("/real.txt")).body, "real asset\n");
       assert.equal((await request("/real.txt?unknown=1")).body, "real asset\n");
-      assert.match((await request("/pages-runner.html")).response.headers.get("x-robots-tag"), /noindex, nofollow/u);
+      assert.match((await request("/pages-runner-v2.html")).response.headers.get("x-robots-tag"), /noindex, nofollow/u);
     }
   } finally {
     for (const server of servers) {

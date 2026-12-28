@@ -111,7 +111,7 @@ async function browserRoute(context, host, route) {
     const [runnerResponse] = await Promise.all([
       page.waitForResponse(response => {
         const url = new URL(response.url());
-        return url.origin === origin && url.pathname === "/pages-runner.html" &&
+        return url.origin === origin && url.pathname === "/pages-runner-v2.html" &&
           response.request().isNavigationRequest();
       }),
       browser.getByRole("button", { name: "Run app", exact: true }).click(),

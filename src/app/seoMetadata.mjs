@@ -80,7 +80,7 @@ export function resolveSeoRoute({ surface, url: value }) {
   const url = pageUrl(value, surface);
   const path = url.pathname;
   const params = publicParams(url);
-  if (surface === "identity-bridge" || path === "/pages-runner.html" || path === "/app.html" || path === "/noindex-app.html") return route("private");
+  if (surface === "identity-bridge" || path === "/pages-runner-v2.html" || path === "/app.html" || path === "/noindex-app.html") return route("private");
   if (surface === "publish" && /^\/write\/?$/u.test(path)) return route("private");
   if (surface === "publish" && /^\/articles\/?$/u.test(path)) {
     for (const [key, value] of params) {

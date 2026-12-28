@@ -20,7 +20,7 @@ function pagesRunnerHeaders(): Plugin {
         next();
         return;
       }
-      if (path === "/pages-runner.html") {
+      if (path === "/pages-runner-v2.html") {
         response.setHeader("X-Robots-Tag", "noindex, nofollow");
         response.setHeader("Content-Security-Policy", PAGES_RUNNER_CSP);
         response.setHeader("X-Frame-Options", "SAMEORIGIN");

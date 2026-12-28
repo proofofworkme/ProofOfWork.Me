@@ -5,7 +5,8 @@
   "ciTests": [
     "scripts/check-upgrade-impact.test.mjs",
     "src/features/pages/pagesModel.test.mjs",
-    "scripts/check-seo-build.test.mjs"
+    "scripts/check-seo-build.test.mjs",
+    "scripts/check-seo-metadata.test.mjs"
   ],
   "reviews": [
     {
@@ -15,7 +16,7 @@
         "pages"
       ],
       "disposition": "affected",
-      "reason": "Run app now hosts app source in a nested srcdoc frame inside the shared runner, so a wallet extension that injects a provider into every HTTP(S) frame no longer reaches app code. Static preview, Run, Stop, navigation, source limits and the runner's response policy are unchanged.",
+      "reason": "Run app now loads the runner as pages-runner-v2.html, which hosts app source in a nested srcdoc frame, so a wallet extension that injects a provider into every HTTP(S) frame no longer reaches app code. The new name is required because publication refuses changed bytes under a name the live bundles reference. Static preview, Run, Stop, navigation, source limits and the runner's response policy are unchanged.",
       "evidence": [
         "tests/browser/app-wallet-isolation.spec.mjs",
         "tests/browser/pages.spec.mjs",
@@ -69,11 +70,12 @@
         "work"
       ],
       "disposition": "compatible",
-      "reason": "These surfaces and lanes do not run published apps. No wire format, index, API, accounting, stored data or first-party wallet code changes; every host serves the same runner file and headers as before. The release also lists the 0b476bf0869e over 835bd2326e2c pair as the next reviewed ordinary rotation in the storage writer and the publication admission reader; this changes no built surface.",
+      "reason": "These surfaces and lanes do not run published apps. No wire format, index, API, accounting, stored data or first-party wallet code changes; every host serves the same runner file under the new name with the existing runner headers, and keeps the earlier runner for tabs that are already open. The Caddy rules for the new name must be installed before publication. The release also lists the 0b476bf0869e over 835bd2326e2c pair as the next reviewed ordinary rotation in the storage writer and the publication admission reader; this changes no built surface.",
       "evidence": [
         "scripts/check-ui-contract.mjs",
         "scripts/check-hardening-contract.mjs",
         "scripts/check-seo-build.test.mjs",
+        "scripts/check-seo-caddy.py",
         "deploy/publish/check-preservation-admission.test.py"
       ]
     }

@@ -164,10 +164,10 @@ test("Pages parent frame policy contains external document navigation", async ({
 
 test("Direct Pages runner opening retains its HTTP sandbox and exposes no wallet or storage", async ({ page }) => {
   const directHtml = '<!doctype html><html><body><pre id="scope"></pre><script>let result;try{localStorage.setItem("runner-escape","yes");result="exposed"}catch{result="blocked"}document.querySelector("#scope").textContent=result+":"+typeof window.unisat;</script></body></html>';
-  const response = await page.request.get("/pages-runner.html");
+  const response = await page.request.get("/pages-runner-v2.html");
   expect(response.status()).toBe(200);
   expect(response.headers()["content-security-policy"]).toBe(RUNNER_POLICY);
-  await page.goto(`/pages-runner.html#${encodeURIComponent(directHtml)}`, { waitUntil: "commit" });
+  await page.goto(`/pages-runner-v2.html#${encodeURIComponent(directHtml)}`, { waitUntil: "commit" });
   await expect(page.frameLocator("iframe").locator("#scope")).toHaveText("blocked:undefined");
 });
 

@@ -102,6 +102,7 @@ def main():
                 'noindex-app.html': 'PRIVATE ' + surface,
                 '404.html': 'NOT FOUND',
                 'pages-runner.html': 'RUNNER',
+                'pages-runner-v2.html': 'RUNNER V2',
                 'robots.txt': 'User-agent: *\nAllow: /\n',
                 'sitemap.xml': '<urlset/>',
                 'source-provenance.json': '{"clean":true}',
@@ -181,9 +182,11 @@ def main():
                         check(host, path, robots='noindex, nofollow')
                     check(host, '/index.html', body='INDEX ' + surface)
                     check(host, '/index.html?network=testnet', body='PRIVATE ' + surface, robots='noindex, nofollow')
-                    runner_headers = check(host, '/pages-runner.html', body='RUNNER', robots='noindex, nofollow')
-                    assert 'sandbox allow-scripts' in runner_headers.get('Content-Security-Policy', ''), runner_headers
-                    assert runner_headers.get('X-Frame-Options') == 'SAMEORIGIN', runner_headers
+                    # Tabs opened before the rename still load the earlier runner.
+                    for path, body in [('/pages-runner.html', 'RUNNER'), ('/pages-runner-v2.html', 'RUNNER V2')]:
+                        runner_headers = check(host, path, body=body, robots='noindex, nofollow')
+                        assert 'sandbox allow-scripts' in runner_headers.get('Content-Security-Policy', ''), runner_headers
+                        assert runner_headers.get('X-Frame-Options') == 'SAMEORIGIN', runner_headers
 
                 for path in ['/write', '/write/']:
                     check('publish', path, body='PRIVATE publish', robots='noindex, nofollow')
