@@ -86758,6 +86758,13 @@ function amoBrowseEnabled() {
 
 async function buildAmoBrowseSnapshot() {
   const network = "livenet";
+  // The last step below refuses any build made while the index or its worker is
+  // behind Core. Ask first: after each block, builds that could not pass read
+  // the whole market and were thrown away until the index caught up.
+  const gate = await canonicalPublicReadGate(network, { force: true });
+  if (gate?.ready !== true) {
+    throw new Error("AMO browse build waits for the index to reach the current block.");
+  }
   const [summary, book, bondReferences] = await Promise.all([
     (async () => withWorkMarketplaceV4Metadata(await summaryPayloadWithCanonicalProvenance(
       compactMarketplaceSummaryReadPayload(await deduplicatedSummaryRead(

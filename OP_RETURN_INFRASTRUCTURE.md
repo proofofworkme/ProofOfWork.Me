@@ -669,6 +669,31 @@ not all 1,452 rows.
 production overlay, so this fix can reach the node as a one-file update with
 the same hash fences, drained restart and automatic restore.
 
+### Browse builds wait for the index — 2026-12-28 (not installed)
+
+The background AMO browse build reads the whole market for about 3 seconds and
+then refuses the result unless the index and its worker are ready on Core's
+current block. After each new block it therefore built and discarded a snapshot
+about every 15 to 20 seconds until the index caught up.
+
+In a 20-minute read-only sample on 2026-12-28 (15:18 to 15:38 UTC, three new
+blocks) 11 builds were refused, 10 of them before the index had recorded the new
+block. API memory rose by about 2.6 GB between 15:27 and 15:30 UTC, and about
+2.1 GB of that rise coincided with three refused builds in a row. That is
+timing, not proof of cause; other refused builds added almost nothing.
+
+The build now asks the canonical read gate first and stops before any market
+read when the gate is not ready. The final checkpoint check already required
+the same readiness and still runs, so nothing new can be published and a
+refused build still keeps the last verified snapshot. A build that starts just
+before the index is ready now waits for the next attempt, normally within 15
+seconds. The API log then says `AMO browse build waits for the index to reach
+the current block` instead of the earlier refusal.
+
+After an install, compare API memory in the minutes after new blocks and the age
+of the browse snapshot after each block. To roll back, restore the previous
+`proof-api.mjs`.
+
 ## WORK floor refresh interval — 2026-12-10
 
 A trace on 2026-12-10 found the API's main thread blocked for more than 0.15
