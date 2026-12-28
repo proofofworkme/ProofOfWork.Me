@@ -1520,6 +1520,86 @@ first visitor after thirty quiet minutes still waits about seven seconds for
 the read itself, and one visit in each ten minutes starts a refresh on the
 node, which holds up other address reads while it runs.
 
+## App runner wallet isolation publication record — 2026-12-28
+
+With the owner's approval at each step, release `71967d1811bb-20261228T114944Z`
+(commit `71967d1811bbed3f1dd05f6241a4007b5069edee`, tree
+`a76962626241e65135e0ac47aa4125b32b306479`) replaced
+`0b476bf0869e-20261226T214953Z`. A running app now sits in a nested `srcdoc`
+frame, out of reach of a wallet extension that injects a provider into HTTP(S)
+frames (`48d54899`). The changed runner is served as `pages-runner-v2.html`
+(`71967d18`), and the earlier `pages-runner.html` was carried forward unchanged.
+No API change was needed.
+
+- Retention package, 18:09 to 19:08 UTC on 2026-12-27, from a plan that reported
+  `packageChain` 23 of 64 used: package
+  `05942d0efbd1973c6ce0ee9dc17eef14bcbb2f70e430fc88595ba7384cabaf59`, config
+  `072ae711a9e8fb62802cf4ca1a294ac1534f6c892bc82c7f206d2feadc330b22`, state
+  `3aed63731035d5abc9cfe2ea0d41b3434e1eab8c2c11da78c140c7b1d13393f2`, revision
+  486. 24 of 64 places are used. The host's 15-minute provenance check failed
+  four times while the install held the deploy lock and passed on its next run.
+- That package was built from `abfaeccd`. The first candidate,
+  `abfaeccd38fd-20261228T064525Z`, was built but failed its only preflight,
+  06:49 to 07:22 UTC, with `Prior compatibility capacity collision differs`: it
+  changed the bytes of `pages-runner.html` under the same name. It was never
+  uploaded. The package also serves `71967d18`, because none of its files
+  changed between the two commits.
+- Caddyfile, 11:47 to 11:49 UTC, before the build: `e38c13eb448a…` replaced by
+  `e31d49bd736ba6706476bd108ab1b9bc10dc1eee0e1052304df5ce50ba285b30` through the
+  unchanged `deploy/search/install-ui.py`. Its plan, manifest
+  `b2627208d26881909377f24675a19767317e423dafefc3a84542bdab2a2f2c65`, named the
+  release that was live at that time, which is what the installer verifies.
+  Receipt `liquidity-0b476bf0869e-20261226T214953Z-caddy-runner-v2`. Security
+  headers of 184 compared responses on 23 hosts did not change.
+- Node checkout synced and build, 11:49 to 11:52 UTC.
+- Preflight, 11:52 to 12:31 UTC, SHA-256
+  `aa910a7ea898e03fff6781dd00f3970b2c023e238b7a37dcbe26e8defc316e16`. Its
+  forecast named exactly the four paths listed in the forecast section for this
+  pair.
+- Upload, 12:32 to 14:02 UTC: plan, surfaces, then source.
+- Publication from plan
+  `93bbe4f4e74166630095a8268c62c51745c5f3939f914f97ef4be573bb904b12`
+  (`forward-1`, `deploy-scratch-v1`), 14:03 to 14:42 UTC: manifest
+  `9328b2d5396f139fbce021e36149c37eeea8100fa59dc9284249acfc82ee0e61`, archive
+  `8a8b0622b849d47c88e55ac77db1e2c12d1241287f32bfef33132231231ea0cc`, all prior
+  roots preserved, new rollback root
+  `proofofwork-www-pre-71967d1811bb-20261228T114944Z`.
+- The publisher child ran 26 minutes 45 seconds of its 40-minute bound at 24
+  package states.
+- The HTTPS byte comparison and the backup rotation have not run. The collector
+  does both, and the rotation needs the owner's decision first, so the outgoing
+  archive group and rollback root are still on the host.
+- The Publish renderer was reinstalled at 15:18 to 15:19 UTC, because this
+  release changed its copy of `src/app/seoMetadata.mjs`: plan
+  `59307b148fd0c57d0412f22f34e0874aa8860cff38640a694d935da24eb11144`, receipt
+  `/var/backups/proofofwork-ui/publish-render/71967d1811bb-initial`. The capture
+  was taken after publication and before the rotation, and installed at once.
+  All ten served files match the release and 34 of 34 article checks passed.
+
+After publication, 23 hostnames served source provenance for `71967d18` and the
+new runner with its own policy, and the earlier runner was unchanged. On the
+first run of the live checks, 14:42 to 14:44 UTC,
+`scripts/check-publish-ssr-live.mjs` got a 409 from `/api/v1/boost` and
+`scripts/check-work-floor-display-live.mjs` got a 503 from `/health`. Block
+982016 had arrived at 14:42:34 and its summary snapshot was generated at
+14:43:14, the gap described under "Display reads while a summary snapshot is
+being published". Both passed on a second full run at 14:45 UTC, as did
+`scripts/check-browser-references-live.mjs`,
+`scripts/check-liquidity-surface-live.mjs` and
+`scripts/check-wallet-reservations-live.mjs`, which had also passed on the
+first. The owner accepted the second run before the renderer was reinstalled.
+
+`npm run check:release-sync` stopped on the commit difference: `main` had moved
+to `f7f47a6e` (PR 176, the nightly backup time limits, no site or API source)
+during the release, and the owner chose to publish the finished build and let
+the next UI release carry that commit. Every other part of the check passed when
+run with `main` allowed at that commit only.
+
+Before publication, an app run on `pages.proofofwork.me` in Chromium with the
+repository's all-frames test extension saw that extension's provider. After
+publication the page still saw it, and the running app did not. This was
+measured with the test extension, not with UniSat.
+
 ## Publication forecast for the 0b476bf0869e rollback pair — 2026-12-27
 
 The live pair is release `0b476bf0869e-20261226T214953Z` over rollback
@@ -2282,9 +2362,9 @@ counting while frozen.
 
 The Publish renderer carries its own copy of `src/app/seoMetadata.mjs`, which
 this release changed, so `npm run check:release-sync` refused until the
-renderer was reinstalled. Capture it only after the retention cycle has
-completed: a capture taken earlier names the retired rollback root and the
-transfer refuses it. The reinstall from plan
+renderer was reinstalled. Do not let a capture span a retention cycle: one
+taken before a rotation and used after it names the retired rollback root, and
+the transfer refuses it. The reinstall from plan
 `f1ee6502d21b37881195284d5be5940fe92b19be05221a2ad39e83698a107049` completed at
 03:26 UTC with receipt
 `/var/backups/proofofwork-ui/publish-render/f130a5bf7ce2-initial`, and the
