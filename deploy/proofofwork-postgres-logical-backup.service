@@ -12,7 +12,9 @@ UMask=0077
 ExecStart=/usr/local/sbin/proofofwork-postgres-logical-backup
 # Observed Oct 1 peak: 20,333,518,848 bytes. These limits retain headroom
 # while preventing an unbounded dump from competing with canonical services.
-TimeoutStartSec=90m
+# The run took 82 to 89 minutes in December 2026 and reached 90 on Dec 28.
+# The script stops itself at 170 minutes; the rest is for retention checks.
+TimeoutStartSec=180m
 TimeoutStopSec=30s
 KillMode=control-group
 MemoryHigh=24G

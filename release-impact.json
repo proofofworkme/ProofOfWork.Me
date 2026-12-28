@@ -1,39 +1,20 @@
 {
   "format": "pow-upgrade-impact-v1",
-  "upgrade": "app-runner-wallet-isolation",
-  "liveCheck": "scripts/check-browser-references-live.mjs",
+  "upgrade": "backup-time-limit",
+  "liveCheck": "scripts/check-work-floor-display-live.mjs",
   "ciTests": [
-    "scripts/check-upgrade-impact.test.mjs",
-    "src/features/pages/pagesModel.test.mjs",
-    "scripts/check-seo-build.test.mjs",
-    "scripts/check-seo-metadata.test.mjs"
+    "scripts/check-upgrade-impact.test.mjs"
   ],
   "reviews": [
     {
       "targets": [
-        "browser",
-        "computer",
-        "pages"
+        "backfill-reorg"
       ],
       "disposition": "affected",
-      "reason": "Run app now loads the runner as pages-runner-v2.html, which hosts app source in a nested srcdoc frame, so a wallet extension that injects a provider into every HTTP(S) frame no longer reaches app code. The new name is required because publication refuses changed bytes under a name the live bundles reference. Static preview, Run, Stop, navigation, source limits and the runner's response policy are unchanged.",
+      "reason": "The nightly database backup that recovery and rebuilds depend on may run for 180 minutes instead of 90, with the script stopping itself at 170. Dump format, verification, retention rules and the storage reserve are unchanged, and the retention monitor expects the new script hash.",
       "evidence": [
-        "tests/browser/app-wallet-isolation.spec.mjs",
-        "tests/browser/pages.spec.mjs",
-        "tests/browser/browser-dns-pages.spec.mjs",
-        "tests/browser/computer-continuity.spec.mjs",
-        "scripts/check-hardening-contract.mjs"
-      ]
-    },
-    {
-      "targets": [
-        "local-signing"
-      ],
-      "disposition": "affected",
-      "reason": "Published app code can no longer call an extension provider from the runner document under the parent site's name. First-party wallet connection, transaction review and signing code do not change.",
-      "evidence": [
-        "tests/browser/app-wallet-isolation.spec.mjs",
-        "scripts/check-hardening-contract.mjs"
+        "scripts/check-backup-supervision.py",
+        "deploy/monitoring-reconciliation/pinned_backup_monitor.test.py"
       ]
     },
     {
@@ -41,10 +22,11 @@
         "accounting",
         "activity",
         "api",
-        "backfill-reorg",
         "boost",
+        "browser",
         "code",
         "compatibility",
+        "computer",
         "desktop",
         "dns",
         "files",
@@ -56,10 +38,12 @@
         "jobs",
         "landing",
         "liquidity",
+        "local-signing",
         "mail",
         "marketplace",
         "nft",
         "notifications",
+        "pages",
         "pay",
         "permission",
         "publish",
@@ -70,13 +54,9 @@
         "work"
       ],
       "disposition": "compatible",
-      "reason": "These surfaces and lanes do not run published apps. No wire format, index, API, accounting, stored data or first-party wallet code changes; every host serves the same runner file under the new name with the existing runner headers, and keeps the earlier runner for tabs that are already open. The Caddy rules for the new name must be installed before publication. The release also lists the 0b476bf0869e over 835bd2326e2c pair as the next reviewed ordinary rotation in the storage writer and the publication admission reader; this changes no built surface.",
+      "reason": "No page, API, indexer, wire format, accounting or signing code changes. The backup keeps its low CPU and I/O priority and its memory limits; only the time it may take changes.",
       "evidence": [
-        "scripts/check-ui-contract.mjs",
-        "scripts/check-hardening-contract.mjs",
-        "scripts/check-seo-build.test.mjs",
-        "scripts/check-seo-caddy.py",
-        "deploy/publish/check-preservation-admission.test.py"
+        "scripts/check-backup-supervision.py"
       ]
     }
   ]
