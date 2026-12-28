@@ -25227,7 +25227,7 @@ async function canonicalLogHistoryPageFromRelationalIds(
   const result = await pool.query(`
     /* canonical_log_history_page_ids */
     WITH matched AS MATERIALIZED (
-      SELECT e.event_id, e.txid, e.block_height,
+      SELECT e.event_id, e.txid, e.block_height, e.status,
         COALESCE(e.event_time, e.block_time, event_tx.block_time, e.created_at) AS raw_time,
         CASE
           WHEN e.event_time >= '2009-01-03 18:15:05+00'::timestamptz THEN e.event_time
@@ -25238,6 +25238,7 @@ async function canonicalLogHistoryPageFromRelationalIds(
       ${from}
     )
     SELECT count(*) AS total_count, max(block_height) AS latest_event_block,
+      count(*) FILTER (WHERE status = 'confirmed') AS confirmed_count,
       count(*) FILTER (WHERE display_time IS NULL) AS fallback_time_count,
       ARRAY(
         SELECT event_id FROM matched
@@ -25249,8 +25250,11 @@ async function canonicalLogHistoryPageFromRelationalIds(
   `, values);
   const metadata = result.rows[0];
   const totalCount = Number(metadata?.total_count);
+  const confirmedTotal = Number(metadata?.confirmed_count ?? -1);
   const fallbackTimeCount = Number(metadata?.fallback_time_count);
   if (!Number.isSafeInteger(totalCount) || totalCount < 0 ||
+      !Number.isSafeInteger(confirmedTotal) || confirmedTotal < 0 ||
+      confirmedTotal > totalCount ||
       !Number.isSafeInteger(fallbackTimeCount) || fallbackTimeCount < 0 ||
       fallbackTimeCount > totalCount) {
     throw new Error("Canonical Log page has no exact relational count.");
@@ -25320,6 +25324,7 @@ async function canonicalLogHistoryPageFromRelationalIds(
     page: Math.floor(start / pagination.limit), pageCount: Math.max(1, Math.ceil(totalCount / pagination.limit)),
     pageSize: pagination.limit, query: pagination.query, start, totalCount,
     snapshotTotalCount: totalCount, snapshotId, indexedThroughBlock: snapshotHeight,
+    confirmedCount: confirmedTotal,
     latestEventBlock: rowNumber(metadata, "latest_event_block"),
     indexedAt: dateIso(snapshotTime), ledgerGeneratedAt: dateIso(snapshot.generated_at),
     consistency: snapshot.consistency ?? undefined, source: "proof-indexer-events",

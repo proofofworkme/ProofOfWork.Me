@@ -1630,7 +1630,8 @@ expectAll("server canonical summaries require hash-bound database snapshots", se
 expectAll("stable Log reads stay pinned to one authenticated last-good snapshot", server, [
   /async function stableCanonicalLogSummaryPayload[\s\S]*?summaryPayloadWithCanonicalProvenance\([\s\S]*?activitySummaryPayload\(network,\s*false\)[\s\S]*?"log-summary"/,
   /async function stableProofIndexLogPayload[\s\S]*?proofIndexCanonicalActivityPayload\(network,\s*\{[\s\S]*?snapshotId:\s*summarySnapshotId/,
-  /async function stableProofIndexLogPayload[\s\S]*?publicLogTotalCountFromSummary\([\s\S]*?pageSnapshotTotal !== publicSummaryTotal[\s\S]*?verifyStableLogCheckpointAfterRead\(summary,\s*network,\s*"log"\)/,
+  /async function stableProofIndexLogPayload[\s\S]*?publicLogTotalCountFromSummary\([\s\S]*?pageConfirmed === provenCounts\.confirmed[\s\S]*?activity\.length === publicSummaryTotal[\s\S]*?!pageCountsMatch[\s\S]*?verifyStableLogCheckpointAfterRead\(summary,\s*network,\s*"log"\)/,
+  /async function stableProofIndexLogHistoryPayload[\s\S]*?pageConfirmed === provenCounts\.confirmed && pageTotal >= pageConfirmed[\s\S]*?pageTotal === publicSummaryTotal[\s\S]*?fullLogPage && !pageCountsMatch[\s\S]*?verifyStableLogCheckpointAfterRead\(summary,\s*network,\s*"log-history"\)/,
   /async function stableProofIndexLogHistoryPayload[\s\S]*?boundSearchParams\.set\("snapshot",\s*summarySnapshotId\)[\s\S]*?proofIndexLogHistoryPayload\([\s\S]*?\{\s*currentRelational:\s*true\s*\}/,
   /CANONICAL_LOG_HISTORY_STABLE_SNAPSHOT_MISMATCH/,
   /CANONICAL_LOG_EXACT_QUERY_OUTSIDE_SNAPSHOT/,

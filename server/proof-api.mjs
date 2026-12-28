@@ -56349,6 +56349,30 @@ function publicLogTotalCountFromSummary(summary, fallbackTotal) {
   return fallback;
 }
 
+// Confirmed Log history is pinned to its authenticated summary. Pending rows
+// are best-effort: between two summary publications they can be dropped,
+// confirmed, re-timed or indexed late, and that must not make the last-good
+// snapshot unreadable. Only a summary that proves its confirmed count allows a
+// pending difference; otherwise the complete total still has to match.
+function provenPublicLogCounts(summary) {
+  const consistency = summary?.consistency;
+  const check = (Array.isArray(consistency?.checks) ? consistency.checks : [])
+    .find((item) => item?.name === "canonical-activity-count-matches-public-log");
+  const total = check?.details?.publicLogActivityCount;
+  const confirmed = check?.details?.publicLogConfirmedActivityCount;
+  return consistency?.ok === true &&
+    check?.ok === true &&
+    Number.isSafeInteger(total) &&
+    Number.isSafeInteger(confirmed) &&
+    confirmed >= 0 &&
+    confirmed <= total &&
+    check.details.canonicalActivityCount === total &&
+    check.details.canonicalConfirmedActivityCount === confirmed &&
+    publicLogTotalCountFromSummary(summary, -1) === total
+    ? { confirmed, pending: total - confirmed, total }
+    : null;
+}
+
 async function stableCanonicalLogSummaryPayload(network, surface) {
   const summary = await summaryPayloadWithCanonicalProvenance(
     await activitySummaryPayload(network, false),
@@ -56421,6 +56445,12 @@ async function stableProofIndexLogPayload(network) {
   );
   const pageSnapshotTotal = Number(page?.snapshotTotalCount ?? -1);
   const pagePending = activity.filter((item) => !item?.confirmed).length;
+  const pageConfirmed = activity.length - pagePending;
+  const provenCounts = provenPublicLogCounts(summary);
+  const pageCountsMatch = provenCounts
+    ? pageConfirmed === provenCounts.confirmed
+    : activity.length === publicSummaryTotal &&
+      (summaryPending < 0 || pagePending === summaryPending);
   const canonicalMinerFeeCoverage = verifiedCanonicalMinerFeeCoverage(
     page?.canonicalMinerFeeCoverage ?? page?.stats?.canonicalMinerFeeCoverage,
   );
@@ -56432,10 +56462,9 @@ async function stableProofIndexLogPayload(network) {
     summaryTotal < 0 ||
     pageHeight !== summaryHeight ||
     pageSnapshotId !== summarySnapshotId ||
-    pageTotal !== publicSummaryTotal ||
-    pageSnapshotTotal !== publicSummaryTotal ||
-    activity.length !== publicSummaryTotal ||
-    (summaryPending >= 0 && pagePending !== summaryPending) ||
+    pageTotal !== activity.length ||
+    pageSnapshotTotal !== activity.length ||
+    !pageCountsMatch ||
     !canonicalMinerFeeCoverage ||
     (summaryLatestEventBlock > 0 &&
       pageLatestEventBlock !== summaryLatestEventBlock)
@@ -56445,6 +56474,7 @@ async function stableProofIndexLogPayload(network) {
     );
     error.details = {
       code: "CANONICAL_LOG_STABLE_MISMATCH",
+      pageConfirmed,
       pageHeight: pageHeight || null,
       pageLatestEventBlock: pageLatestEventBlock || null,
       pagePending,
@@ -56452,6 +56482,7 @@ async function stableProofIndexLogPayload(network) {
       pageSnapshotTotal,
       pageTotal,
       publicSummaryTotal,
+      summaryConfirmed: provenCounts?.confirmed ?? null,
       summaryHeight,
       summaryLatestEventBlock: summaryLatestEventBlock || null,
       summaryPending,
@@ -56488,7 +56519,15 @@ async function stableProofIndexLogPayload(network) {
       latestEventBlock: pageLatestEventBlock || undefined,
     },
     summaryOnly: false,
-    totalCount: publicSummaryTotal,
+    ...(provenCounts
+      ? {
+          confirmedCount: pageConfirmed,
+          pendingCount: pagePending,
+          snapshotPendingCount: provenCounts.pending,
+          snapshotTotalCount: provenCounts.total,
+        }
+      : {}),
+    totalCount: activity.length,
   };
 }
 
@@ -56553,26 +56592,32 @@ async function stableProofIndexLogHistoryPayload(
     ? eligibility.pagination.query
     : "";
   const pageTotal = Number(page.totalCount ?? -1);
-  const pageTotalMatchesSummary =
-    pageTotal === publicSummaryTotal ||
-    (summaryTotal >= publicSummaryTotal && pageTotal === summaryTotal);
+  const fullLogPage = !requestedKind && !eligibility.pagination.query;
+  const pageConfirmed = exactLogCountValue(page.confirmedCount ?? -1);
+  const provenCounts = fullLogPage && pageConfirmed !== null
+    ? provenPublicLogCounts(summary)
+    : null;
+  const pageCountsMatch = provenCounts
+    ? pageConfirmed === provenCounts.confirmed && pageTotal >= pageConfirmed
+    : pageTotal === publicSummaryTotal ||
+      (summaryTotal >= publicSummaryTotal && pageTotal === summaryTotal);
   if (
     pageSnapshotId !== summarySnapshotId ||
     (!exactQueryTxid && pageHeight !== summaryHeight) ||
     (exactQueryTxid && (pageHeight <= 0 || pageHeight > summaryHeight)) ||
-    (!requestedKind &&
-      !eligibility.pagination.query &&
-      !pageTotalMatchesSummary)
+    (fullLogPage && !pageCountsMatch)
   ) {
     const error = freshDataUnavailableError(
       "Stable Log history page does not match its authenticated canonical summary snapshot.",
     );
     error.details = {
       code: "CANONICAL_LOG_HISTORY_STABLE_MISMATCH",
+      pageConfirmed,
       pageHeight: pageHeight || null,
       pageSnapshotId: pageSnapshotId || null,
       pageTotal: Number(page.totalCount ?? -1),
       publicSummaryTotal,
+      summaryConfirmed: provenCounts?.confirmed ?? null,
       summaryHeight,
       summarySnapshotId,
       summaryTotal,
@@ -56693,6 +56738,13 @@ async function stableProofIndexLogHistoryPayload(
       surface: "log-history",
     },
     snapshotId: summarySnapshotId,
+    ...(provenCounts
+      ? {
+          pendingCount: pageTotal - pageConfirmed,
+          snapshotPendingCount: provenCounts.pending,
+          snapshotTotalCount: provenCounts.total,
+        }
+      : {}),
   };
 }
 

@@ -1,45 +1,86 @@
 {
   "format": "pow-upgrade-impact-v1",
-  "upgrade": "backup-time-limit",
-  "liveCheck": "scripts/check-work-floor-display-live.mjs",
+  "upgrade": "log-pending-drift",
+  "liveCheck": "scripts/check-log-pending-drift-live.mjs",
   "ciTests": [
-    "scripts/check-upgrade-impact.test.mjs"
+    "scripts/check-upgrade-impact.test.mjs",
+    "server/db/log-pending-drift.test.mjs",
+    "server/db/log-history-page.test.mjs",
+    "scripts/check-work-mail-batch-backfill.test.mjs",
+    "scripts/check-work-batch-raw.test.mjs",
+    "scripts/check-pending-discovery-worker.test.mjs"
   ],
   "reviews": [
     {
       "targets": [
-        "backfill-reorg"
+        "activity",
+        "api"
       ],
       "disposition": "affected",
-      "reason": "The nightly database backup that recovery and rebuilds depend on may run for 180 minutes instead of 90, with the script stopping itself at 170. Dump format, verification, retention rules and the storage reserve are unchanged, and the retention monitor expects the new script hash.",
+      "reason": "The unfiltered stable Log and Log-history reads no longer return 503 when only pending items changed after the summary was published. The confirmed count must equal the count the summary proves; without that proof the complete total must match as before. Height, snapshot, block hash and fee coverage checks and every fresh read are unchanged. Responses add confirmed, pending and snapshot counts, and totals count the rows served.",
       "evidence": [
-        "scripts/check-backup-supervision.py",
-        "deploy/monitoring-reconciliation/pinned_backup_monitor.test.py"
+        "server/db/log-pending-drift.test.mjs",
+        "server/db/log-history-page.test.mjs",
+        "scripts/check-index-recovery-behavior.mjs",
+        "server/proof-api.mjs",
+        "server/db/proof-index-reader.mjs"
+      ]
+    },
+    {
+      "targets": [
+        "indexer",
+        "mail"
+      ],
+      "disposition": "affected",
+      "reason": "A pending Mail or other companion row in a WORK transaction is stored with the transaction's verified mempool time instead of the time of each verifier pass, so it no longer moves between passes. Confirmed rows still take their block time.",
+      "evidence": [
+        "scripts/check-work-mail-batch-backfill.test.mjs",
+        "scripts/check-work-batch-raw.test.mjs",
+        "scripts/check-pending-discovery-worker.test.mjs",
+        "scripts/backfill-proof-indexer.mjs"
+      ]
+    },
+    {
+      "targets": [
+        "computer"
+      ],
+      "disposition": "compatible",
+      "reason": "The Computer Log window uses the same reads. Its header counts come from the summary and its paging from the page total, so the added counts need no client change.",
+      "evidence": [
+        "scripts/check-log-snapshot-recovery.test.mjs",
+        "scripts/check-log-count-scope.test.mjs"
       ]
     },
     {
       "targets": [
         "accounting",
-        "activity",
-        "api",
+        "backfill-reorg",
+        "growth",
+        "local-signing",
+        "wire"
+      ],
+      "disposition": "compatible",
+      "reason": "Confirmed events, balances, network value, block replay, reorg handling, signing admission and protocol encodings are untouched. Pending rows never establish confirmed state.",
+      "evidence": [
+        "scripts/check-index-recovery-behavior.mjs",
+        "scripts/check-live-data-contract.mjs"
+      ]
+    },
+    {
+      "targets": [
         "boost",
         "browser",
         "code",
         "compatibility",
-        "computer",
         "desktop",
         "dns",
         "files",
-        "growth",
         "id",
         "inception",
-        "indexer",
         "infinity",
         "jobs",
         "landing",
         "liquidity",
-        "local-signing",
-        "mail",
         "marketplace",
         "nft",
         "notifications",
@@ -50,13 +91,13 @@
         "search",
         "token",
         "wallet",
-        "wire",
         "work"
       ],
       "disposition": "compatible",
-      "reason": "No page, API, indexer, wire format, accounting or signing code changes. The backup keeps its low CPU and I/O priority and its memory limits; only the time it may take changes.",
+      "reason": "No client code or other route changes. These surfaces do not depend on the unfiltered Log total, and the added response fields are optional.",
       "evidence": [
-        "scripts/check-backup-supervision.py"
+        "scripts/check-index-recovery-behavior.mjs",
+        "scripts/check-live-data-contract.mjs"
       ]
     }
   ]
