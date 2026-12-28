@@ -206,7 +206,7 @@ monitor_pid=$!
 run_backup_step /usr/bin/pg_dump \
   --dbname=proof_indexer \
   --format=custom \
-  --compress=gzip:6 \
+  --compress=zstd:3 \
   --file="${temporary_set}/proof_indexer.dump"
 run_backup_step /usr/bin/pg_dumpall \
   --globals-only \

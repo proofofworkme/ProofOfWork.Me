@@ -1,6 +1,6 @@
 {
   "format": "pow-upgrade-impact-v1",
-  "upgrade": "backup-time-limit",
+  "upgrade": "backup-compression",
   "liveCheck": "scripts/check-work-floor-display-live.mjs",
   "ciTests": [
     "scripts/check-upgrade-impact.test.mjs"
@@ -11,7 +11,7 @@
         "backfill-reorg"
       ],
       "disposition": "affected",
-      "reason": "The nightly database backup that recovery and rebuilds depend on may run for 180 minutes instead of 90, with the script stopping itself at 170. Dump format, verification, retention rules and the storage reserve are unchanged, and the retention monitor expects the new script hash.",
+      "reason": "The nightly database backup that recovery and rebuilds depend on is compressed with zstd level 3 instead of gzip level 6. The PostgreSQL custom format, checksums, catalog check, retention rules, storage reserve and time limits are unchanged, and the retention monitor expects the new script hash.",
       "evidence": [
         "scripts/check-backup-supervision.py",
         "deploy/monitoring-reconciliation/pinned_backup_monitor.test.py"
@@ -54,7 +54,7 @@
         "work"
       ],
       "disposition": "compatible",
-      "reason": "No page, API, indexer, wire format, accounting or signing code changes. The backup keeps its low CPU and I/O priority and its memory limits; only the time it may take changes.",
+      "reason": "No page, API, indexer, wire format, accounting or signing code changes. The backup keeps its low CPU and I/O priority and its memory limits; only how the dump file is compressed changes.",
       "evidence": [
         "scripts/check-backup-supervision.py"
       ]

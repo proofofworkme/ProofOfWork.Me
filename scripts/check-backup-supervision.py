@@ -109,6 +109,11 @@ exec sleep 30''' if phase == 'globals' else 'exit 0'))
         self.assertGreaterEqual(unit_limit - script_limit, 600)
         self.assertGreaterEqual(script_limit, 150 * 60)
 
+    def test_dump_uses_the_restore_tested_compression(self):
+        # The restore tools depend on this format; see "Backup compression" in the
+        # infrastructure notes before changing the method or the level.
+        self.assertEqual(re.findall(r'--compress=(\S+)', SOURCE), ['zstd:3'])
+
     def test_retention_monitor_expects_this_exact_script(self):
         monitor = (ROOT / 'deploy/monitoring-reconciliation/pinned_backup_monitor.py').read_text()
         expected = re.search(r"(?m)^TOOL_SHA256 = '([0-9a-f]{64})'$", monitor).group(1)
