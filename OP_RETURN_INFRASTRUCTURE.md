@@ -2395,8 +2395,8 @@ refuses only a running backup.
 
 Before the install, the package was rehearsed on a copy of the installed files:
 a failed start and a good install of each file, the three new rollbacks and the
-16 earlier ones. On that copy the new Log tests failed before the update and
-passed after it, and the index recovery check went from 551 to 553 of 558. The
+16 earlier ones. On that copy 29 of the 38 new Log tests that ran failed before the
+update and none after it, and the index recovery check went from 551 to 553 of 558. The
 other five are existing differences in the installed files.
 
 | Check | Before | After |
@@ -2408,7 +2408,10 @@ other five are existing differences in the installed files.
 | One-hour watch | | 13 clean readings: no restart, 25 answers of 503 and no other 5xx |
 
 The first Marketplace run used a local address by mistake, and the second ran
-out of the time its caller allowed.
+out of the time its caller allowed. An earlier watch stopped at 15:44 UTC on one
+log line it had not seen before (`Proof index mail event overlay failed`), logged
+when a mail read met a summary being replaced. The installed changes do not touch
+that code, so the line was accepted and the hour restarted at 15:48 UTC.
 
 Refused `/api/v1/log-history` reads, from the API log:
 
@@ -2418,6 +2421,7 @@ Refused `/api/v1/log-history` reads, from the API log:
 | Fresh read does not match the exact summary | 16 | 0 |
 | Reader's cursor belongs to an older snapshot (unchanged) | 175 | 8 |
 | Tip changed during the read (unchanged) | 2 | 1 |
+| Page does not match its snapshot membership (unchanged) | 1 | 0 |
 
 These refusals come in bursts, so 69 minutes are too short to compare; a full
 day's count is pending. Between 15:55:27 and 15:56:19 UTC four pending items
