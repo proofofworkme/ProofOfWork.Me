@@ -2,7 +2,9 @@
 """Private-process fault injection for the real logical backup watchdog."""
 from pathlib import Path
 import importlib.util
+import hashlib
 import os
+import re
 import signal
 import subprocess
 import tempfile
@@ -69,7 +71,8 @@ exec sleep 30''' if phase == 'globals' else 'exit 0'))
             if fault == 'watcher-exit':
                 text = text.replace('  while true; do', '  false\n  while true; do', 1)
             if fault == 'runtime':
-                text = text.replace('maximum_runtime_seconds=5400', 'maximum_runtime_seconds=1')
+                text, replaced = re.subn(r'(?m)^maximum_runtime_seconds=[0-9]+$', 'maximum_runtime_seconds=1', text)
+                self.assertEqual(replaced, 1)
             for original, replacement in [('df', df), ('stat', stat), ('psql', sql), ('pg_dump', dump), ('pg_dumpall', globals_command), ('pg_restore', restore), ('fuser', fuser)]:
                 text = text.replace('/usr/bin/' + original + ' ', replacement + ' ').replace('/usr/bin/' + original + ' \\\n', replacement + ' \\\n')
             script = root / 'backup.sh'; script.write_text(text)
@@ -98,6 +101,18 @@ exec sleep 30''' if phase == 'globals' else 'exit 0'))
 
     def test_free_space_failure_stops_globals_too(self):
         self.assertIn('free-space-read-failed', self.exercise('df', 'globals')[0])
+
+    def test_script_stops_before_the_unit_and_leaves_time_for_retention(self):
+        unit = (ROOT / 'deploy/proofofwork-postgres-logical-backup.service').read_text()
+        script_limit = int(re.search(r'(?m)^maximum_runtime_seconds=([0-9]+)$', SOURCE).group(1))
+        unit_limit = int(re.search(r'(?m)^TimeoutStartSec=([0-9]+)m$', unit).group(1)) * 60
+        self.assertGreaterEqual(unit_limit - script_limit, 600)
+        self.assertGreaterEqual(script_limit, 150 * 60)
+
+    def test_retention_monitor_expects_this_exact_script(self):
+        monitor = (ROOT / 'deploy/monitoring-reconciliation/pinned_backup_monitor.py').read_text()
+        expected = re.search(r"(?m)^TOOL_SHA256 = '([0-9a-f]{64})'$", monitor).group(1)
+        self.assertEqual(hashlib.sha256(SOURCE.encode()).hexdigest(), expected)
 
     def test_runtime_bound_stops_globals_too(self):
         self.assertIn('runtime-bound-exceeded', self.exercise('runtime', 'globals')[0])

@@ -49,7 +49,9 @@ minimum_free_bytes="${POW_POSTGRES_BACKUP_MIN_FREE_BYTES:-107374182400}"
 monitor_pid=''
 dump_pid=''
 owner_pid=$$
-maximum_runtime_seconds=5400
+# Must stay below TimeoutStartSec in the unit, which also covers retention, so
+# an overlong run stops here with a recorded reason.
+maximum_runtime_seconds=10200
 watchdog_started_seconds=${SECONDS}
 [[ "${minimum_free_bytes}" =~ ^[0-9]{1,15}$ ]] && ((minimum_free_bytes >= 10737418240)) || {
   echo 'Backup reserve must be an integer of at least 10 GiB.' >&2; exit 64;

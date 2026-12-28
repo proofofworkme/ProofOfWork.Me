@@ -5447,6 +5447,24 @@ plus the current database size with 10% and 1 GiB overhead, before starting a du
 A five-second guard terminates the new dump if free space crosses the reserve or
 the dump exceeds that measured budget. `--check-capacity` verifies the preflight
 without creating a backup. Failed partial sets are preserved and named in logs.
+
+The run has two time limits, and both must be raised together: the script stops
+itself after 170 minutes (`maximum_runtime_seconds`), and the unit after 180
+minutes (`TimeoutStartSec`), which leaves ten minutes for the retention checks
+that follow the dump. Both were 90 minutes until this change, drafted
+2026-12-28 and not installed yet. The database reached 79 GB and the run grew
+from 82 minutes on 2026-12-22 to 89 on 2026-12-27; on 2026-12-28 UTC systemd
+stopped it at 90 minutes, after the dump and its checksums were written but
+before the set was published. The 2026-12-27 set was kept. At the recent growth
+of about 1.4 minutes a night the new limit lasts some weeks, not indefinitely.
+Nearly all of the time is one process compressing with gzip, so faster
+compression is the lasting fix and needs its own restore test.
+
+The retention monitor checks the script's exact SHA-256, so install the script,
+the unit and `pinned_backup_monitor.py` together while no backup is running,
+then run `systemctl daemon-reload`. A preserved partial set also keeps that
+monitor failing until the owner decides what to do with it. A longer run can
+delay a node install that needs the backup lock to be free.
 The controller retains the newly completed set as the one logical recovery
 copy. It retires an older set only when its canonical directory, owner and mode,
 exact three-file inventory, checksums, non-empty globals archive, and readable
@@ -10859,7 +10877,7 @@ The approved release adds resource limits and whole-run supervision to logical
 backups, including dump, globals, catalog, hashing, and sync phases. Incomplete
 sets remain failure evidence; publication requires successful supervised phases.
 The scheduled service uses `MemoryHigh=24G`, `MemoryMax=32G`, `CPUQuota=200%`,
-`TasksMax=32`, and a 90-minute timeout. Limits do not establish physical checksums
+`TasksMax=32`, and at that time a 90-minute timeout. Limits do not establish physical checksums
 or PITR recovery. Backup pins and retention holds remain authoritative. Unmanaged manual `--apply`
 is refused; use `systemctl start proofofwork-postgres-logical-backup.service` so
 the reviewed cgroup also contains children after an owner SIGKILL. Capacity-only
