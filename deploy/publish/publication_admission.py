@@ -36,6 +36,7 @@ REVIEWED_RETIRED_PAIRS = (
     ('6975e2c9e105-20261220T041546Z', 'f130a5bf7ce2-20261218T212737Z'),
     ('835bd2326e2c-20261222T202214Z', '6975e2c9e105-20261220T041546Z'),
     ('0b476bf0869e-20261226T214953Z', '835bd2326e2c-20261222T202214Z'),
+    ('71967d1811bb-20261228T114944Z', '0b476bf0869e-20261226T214953Z'),
 )
 RETIREMENT_BASE = '/var/backups/proofofwork-ui'
 RETIREMENT_EVIDENCE = RETIREMENT_BASE + '/cleanup-evidence/older-backup-retirement-6fd05dc1e04e'
@@ -94,6 +95,16 @@ def retirement_obligation(observed):
     return {key: observed[key] for key in RETIREMENT_FIELDS}
 
 
+def exact_retirement(rule, pairs):
+    """The rule names one listed pair and only its predecessor's archive group and rollback root."""
+    for current, previous in pairs:
+        if rule.get('previousPair') == {'current': current, 'previous': previous}:
+            archive = RETIREMENT_BASE + '/releases/proofofwork-ui-release-' + previous + '.tgz'
+            return (rule.get('model') == 'private-stage-reviewed-retirement-v1' and rule.get('wouldRetire') == sorted(
+                [archive, archive + '.sha256', archive + '.provenance',
+                 RETIREMENT_BASE + '/rollback-roots/proofofwork-www-pre-' + current]))
+    return False
+
 
 def reviewed_forecast(rule):
     if not isinstance(rule, dict):
@@ -101,42 +112,20 @@ def reviewed_forecast(rule):
     if rule.get('model') == 'private-stage-zero-retirement-v1':
         return rule.get('wouldRetire') == []
     if 'verifiedRetiredPayloads' in rule:
-        pair = rule.get('previousPair')
-        approved = next(({'current': current, 'previous': previous}
-                         for current, previous in REVIEWED_RETIRED_PAIRS
-                         if pair == {'current': current, 'previous': previous}), None)
-        if approved is None:
-            return False
-        archive = RETIREMENT_BASE + '/releases/proofofwork-ui-release-' + approved['previous'] + '.tgz'
-        paths = sorted([archive + suffix for suffix in ('', '.sha256', '.provenance')] +
-                       [RETIREMENT_BASE + '/rollback-roots/proofofwork-www-pre-' + approved['current']])
-        return (rule.get('model') == 'private-stage-reviewed-retirement-v1'
-                and rule.get('wouldRetire') == paths
+        return (exact_retirement(rule, REVIEWED_RETIRED_PAIRS)
                 and retired_payload_proof(rule['verifiedRetiredPayloads'])
                 and rule.get('preservedFallback') is None and rule.get('preservedRelease1042') is None)
     # Exact user-reviewed transitions only; never infer authority for the next pair.
-    pair = rule.get('previousPair')
-    approved = (
+    hold = rule.get('preservedFallback') or {}
+    return (exact_retirement(rule, (
         ('69c31f4e1dcd-20261109T051556Z', '54088ca155bc-20261103T032112Z'),
         ('d4eeffaf28f1-20261109T160000Z', '69c31f4e1dcd-20261109T051556Z'),
         ('d9fa69d9e1e4-20261110T210615Z', 'd4eeffaf28f1-20261109T160000Z'),
         ('037f8db7edcc-20261111T182211Z', 'd9fa69d9e1e4-20261110T210615Z'),
         ('7eaad7ffc096-20261112T014141Z', '037f8db7edcc-20261111T182211Z'),
-        ('1042efea2aa1-20261112T074918Z', '7eaad7ffc096-20261112T014141Z'),
-    )
-    match = next(((current, previous) for current, previous in approved
-                  if pair == {'current': current, 'previous': previous}), None)
-    if match is None:
-        return False
-    outgoing, predecessor = match
-    archive = '/var/backups/proofofwork-ui/releases/proofofwork-ui-release-' + predecessor + '.tgz'
-    paths = sorted([archive, archive + '.sha256', archive + '.provenance',
-                    '/var/backups/proofofwork-ui/rollback-roots/proofofwork-www-pre-' + outgoing])
-    hold = rule.get('preservedFallback') or {}
-    return (rule.get('model') == 'private-stage-reviewed-retirement-v1'
-            and rule.get('previousPair') == {'current': outgoing, 'previous': predecessor}
-            and rule.get('wouldRetire') == paths and bool(hold.get('snapshotSha256'))
-            and set(paths).isdisjoint(hold['snapshotSha256']))
+        ('1042efea2aa1-20261112T074918Z', '7eaad7ffc096-20261112T014141Z')))
+            and bool(hold.get('snapshotSha256'))
+            and set(rule['wouldRetire']).isdisjoint(hold['snapshotSha256']))
 
 
 def require_obligation(observed, private, release=None):

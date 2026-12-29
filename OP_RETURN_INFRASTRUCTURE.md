@@ -1284,6 +1284,34 @@ The first `check` refused with a live reference in a process command line. The
 remote shell that started it also named the checkout path in a later command.
 Start the tool from a command that does not contain a selected path.
 
+### Fourth scope: four source checkouts — 2026-12-29
+
+On 2026-12-29 `/var/tmp/proofofwork-deploy` held 7,381,860,352 bytes of its 8 GiB
+budget. The last release plan reserved 1,313,976,320 bytes of staging, about
+106 MB more than was left, so the next release would be refused before upload.
+
+The tool's fixed scope is now the staging source checkouts of
+`416c2c1e5d99-20261215T221008Z`, `f130a5bf7ce2-20261218T212737Z`,
+`6975e2c9e105-20261220T041546Z` and `835bd2326e2c-20261222T202214Z`. None is live
+or rollback once the rotation of release `71967d1811bb` has completed, and the tool
+refuses until it has. The same files stay as before, and surface bundles stay out
+of scope. Only pins changed from the third scope:
+
+- The live and rollback pair is `71967d1811bb` over `0b476bf0869e`.
+- The configuration pin is the package installed on 2026-12-27,
+  `072ae711a9e8fb62802cf4ca1a294ac1534f6c892bc82c7f206d2feadc330b22`. Run this
+  scope before the next retention package install, which changes that file.
+- Each checkout's commit, tree and dependency fingerprint is checked against the
+  sealed admission record of the release that followed it.
+
+The read-only `inventory` on 2026-12-29 measured 1,246,543,872 bytes to free in
+39,344 files, with 37 receipt-named files kept in each checkout, and derived the
+pins. Evidence goes to
+`cleanup-evidence/ui-scratch-working-files-20261229-four-checkouts-v1`. Every
+commit is on GitHub `main`, so a checkout can be restored with
+`git checkout -- .` and `npm ci`. The owner approved this scope on 2026-12-29; the
+result is not recorded here yet.
+
 ## Never-published release archives — applied 2026-12-20
 
 On 2026-12-20 the UI host's root disk had 11,916,820,480 bytes free, below the
@@ -1718,6 +1746,32 @@ Before publication, an app run on `pages.proofofwork.me` in Chromium with the
 repository's all-frames test extension saw that extension's provider. After
 publication the page still saw it, and the running app did not. This was
 measured with the test extension, not with UniSat.
+
+## Publication forecast for the 71967d1811bb rollback pair — 2026-12-29
+
+The live pair is release `71967d1811bb-20261228T114944Z` over rollback
+`0b476bf0869e-20261226T214953Z`. The next publication carries the Log page
+recovery that reads a new summary when a page's snapshot expires (`42f148ee`). In
+the ordinary rotation it retires the outgoing rollback's archive group
+(`proofofwork-ui-release-0b476bf0869e-20261226T214953Z.tgz` with its `.sha256`
+and `.provenance`) and the rollback root
+`proofofwork-www-pre-71967d1811bb-20261228T114944Z`. This candidate adds exactly
+this ordered pair to `deploy/audit30/ui-storage.py` and
+`deploy/publish/publication_admission.py`. The successor storage writer SHA-256
+is `215fcd8556cc9263c6e4c9a0c3086a45a13688931672662783e1f537cf059d02`;
+`deploy/audit30/ui-release-policy.py` admits it and keeps every historical
+writer hash.
+
+The admission reader had 12 bytes left under its 16,384-byte bound. Its two
+forecast branches now share one rule for the pair, model and four retired paths,
+with the same results, and it is 15,695 bytes with this pair in it. Each later
+pair adds 72 bytes.
+
+The four retired paths are disjoint from the preserved groups, and a forecast
+that names a preserved path, the reversed pair or any later pair is refused.
+This is not installation or deletion authority: the installed retention package
+must be upgraded first, which uses the 25th of 64 chain places, and the
+retirement needs an owner decision at action time.
 
 ## Publication forecast for the 0b476bf0869e rollback pair — 2026-12-27
 
