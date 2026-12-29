@@ -1,32 +1,36 @@
 {
   "format": "pow-upgrade-impact-v1",
-  "upgrade": "backup-compression",
-  "liveCheck": "scripts/check-work-floor-display-live.mjs",
+  "upgrade": "log-recovery-cache",
+  "liveCheck": "scripts/check-log-pending-drift-live.mjs",
   "ciTests": [
-    "scripts/check-upgrade-impact.test.mjs"
+    "scripts/check-upgrade-impact.test.mjs",
+    "scripts/check-log-snapshot-recovery.test.mjs",
+    "scripts/check-log-snapshot-scoped-recovery.test.mjs",
+    "scripts/check-proof-api-client.test.mjs"
   ],
   "reviews": [
     {
       "targets": [
-        "backfill-reorg"
+        "activity",
+        "computer"
       ],
       "disposition": "affected",
-      "reason": "The nightly database backup that recovery and rebuilds depend on is compressed with zstd level 3 instead of gzip level 6. The PostgreSQL custom format, checksums, catalog check, retention rules, storage reserve and time limits are unchanged, and the retention monitor expects the new script hash. The base is the script with the 170-minute limit installed on 2026-12-28, whose first gzip run took 91.6 minutes; undoing this change returns to that script.",
+      "reason": "When a Log page is refused because its snapshot was replaced, the standalone and embedded Log now read the new summary from the server. Before, the browser could answer with its saved copy for up to a minute, so the recovery named the same snapshot and showed an error. It still retries once, checks the snapshot and network, and returns to the first page.",
       "evidence": [
-        "scripts/check-backup-supervision.py",
-        "deploy/monitoring-reconciliation/pinned_backup_monitor.test.py"
+        "scripts/check-log-snapshot-recovery.test.mjs",
+        "scripts/check-log-snapshot-scoped-recovery.test.mjs",
+        "scripts/check-proof-api-client.test.mjs"
       ]
     },
     {
       "targets": [
         "accounting",
-        "activity",
         "api",
+        "backfill-reorg",
         "boost",
         "browser",
         "code",
         "compatibility",
-        "computer",
         "desktop",
         "dns",
         "files",
@@ -54,9 +58,9 @@
         "work"
       ],
       "disposition": "compatible",
-      "reason": "No page, API, indexer, wire format, accounting or signing code changes. The backup keeps its low CPU and I/O priority and its memory limits; only how the dump file is compressed changes.",
+      "reason": "Only the Log recovery sets the new cache option. Every other page read keeps the browser cache rules it had, and no API, indexer, wire format, accounting, mail or signing code changes.",
       "evidence": [
-        "scripts/check-backup-supervision.py"
+        "scripts/check-proof-api-client.test.mjs"
       ]
     }
   ]

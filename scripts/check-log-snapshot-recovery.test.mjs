@@ -62,6 +62,13 @@ test("typed expiry refreshes stable head then replaces with page zero on its exa
   assert.ok(q.calls.every(c => c.network === "livenet" && c.options.signal === signal));
 });
 
+test("only the recovery summary skips the browser's saved copy", async () => {
+  // The browser may keep the expired summary for a minute. Reusing it would name the same snapshot again.
+  const q = queue([expiry(), head, page]);
+  await q.read("livenet", options, () => true);
+  assert.deepEqual(q.calls.map(c => c.options.cache), [undefined, "reload", undefined]);
+});
+
 for (const [label, error, request] of [
   ["count mismatch", new ProofApiRequestError("count", { status: 503, code: "CANONICAL_LOG_HISTORY_STABLE_MISMATCH" }), options],
   ["untyped same message", new Error(code), options],
