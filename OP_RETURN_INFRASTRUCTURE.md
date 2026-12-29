@@ -669,6 +669,31 @@ not all 1,452 rows.
 production overlay, so this fix can reach the node as a one-file update with
 the same hash fences, drained restart and automatic restore.
 
+### Browse builds wait for the index — 2026-12-28 (not installed)
+
+The background AMO browse build reads the whole market for about 3 seconds and
+then refuses the result unless the index and its worker are ready on Core's
+current block. After each new block it therefore built and discarded a snapshot
+about every 15 to 20 seconds until the index caught up.
+
+In a 20-minute read-only sample on 2026-12-28 (15:18 to 15:38 UTC, three new
+blocks) 11 builds were refused, 10 of them before the index had recorded the new
+block. API memory rose by about 2.6 GB between 15:27 and 15:30 UTC, and about
+2.1 GB of that rise coincided with three refused builds in a row. That is
+timing, not proof of cause; other refused builds added almost nothing.
+
+The build now asks the canonical read gate first and stops before any market
+read when the gate is not ready. The final checkpoint check already required
+the same readiness and still runs, so nothing new can be published and a
+refused build still keeps the last verified snapshot. A build that starts just
+before the index is ready now waits for the next attempt, normally within 15
+seconds. The API log then says `AMO browse build waits for the index to reach
+the current block` instead of the earlier refusal.
+
+After an install, compare API memory in the minutes after new blocks and the age
+of the browse snapshot after each block. To roll back, restore the previous
+`proof-api.mjs`.
+
 ## WORK floor refresh interval — 2026-12-10
 
 A trace on 2026-12-10 found the API's main thread blocked for more than 0.15
@@ -937,6 +962,30 @@ the time in its name is a label, not the start time. The list refresh, archive
 and release health are recorded once under "Shared token-state builds".
 `scripts/check-work-floor-display-live.mjs` passed at block 981259. The
 two-block case had not been observed in production when this was recorded.
+
+### Expired wallet replies leave the API's memory (2026-12-28; installed 2026-12-28 UTC)
+
+The API keeps each finished wallet credit reply (`wallet=1`) for 10 seconds, so
+that a repeated read does not rebuild it. An expired reply was removed only when
+the same key was read again. For a current read the key includes the block, so
+after a new block nothing asked for the old key, and the reply stayed until 300
+newer ones pushed it out.
+
+Storing a reply now first removes every expired one. How long a reply may be
+reused, the 300-entry limit, the key and all proof, Core and mempool checks are
+unchanged, so no answer changes. The last few replies stay until the next
+wallet read stores one.
+
+The large replies are about 6.6 MB of JSON. Replaying about 30 hours of API log
+entries up to 2026-12-28 12:44 UTC gave an estimate of 0.9 to 1.1 GB of held
+JSON, of which at most 28 MB could still be used. The log does not name wallets,
+so reply sizes stood in for them, and the size in memory was not measured on the
+node. This cache was not shown to cause the API's memory peaks.
+
+The install and the memory reading are in "Log and wallet reply install record —
+2026-12-28 UTC".
+`server/wallet-scoped-token-cache.test.mjs` runs the two cache functions from
+`proof-api.mjs`. To roll back, restore the previous `proof-api.mjs`.
 
 ### Summary responses answered while one refresh runs (2026-12-26; installed 2026-12-27 UTC)
 
@@ -1519,6 +1568,86 @@ after its other address reads, so most of that time is waiting for them. The
 first visitor after thirty quiet minutes still waits about seven seconds for
 the read itself, and one visit in each ten minutes starts a refresh on the
 node, which holds up other address reads while it runs.
+
+## App runner wallet isolation publication record — 2026-12-28
+
+With the owner's approval at each step, release `71967d1811bb-20261228T114944Z`
+(commit `71967d1811bbed3f1dd05f6241a4007b5069edee`, tree
+`a76962626241e65135e0ac47aa4125b32b306479`) replaced
+`0b476bf0869e-20261226T214953Z`. A running app now sits in a nested `srcdoc`
+frame, out of reach of a wallet extension that injects a provider into HTTP(S)
+frames (`48d54899`). The changed runner is served as `pages-runner-v2.html`
+(`71967d18`), and the earlier `pages-runner.html` was carried forward unchanged.
+No API change was needed.
+
+- Retention package, 18:09 to 19:08 UTC on 2026-12-27, from a plan that reported
+  `packageChain` 23 of 64 used: package
+  `05942d0efbd1973c6ce0ee9dc17eef14bcbb2f70e430fc88595ba7384cabaf59`, config
+  `072ae711a9e8fb62802cf4ca1a294ac1534f6c892bc82c7f206d2feadc330b22`, state
+  `3aed63731035d5abc9cfe2ea0d41b3434e1eab8c2c11da78c140c7b1d13393f2`, revision
+  486. 24 of 64 places are used. The host's 15-minute provenance check failed
+  four times while the install held the deploy lock and passed on its next run.
+- That package was built from `abfaeccd`. The first candidate,
+  `abfaeccd38fd-20261228T064525Z`, was built but failed its only preflight,
+  06:49 to 07:22 UTC, with `Prior compatibility capacity collision differs`: it
+  changed the bytes of `pages-runner.html` under the same name. It was never
+  uploaded. The package also serves `71967d18`, because none of its files
+  changed between the two commits.
+- Caddyfile, 11:47 to 11:49 UTC, before the build: `e38c13eb448a…` replaced by
+  `e31d49bd736ba6706476bd108ab1b9bc10dc1eee0e1052304df5ce50ba285b30` through the
+  unchanged `deploy/search/install-ui.py`. Its plan, manifest
+  `b2627208d26881909377f24675a19767317e423dafefc3a84542bdab2a2f2c65`, named the
+  release that was live at that time, which is what the installer verifies.
+  Receipt `liquidity-0b476bf0869e-20261226T214953Z-caddy-runner-v2`. Security
+  headers of 184 compared responses on 23 hosts did not change.
+- Node checkout synced and build, 11:49 to 11:52 UTC.
+- Preflight, 11:52 to 12:31 UTC, SHA-256
+  `aa910a7ea898e03fff6781dd00f3970b2c023e238b7a37dcbe26e8defc316e16`. Its
+  forecast named exactly the four paths listed in the forecast section for this
+  pair.
+- Upload, 12:32 to 14:02 UTC: plan, surfaces, then source.
+- Publication from plan
+  `93bbe4f4e74166630095a8268c62c51745c5f3939f914f97ef4be573bb904b12`
+  (`forward-1`, `deploy-scratch-v1`), 14:03 to 14:42 UTC: manifest
+  `9328b2d5396f139fbce021e36149c37eeea8100fa59dc9284249acfc82ee0e61`, archive
+  `8a8b0622b849d47c88e55ac77db1e2c12d1241287f32bfef33132231231ea0cc`, all prior
+  roots preserved, new rollback root
+  `proofofwork-www-pre-71967d1811bb-20261228T114944Z`.
+- The publisher child ran 26 minutes 45 seconds of its 40-minute bound at 24
+  package states.
+- The HTTPS byte comparison and the backup rotation have not run. The collector
+  does both, and the rotation needs the owner's decision first, so the outgoing
+  archive group and rollback root are still on the host.
+- The Publish renderer was reinstalled at 15:18 to 15:19 UTC, because this
+  release changed its copy of `src/app/seoMetadata.mjs`: plan
+  `59307b148fd0c57d0412f22f34e0874aa8860cff38640a694d935da24eb11144`, receipt
+  `/var/backups/proofofwork-ui/publish-render/71967d1811bb-initial`. The capture
+  was taken after publication and before the rotation, and installed at once.
+  All ten served files match the release and 34 of 34 article checks passed.
+
+After publication, 23 hostnames served source provenance for `71967d18` and the
+new runner with its own policy, and the earlier runner was unchanged. On the
+first run of the live checks, 14:42 to 14:44 UTC,
+`scripts/check-publish-ssr-live.mjs` got a 409 from `/api/v1/boost` and
+`scripts/check-work-floor-display-live.mjs` got a 503 from `/health`. Block
+982016 had arrived at 14:42:34 and its summary snapshot was generated at
+14:43:14, the gap described under "Display reads while a summary snapshot is
+being published". Both passed on a second full run at 14:45 UTC, as did
+`scripts/check-browser-references-live.mjs`,
+`scripts/check-liquidity-surface-live.mjs` and
+`scripts/check-wallet-reservations-live.mjs`, which had also passed on the
+first. The owner accepted the second run before the renderer was reinstalled.
+
+`npm run check:release-sync` stopped on the commit difference: `main` had moved
+to `f7f47a6e` (PR 176, the nightly backup time limits, no site or API source)
+during the release, and the owner chose to publish the finished build and let
+the next UI release carry that commit. Every other part of the check passed when
+run with `main` allowed at that commit only.
+
+Before publication, an app run on `pages.proofofwork.me` in Chromium with the
+repository's all-frames test extension saw that extension's provider. After
+publication the page still saw it, and the running app did not. This was
+measured with the test extension, not with UniSat.
 
 ## Publication forecast for the 0b476bf0869e rollback pair — 2026-12-27
 
@@ -2226,13 +2355,93 @@ read returned the same zero, so the rule was corrected.
 
 Memory peaked at 7.0 GB in that hour, against 6.2 GB for the replaced version,
 which answered fewer requests. The smaller verifier answer has therefore not
-been shown to lower the peak, and building it takes about as long as before. A
-full-day reading was still running when this was recorded.
+been shown to lower the peak, and building it takes about as long as before.
+Over 24.1 hours the peak was 9.2 GB, against 8.9 GB in 4.8 hours for the replaced
+version and 7.8 GB in 24.1 hours for the one before. It stayed near 7.2 GB for the
+first 17 hours, then rose in two steps; the cause of those was not found. Typical
+use was 4.3 to 5.3 GB, and the API did not restart.
 
 To roll back, restore this API file before any earlier change to it. The
 created file can stay: the restored API does not import it.
 `SUMMARY_SERVE_WHILE_REFRESHING_MAX_AGE_MS=0` with an API restart turns off
 only the summary change.
+
+### Log and wallet reply install record — 2026-12-28 UTC
+
+With the owner's approval, pull requests 178 and 180 reached the node together
+on 2026-12-28 UTC from commit `50c88e6fbebc381bf236103a60f578293520aa22`,
+through the same install tool. The owner granted 45,500 bytes; 38,333 were sent.
+
+| File | Update started (UTC) | Before, SHA-256 | After, SHA-256 |
+|---|---|---|---|
+| `server/db/proof-index-reader.mjs` | 15:40:40 | `e2854c2b9e874bd0a85e5dfc3e44836b81a2e69e13d1cb3b0cf04c96a1ff17c6` | `d91d051cd7ece1cc16ba9142898c70d1564d16a1ae64109e9262a2a9c607b078` |
+| `server/proof-api.mjs` | 15:40:47 | `5dea22ae4ed8d075ee1f9146e7fdf968e404c7e0a339b849627d35921b64f44f` | `a3f5c96a923094fceaa29bdee4be515f70e54ce4c8abcb991dfd2f16f6c22251` |
+| `scripts/backfill-proof-indexer.mjs` | 15:40:54 | `ae1c112d4e5a0b72fa29cd5f5310f79c84b12bf730f3f0c4ebfc16b5edaf6ba0` | `00cfa1d8efd52b60328e4c1c633c87967f5ab0a643d495f6890cb928d2fb91b5` |
+
+Each update restarted the gateway, API and worker once, the last at 15:40:54 UTC,
+and no restore was needed. The receipts are
+`log-fixes-{reader,api,indexer}-20261228T000000Z.json` in
+`/var/lib/proofofwork/amo-forward-settings/`; the time in their names is a
+label. The accepted overlay list kept its 107 overlays and moved to manifest
+`e8aa8680bb6e0d67975b590f1897ace031a2429272b224b17fe578a90319e5a4`, with
+evidence in
+`/data/proofofwork-release-backups/node-log-fixes-receipts-20261228`. The runtime
+archive that followed has runtime SHA-256
+`941548d819c266a47fb27ddf79c265c1b0e62688f042bc2b5c42ec01bfc14b89` and archive
+SHA-256 `7e55ef3f142dcbb44c42b777f905114edd990cbfeead73ce8d496c89b7d9bdbe`, and
+release health verified 40 of 40 archives.
+
+A first attempt at 15:39:43 UTC stopped in the install script's own opening
+check, before anything was sent: the check expected the backup service to be
+idle, and it read "failed" after the previous night's timeout. The check now
+refuses only a running backup.
+
+Before the install, the package was rehearsed on a copy of the installed files:
+a failed start and a good install of each file, the three new rollbacks and the
+16 earlier ones. On that copy 29 of the 38 new Log tests that ran failed before the
+update and none after it, and the index recovery check went from 551 to 553 of 558. The
+other five are existing differences in the installed files.
+
+| Check | Before | After |
+|---|---|---|
+| Log page reports proven and pending counts (`scripts/check-log-pending-drift-live.mjs`) | fails | passes at block 982024: 55,736 confirmed, 4 pending |
+| WORK floor display, wallet reservation, mail | not rerun | pass |
+| Published articles | not rerun | 34 of 34 |
+| Marketplace | not rerun | passes on its third run |
+| One-hour watch | | 13 clean readings: no restart, 25 answers of 503 and no other 5xx |
+
+The first Marketplace run used a local address by mistake, and the second ran
+out of the time its caller allowed. An earlier watch stopped at 15:44 UTC on one
+log line it had not seen before (`Proof index mail event overlay failed`), logged
+when a mail read met a summary being replaced. The installed changes do not touch
+that code, so the line was accepted and the hour restarted at 15:48 UTC.
+
+Refused `/api/v1/log-history` reads, from the API log:
+
+| Reason | 24 hours before | First 69 minutes after |
+|---|---|---|
+| Page does not match its summary (what pull request 178 changes) | 74 | 0 |
+| Fresh read does not match the exact summary | 16 | 0 |
+| Reader's cursor belongs to an older snapshot (unchanged) | 175 | 8 |
+| Tip changed during the read (unchanged) | 2 | 1 |
+| Page does not match its snapshot membership (unchanged) | 1 | 0 |
+
+These refusals come in bursts, so 69 minutes are too short to compare; a full
+day's count is pending. Between 15:55:27 and 15:56:19 UTC four pending items
+confirmed before the next summary was published, and the Log page kept
+answering. A pending Mail keeping its first time (the indexer's part) had not
+been seen in production when this was recorded.
+
+API memory in use was 7.6 GB, with a peak of 10.3 GB, just before the first
+restart, after 33 hours. Sixty-nine minutes after the last restart it was 2.6 GB with
+a peak of 4.9 GB. A restart also empties the memory, so this shows no saving; the
+full-day comparison is pending.
+
+To roll back, send the held undo commands newest first: indexer, API, reader.
+Each expects the file hash above and restarts the services once. They hold 7,155
+bytes. Undoing the API file alone removes the wallet reply change together with
+the API's part of the Log change. An API update installed later must be undone
+first.
 
 ### Liquidity V7 publication record — 2026-12-19 UTC
 
@@ -2282,9 +2491,9 @@ counting while frozen.
 
 The Publish renderer carries its own copy of `src/app/seoMetadata.mjs`, which
 this release changed, so `npm run check:release-sync` refused until the
-renderer was reinstalled. Capture it only after the retention cycle has
-completed: a capture taken earlier names the retired rollback root and the
-transfer refuses it. The reinstall from plan
+renderer was reinstalled. Do not let a capture span a retention cycle: one
+taken before a rotation and used after it names the retired rollback root, and
+the transfer refuses it. The reinstall from plan
 `f1ee6502d21b37881195284d5be5940fe92b19be05221a2ad39e83698a107049` completed at
 03:26 UTC with receipt
 `/var/backups/proofofwork-ui/publish-render/f130a5bf7ce2-initial`, and the
@@ -3894,7 +4103,9 @@ The pending WORK stage clears and rewrites its governed pending events in one
 transaction on every verifier pass. A pending event written back under the same
 event key keeps the row id and creation time it had before the clear, so an
 unchanged pending set leaves the public Log fingerprint unchanged and the
-stored summary is reused. A changed status, validity, event time or payload
+stored summary is reused. The Mail and other companion rows of a pending WORK
+transaction carry the same verified Core mempool time as its WORK rows, never
+the clock of the verifier pass. A changed status, validity, event time or payload
 still changes the fingerprint. Rows that were dropped or orphaned before the
 clear, and every confirmed write, take a new id as before.
 
@@ -4116,6 +4327,14 @@ cursors, out-of-snapshot rows, and unproved exact txid misses fail closed. Exact
 txid Log membership is bounded to the returned relational event ids and their
 snapshot-fenced canonical transaction/block rows; it never authenticates a page
 by scanning the entire activity ledger.
+An unfiltered stable Log or Log-history read must serve exactly the confirmed
+count proven by the summary's `canonical-activity-count-matches-public-log`
+check. Its pending count may differ in either direction, because pending rows
+change between summary publications. `totalCount`, `confirmedCount` and
+`pendingCount` describe the rows served; `snapshotTotalCount` and
+`snapshotPendingCount` describe the summary. If the summary does not prove a
+confirmed count, the complete total must match. A confirmed count, height,
+snapshot or hash mismatch is always a 503.
 Fresh reads and every signing/broadcast admission path remain exact-tip-only.
 Exact-tip truth is the canonical indexed height and hash matching Core, not the
 age of the worker heartbeat. A stale worker heartbeat keeps `/health` readiness
@@ -4301,6 +4520,8 @@ same hash-bound exact-tip Log summary. `indexedThroughBlock` is verified scan
 coverage, while `latestEventBlock` is the newest block containing a matching
 protocol event; an empty run of Bitcoin blocks must not be presented as index
 lag. A count, snapshot, height, hash, or readiness mismatch remains a 503.
+Fresh reads compare the complete total, pending rows included; only stable
+last-good reads accept a pending difference.
 Confirmed Log rows are pinned by snapshot height, hash, and `updated_at`.
 Pending Log visibility is noncanonical and best-effort: membership is bounded
 by `created_at` and the row's current `pending` status, so a later liveness
@@ -5451,9 +5672,9 @@ without creating a backup. Failed partial sets are preserved and named in logs.
 The run has two time limits, and both must be raised together: the script stops
 itself after 170 minutes (`maximum_runtime_seconds`), and the unit after 180
 minutes (`TimeoutStartSec`), which leaves ten minutes for the retention checks
-that follow the dump. Both were 90 minutes until this change, drafted
-2026-12-28 and not installed yet. The database reached 79 GB and the run grew
-from 82 minutes on 2026-12-22 to 89 on 2026-12-27; on 2026-12-28 UTC systemd
+that follow the dump. Both were 90 minutes until 2026-12-28; see the install
+record below. The database reached 79 GB and the run grew from 82 minutes on
+2026-12-22 to 89 on 2026-12-27; on 2026-12-28 UTC systemd
 stopped it at 90 minutes, after the dump and its checksums were written but
 before the set was published. The 2026-12-27 set was kept. At the recent growth
 of about 1.4 minutes a night the new limit lasts some weeks, not indefinitely.
@@ -5489,6 +5710,44 @@ the unit and `pinned_backup_monitor.py` together while no backup is running,
 then run `systemctl daemon-reload`. A preserved partial set also keeps that
 monitor failing until the owner decides what to do with it. A longer run can
 delay a node install that needs the backup lock to be free.
+
+Install record, 2026-12-28 UTC. With the owner's approval, pull request 176 reached
+the node at 12:05:50 UTC from commit `f7f47a6e8fce7274f8c3bd5a149e14d7d6a1a5ed`, in one
+step that held the operations lock and the backup lock and then ran
+`systemctl daemon-reload`. The API, indexer and database were not restarted.
+
+- `/usr/local/sbin/proofofwork-postgres-logical-backup`:
+  `4e5252ed8fcc8ce4ec863d6e027d429f146348f30be23d4eb5fe77cfd013a754` became
+  `fc819d8f7a178d69740ebc598f2a253855276c0465d0229ca55f3ea591f648a3`.
+- `/etc/systemd/system/proofofwork-postgres-logical-backup.service`:
+  `ba7af818256aac91e74213b320fc2c994059bf01cb176f6483ffb02ace25ba4d` became
+  `ef97fa00a56d89b8eb5440bd937c73d1c9a6983cf410abc7467d7208189f4461`.
+- `/usr/local/sbin/proofofwork-retention-protection`:
+  `d33967b729556ce833ad47831ad28e474941ccb2d50d2ad1eb363113c125bf7a` became
+  `754357b5db83308d37691d795c9f4bd3d5f458b70f488c0a9a7a979fbd457914`.
+
+The receipt and the three previous files are in
+`/var/lib/proofofwork-monitoring-reconciliation/20261228-backup-time-limit`. Before the
+install, the step and its undo were rehearsed on local copies with the installed
+bytes, with eight failure cases; each left the files as they were or restored
+them. After it, systemd reported a three-hour limit and an active timer, and the
+new script's `--check-capacity` passed with 306.6 GB available.
+
+The first backup under the new limit ran from 03:18:49 to 04:50:26 UTC on
+2026-12-29, 91.6 minutes, so the old 90-minute limit would have stopped it too.
+It published `proof_indexer-20261229T031849Z.dumpset`, 43,346,536,397 bytes, with
+its checksums and restore catalog verified, and retired the 2026-12-27 set. This
+was not a restore test.
+
+The failed 2026-12-28 run had left
+`.proof_indexer-20261228T031853Z.dumpset.tmp`, 42.9 GB, and the retention monitor
+reported "Incomplete backup requires review" while it was there. With the owner's
+approval, that one directory was permanently deleted after the new set was
+published. The monitor then reported no issues and `/data` had 347.6 GB free.
+
+To undo, restore the three saved files together while no backup is running, then
+run `systemctl daemon-reload`.
+
 The controller retains the newly completed set as the one logical recovery
 copy. It retires an older set only when its canonical directory, owner and mode,
 exact three-file inventory, checksums, non-empty globals archive, and readable

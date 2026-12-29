@@ -33786,10 +33786,17 @@ check("stable exact Log authenticates only its bounded event membership", async 
     "publicLogTotalCountFromSummary",
     { exactLogCountValue },
   );
+  const provenPublicLogCounts = isolatedFunction(
+    API_PATH,
+    "provenPublicLogCounts",
+    { publicLogTotalCountFromSummary },
+  );
   const stableProofIndexLogHistoryPayload = isolatedFunction(
     API_PATH,
     "stableProofIndexLogHistoryPayload",
     {
+      exactLogCountValue,
+      provenPublicLogCounts,
       activityKey: (candidate) =>
         [
           candidate?.kind,
@@ -33951,10 +33958,17 @@ check("stable Log history carries scan coverage across empty blocks", async () =
     "publicLogTotalCountFromSummary",
     { exactLogCountValue },
   );
+  const provenPublicLogCounts = isolatedFunction(
+    API_PATH,
+    "provenPublicLogCounts",
+    { publicLogTotalCountFromSummary },
+  );
   const stableProofIndexLogHistoryPayload = isolatedFunction(
     API_PATH,
     "stableProofIndexLogHistoryPayload",
     {
+      exactLogCountValue,
+      provenPublicLogCounts,
       freshDataUnavailableError: (message) => {
         const error = new Error(message);
         error.statusCode = 503;

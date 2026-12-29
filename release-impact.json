@@ -11,7 +11,7 @@
         "backfill-reorg"
       ],
       "disposition": "affected",
-      "reason": "The nightly database backup that recovery and rebuilds depend on is compressed with zstd level 3 instead of gzip level 6. The PostgreSQL custom format, checksums, catalog check, retention rules, storage reserve and time limits are unchanged, and the retention monitor expects the new script hash.",
+      "reason": "The nightly database backup that recovery and rebuilds depend on is compressed with zstd level 3 instead of gzip level 6. The PostgreSQL custom format, checksums, catalog check, retention rules, storage reserve and time limits are unchanged, and the retention monitor expects the new script hash. The base is the script with the 170-minute limit installed on 2026-12-28, whose first gzip run took 91.6 minutes; undoing this change returns to that script.",
       "evidence": [
         "scripts/check-backup-supervision.py",
         "deploy/monitoring-reconciliation/pinned_backup_monitor.test.py"

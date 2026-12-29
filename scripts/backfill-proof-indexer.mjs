@@ -32595,6 +32595,28 @@ function assertWorkQ16PendingCompanionCoverage(
   }
 }
 
+// A pending transaction has no block time, so its companion rows (mail and so
+// on) would take the clock of every verifier pass. That moves a still-pending
+// row past the published Log snapshot and rebuilds the summary for nothing. The
+// verifier already bound each WORK item to Core's mempool time, so use that.
+function pendingCompanionsAtMempoolTime(companionPrepared, verifiedItems) {
+  const mempoolTime = (Array.isArray(verifiedItems) ? verifiedItems : [])
+    .map((item) => itemTime(item))
+    .find(Boolean);
+  if (!mempoolTime) {
+    return companionPrepared;
+  }
+  return companionPrepared.map((entry) => {
+    const item = {
+      ...(entry?.item ?? entry),
+      blockTime: mempoolTime,
+      createdAt: mempoolTime,
+      timestamp: mempoolTime,
+    };
+    return entry?.item ? { ...entry, item } : item;
+  });
+}
+
 async function preparedWorkQ16PendingStageDecisions(stageResponse) {
   return boundedMapWithConcurrency(
     stageResponse.decisions,
@@ -32687,17 +32709,20 @@ async function preparedWorkQ16PendingStageDecisions(stageResponse) {
         (message) => message?.prefix !== "pwt1:",
       );
       const companionPrepared = companionMessages.length > 0
-        ? await preparedProtocolItemsForTx(
-            hydrated,
-            companionMessages,
-            PENDING_ONLY_BACKFILL
-              ? {
-                  pendingVerifierDeadlineMs:
-                    BACKFILL_PROCESS_STARTED_AT_MS +
-                    PENDING_ONLY_CHILD_TIMEOUT_MS -
-                    PENDING_ONLY_PERSISTENCE_HEADROOM_MS,
-                }
-              : {},
+        ? pendingCompanionsAtMempoolTime(
+            await preparedProtocolItemsForTx(
+              hydrated,
+              companionMessages,
+              PENDING_ONLY_BACKFILL
+                ? {
+                    pendingVerifierDeadlineMs:
+                      BACKFILL_PROCESS_STARTED_AT_MS +
+                      PENDING_ONLY_CHILD_TIMEOUT_MS -
+                      PENDING_ONLY_PERSISTENCE_HEADROOM_MS,
+                  }
+                : {},
+            ),
+            decision.items,
           )
         : [];
       assertWorkQ16PendingCompanionCoverage(
