@@ -2355,8 +2355,11 @@ read returned the same zero, so the rule was corrected.
 
 Memory peaked at 7.0 GB in that hour, against 6.2 GB for the replaced version,
 which answered fewer requests. The smaller verifier answer has therefore not
-been shown to lower the peak, and building it takes about as long as before. A
-full-day reading was still running when this was recorded.
+been shown to lower the peak, and building it takes about as long as before.
+Over 24.1 hours the peak was 9.2 GB, against 8.9 GB in 4.8 hours for the replaced
+version and 7.8 GB in 24.1 hours for the one before. It stayed near 7.2 GB for the
+first 17 hours, then rose in two steps; the cause of those was not found. Typical
+use was 4.3 to 5.3 GB, and the API did not restart.
 
 To roll back, restore this API file before any earlier change to it. The
 created file can stay: the restored API does not import it.
@@ -5669,9 +5672,9 @@ without creating a backup. Failed partial sets are preserved and named in logs.
 The run has two time limits, and both must be raised together: the script stops
 itself after 170 minutes (`maximum_runtime_seconds`), and the unit after 180
 minutes (`TimeoutStartSec`), which leaves ten minutes for the retention checks
-that follow the dump. Both were 90 minutes until this change, drafted
-2026-12-28 and not installed yet. The database reached 79 GB and the run grew
-from 82 minutes on 2026-12-22 to 89 on 2026-12-27; on 2026-12-28 UTC systemd
+that follow the dump. Both were 90 minutes until 2026-12-28; see the install
+record below. The database reached 79 GB and the run grew from 82 minutes on
+2026-12-22 to 89 on 2026-12-27; on 2026-12-28 UTC systemd
 stopped it at 90 minutes, after the dump and its checksums were written but
 before the set was published. The 2026-12-27 set was kept. At the recent growth
 of about 1.4 minutes a night the new limit lasts some weeks, not indefinitely.
@@ -5683,6 +5686,44 @@ the unit and `pinned_backup_monitor.py` together while no backup is running,
 then run `systemctl daemon-reload`. A preserved partial set also keeps that
 monitor failing until the owner decides what to do with it. A longer run can
 delay a node install that needs the backup lock to be free.
+
+Install record, 2026-12-28 UTC. With the owner's approval, pull request 176 reached
+the node at 12:05:50 UTC from commit `f7f47a6e8fce7274f8c3bd5a149e14d7d6a1a5ed`, in one
+step that held the operations lock and the backup lock and then ran
+`systemctl daemon-reload`. The API, indexer and database were not restarted.
+
+- `/usr/local/sbin/proofofwork-postgres-logical-backup`:
+  `4e5252ed8fcc8ce4ec863d6e027d429f146348f30be23d4eb5fe77cfd013a754` became
+  `fc819d8f7a178d69740ebc598f2a253855276c0465d0229ca55f3ea591f648a3`.
+- `/etc/systemd/system/proofofwork-postgres-logical-backup.service`:
+  `ba7af818256aac91e74213b320fc2c994059bf01cb176f6483ffb02ace25ba4d` became
+  `ef97fa00a56d89b8eb5440bd937c73d1c9a6983cf410abc7467d7208189f4461`.
+- `/usr/local/sbin/proofofwork-retention-protection`:
+  `d33967b729556ce833ad47831ad28e474941ccb2d50d2ad1eb363113c125bf7a` became
+  `754357b5db83308d37691d795c9f4bd3d5f458b70f488c0a9a7a979fbd457914`.
+
+The receipt and the three previous files are in
+`/var/lib/proofofwork-monitoring-reconciliation/20261228-backup-time-limit`. Before the
+install, the step and its undo were rehearsed on local copies with the installed
+bytes, with eight failure cases; each left the files as they were or restored
+them. After it, systemd reported a three-hour limit and an active timer, and the
+new script's `--check-capacity` passed with 306.6 GB available.
+
+The first backup under the new limit ran from 03:18:49 to 04:50:26 UTC on
+2026-12-29, 91.6 minutes, so the old 90-minute limit would have stopped it too.
+It published `proof_indexer-20261229T031849Z.dumpset`, 43,346,536,397 bytes, with
+its checksums and restore catalog verified, and retired the 2026-12-27 set. This
+was not a restore test.
+
+The failed 2026-12-28 run had left
+`.proof_indexer-20261228T031853Z.dumpset.tmp`, 42.9 GB, and the retention monitor
+reported "Incomplete backup requires review" while it was there. With the owner's
+approval, that one directory was permanently deleted after the new set was
+published. The monitor then reported no issues and `/data` had 347.6 GB free.
+
+To undo, restore the three saved files together while no backup is running, then
+run `systemctl daemon-reload`.
+
 The controller retains the newly completed set as the one logical recovery
 copy. It retires an older set only when its canonical directory, owner and mode,
 exact three-file inventory, checksums, non-empty globals archive, and readable
