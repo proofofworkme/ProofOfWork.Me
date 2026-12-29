@@ -3821,13 +3821,18 @@ async function readJson(requestedUrl, options = {}) {
       ? AbortSignal.any([controller.signal, options.signal])
       : controller.signal;
     try {
-      const internalVerifier = url.pathname.startsWith("/api/v1/internal/");
+      const internalVerifier =
+        options.internalVerifier === true ||
+        url.pathname.startsWith("/api/v1/internal/");
       const loopbackApi = ["127.0.0.1", "::1", "[::1]", "localhost"].includes(
         url.hostname.toLowerCase(),
       );
       if (internalVerifier && INTERNAL_VERIFIER_TOKEN.length < 32) {
-        throw new Error(
-          "POW_INTERNAL_VERIFIER_TOKEN is required for canonical verifier calls",
+        throw Object.assign(
+          new Error(
+            "POW_INTERNAL_VERIFIER_TOKEN is required for canonical verifier calls",
+          ),
+          { code: "POW_INTERNAL_VERIFIER_TOKEN_REQUIRED" },
         );
       }
       const headers = {
@@ -12285,6 +12290,8 @@ async function tokenHistorySnapshotsForScope(scope, ledgerSnapshotId) {
       "/api/v1/token",
       scopedTokenSnapshotSourceParams(scope, scope.params),
     ),
+    // The API serves every credit at once only to this authenticated read.
+    { internalVerifier: scope.key === "all" },
   );
   const expectedSnapshotId = String(ledgerSnapshotId ?? "").trim();
   const sourceSnapshotId = String(rawState?.snapshotId ?? "").trim();
@@ -17944,6 +17951,14 @@ async function storeLedgerSnapshot(client, options = {}) {
         tokenHistoryPayloads[scope.key] = tokenSnapshot.historyPayloads;
         tokenStatePayloads[scope.key] = tokenSnapshot.statePayload;
       } catch (error) {
+        // A refused read is a setup fault. Storing it as an empty state would
+        // read back as a ledger with no credits.
+        if (
+          error?.details?.code === "TOKEN_SCOPE_REQUIRED" ||
+          error?.code === "POW_INTERNAL_VERIFIER_TOKEN_REQUIRED"
+        ) {
+          throw error;
+        }
         console.error(
           JSON.stringify({
             error: error?.message ?? String(error),
