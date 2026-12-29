@@ -56,7 +56,7 @@
         "work"
       ],
       "disposition": "compatible",
-      "reason": "Every page and wallet read already names a credit, or sends an address with wallet=1, or uses the summary and history routes, and those requests pass unchanged. No page, wire format, accounting, signing or stored data changes. The branch also carries main's publication and staging-cleanup tooling for the 71967d1811bb over 0b476bf0869e pair unchanged; it does not touch the API or a built surface.",
+      "reason": "Every page and wallet read already names a credit, or sends an address with wallet=1, or uses the summary and history routes, and those requests pass unchanged. No page, wire format, accounting, signing or stored data changes. The branch also carries main's publication and staging-cleanup tooling for the 71967d1811bb over 0b476bf0869e pair unchanged, including the cleanup record that names its releases; it does not touch the API or a built surface.",
       "evidence": [
         "server/unscoped-token-read.test.mjs",
         "src/App.tsx",
