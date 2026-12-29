@@ -1352,8 +1352,13 @@ The read-only `inventory` on 2026-12-29 measured 1,246,543,872 bytes to free in
 pins. Evidence goes to
 `cleanup-evidence/ui-scratch-working-files-20261229-four-checkouts-v1`. Every
 commit is on GitHub `main`, so a checkout can be restored with
-`git checkout -- .` and `npm ci`. The owner approved this scope on 2026-12-29; the
-result is not recorded here yet.
+`git checkout -- .` and `npm ci`. The owner approved this scope on 2026-12-29.
+
+It ran the same day, 19:05 to 19:10 UTC, after the rotation completed and before
+the next retention package install. The fresh `inventory` matched the pins, and
+`apply` freed 39,344 files and 1,246,543,872 bytes. The staging area went from
+7,381,860,352 to 6,135,316,480 bytes. Receipt
+`00a150dd4678bcfbaed34c03334093e1db265edb76c09e65a01d564306252b41`.
 
 ## Never-published release archives — applied 2026-12-20
 
@@ -1710,6 +1715,76 @@ first visitor after thirty quiet minutes still waits about seven seconds for
 the read itself, and one visit in each ten minutes starts a refresh on the
 node, which holds up other address reads while it runs.
 
+## Log page recovery publication record — 2026-12-29
+
+With the owner's approval of every step, release `5f69f8fe599f-20261229T201652Z`
+(commit `5f69f8fe599fd613399632ce6830cc9f28c2c6bb`, tree
+`e56eb827bbf276014814d7e1cb1b82334b4ec9ed`) replaced
+`71967d1811bb-20261228T114944Z`. When a Log page is refused because its
+snapshot was replaced, the page now asks the server for the new summary instead
+of reading the browser's saved copy of the old one (`42f148ee`). No API change,
+Caddyfile change or Publish renderer reinstall was needed.
+
+- Rotation of the previous release, 17:22 to 19:02 UTC. The collector first
+  compared 2,990 public files over HTTPS with the archive, then retired exactly
+  the four paths in the forecast section for the `0b476bf0869e` pair. State
+  `f85018d4453a38a4841f14b269109e8a9a844c6391e157a6da714456fe03a1ac`, revision
+  493.
+- Source checkout cleanup, the fourth scope, 19:05 to 19:10 UTC: 39,344 files and
+  1,246,543,872 bytes, with 37 receipt-named files kept in each checkout. The
+  staging area went from 7,381,860,352 to 6,135,316,480 bytes. Receipt
+  `00a150dd4678bcfbaed34c03334093e1db265edb76c09e65a01d564306252b41`.
+- Retention package, 19:10 to 20:10 UTC, from a plan that reported `packageChain`
+  24 of 64 used: package
+  `7acb1041c6fd9026ad81422fc06d5c87da68d11926b050036c94b0a655c33613`, config
+  `5ac7c215b2e2532b424b51f3975f69007167f10a156041d60bf00f6a46a7a350`, state
+  `31b440c338464ae250040e222a86dc6b769291810463c546659b6b97ea028741`, revision
+  495. 25 of 64 places are used. The host's 15-minute provenance check failed
+  while the rotation and the install held the deploy lock, and passed on its
+  next run.
+- Node checkout synced and build, 20:16 to 20:19 UTC.
+- Preflight, 20:20 to 20:58 UTC, SHA-256
+  `a7dd938a1084657ee80b9caa8d792b580fcf185be34758d4461fe222b53fcd5e`. Its
+  forecast named exactly the four paths listed in the forecast section for this
+  pair.
+- Upload, 21:02 to 22:33 UTC: plan, surfaces, then source.
+- Publication from plan
+  `473bc671da41b365f04d8e0decb24dd4c2e3a26d982419ee98b737cc72813cf0`
+  (`forward-1`, `deploy-scratch-v1`), 22:33 to 23:13 UTC: manifest
+  `532560531e3a33f26b08a8b1ae4cfbe233088e15cf86b3f38884b003f3d34d68`, archive
+  `eac700a441b056f8edfa1671eccd1e3e31754b0b36a4f590a635a1a784ce929d`, all prior
+  roots preserved, new rollback root
+  `proofofwork-www-pre-5f69f8fe599f-20261229T201652Z`.
+- The publisher child ran 27 minutes 22 seconds of its 40-minute bound at 25
+  package states.
+- The HTTPS byte comparison and rotation of this release have not run. The
+  rotation needs the owner's decision first, so the outgoing archive group and
+  rollback root are still on the host.
+
+After publication, 23 hostnames served source provenance for `5f69f8fe`, and 207
+compared responses kept the same security headers. The earlier
+`pages-runner.html` was not carried forward and now answers 404 on all 23
+hostnames, so a tab opened before `71967d18` needs a reload to run an app.
+`scripts/check-log-pending-drift-live.mjs`,
+`scripts/check-publish-ssr-live.mjs` (34 of 34),
+`scripts/check-browser-references-live.mjs`,
+`scripts/check-liquidity-surface-live.mjs`,
+`scripts/check-wallet-reservations-live.mjs`,
+`scripts/check-work-floor-display-live.mjs` and `npm run check:release-sync`
+passed on their first run.
+
+The Log recovery was checked on the live page in Chromium by giving it an expired
+snapshot and letting the server refuse it. Before this release the page read its
+summary from the browser's saved copy. After it, the page asked the server with
+`no-cache`, got the new snapshot and showed its entries with no error. Safari,
+Firefox and wallet browsers were not tested.
+
+The host's provenance check failed while the uploads and the publication held the
+deploy lock, and passed at 23:16 UTC. The storage forecast reports an allocation
+review again: with this release's upload in it, the staging area measured
+6,867,464,192 bytes at 23:02 UTC, over its 6,442,450,944-byte review line and
+under its 8 GiB limit.
+
 ## App runner wallet isolation publication record — 2026-12-28
 
 With the owner's approval at each step, release `71967d1811bb-20261228T114944Z`
@@ -1756,9 +1831,13 @@ No API change was needed.
   `proofofwork-www-pre-71967d1811bb-20261228T114944Z`.
 - The publisher child ran 26 minutes 45 seconds of its 40-minute bound at 24
   package states.
-- The HTTPS byte comparison and the backup rotation have not run. The collector
-  does both, and the rotation needs the owner's decision first, so the outgoing
-  archive group and rollback root are still on the host.
+- The HTTPS byte comparison and the backup rotation ran on 2026-12-29, 17:22 to
+  19:02 UTC, before the next release. 23 hostnames and 2,990 public files matched
+  the archive. The owner approved the rotation before the collector started. It
+  retired the three `proofofwork-ui-release-835bd2326e2c-20261222T202214Z.tgz`
+  files and `proofofwork-www-pre-0b476bf0869e-20261226T214953Z`, and the cycle
+  completed at revision 493. The pair was then `71967d1811bb-20261228T114944Z`
+  over `0b476bf0869e-20261226T214953Z`.
 - The Publish renderer was reinstalled at 15:18 to 15:19 UTC, because this
   release changed its copy of `src/app/seoMetadata.mjs`: plan
   `59307b148fd0c57d0412f22f34e0874aa8860cff38640a694d935da24eb11144`, receipt
