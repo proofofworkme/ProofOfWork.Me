@@ -1033,6 +1033,48 @@ and release health are recorded once under "Shared token-state builds".
 `scripts/check-work-floor-display-live.mjs` passed at block 981259. The
 two-block case had not been observed in production when this was recorded.
 
+### Credit reads must name a credit or a wallet — 2026-12-29 (not installed)
+
+`GET /api/v1/token` with no asset and no wallet returned every credit's whole
+ledger. One such request at 16:26:17 UTC on 2026-12-29 took 19.8 seconds and
+built 329,576,689 bytes. API memory rose from about 3.3 to 6.0 GB, stayed there
+for about ten minutes, then fell to about 4.4 GB. Wallet and registry reads in
+the same minute took up to 41 seconds. The link is likely, not proven.
+
+The API now answers that request with 400 `TOKEN_SCOPE_REQUIRED` and the routes
+to use instead, before any index, database or Core work. A blank asset counts as
+no asset. An address without `wallet=1` is refused too, because the address was
+only a hint and the reply was still the whole ledger. A shortened 200 reply was
+rejected because a caller could take it for the complete ledger.
+
+No page sends this request. The one repository caller is the indexer's full
+ledger snapshot (`POW_INDEX_BACKFILL_STORE_LEDGER_SNAPSHOT=1`), which reads
+every credit for its `all` scope. That read now sends the internal verifier
+header on loopback, and the API still applies the canonical read gate to it. If
+the token is missing or the API refuses the read, the snapshot stops instead of
+storing an empty `all` state. The snapshot's 8 MiB storage limit is unchanged,
+so a ledger of the size above cannot be stored by that job.
+
+A public `asset=WORK` read without a wallet or `fresh=1` can still build the whole
+WORK ledger, one at a time. None appears in the API log from 2026-12-23 16:00 to
+2026-12-29 16:48 UTC, so its current size is unknown. With `fresh=1` the stored
+summary normally answers instead, 0.9 to 1.0 MB in that log; if that summary is
+unavailable, the read can fall back to the whole ledger. This change limits
+neither.
+
+Install `scripts/backfill-proof-indexer.mjs` before or together with
+`server/proof-api.mjs`; the older API ignores the extra header. After the
+install, check the refusal on testnet first, because an API without this change
+would build the full livenet reply:
+
+```bash
+curl -s -w '\n%{http_code}\n' "https://computer.proofofwork.me/api/v1/token?network=testnet"
+```
+
+It must print `TOKEN_SCOPE_REQUIRED` and 400. `server/unscoped-token-read.test.mjs`
+runs the real request checks and the indexer's read. To roll back, restore the
+previous `proof-api.mjs`; the indexer script works with either version.
+
 ### Expired wallet replies leave the API's memory (2026-12-28; installed 2026-12-28 UTC)
 
 The API keeps each finished wallet credit reply (`wallet=1`) for 10 seconds, so
@@ -4434,7 +4476,8 @@ deleting history. Exact root-set matching, locked fingerprint/provenance
 verification, and capacity checks remain mandatory.
 
 `POW_INDEX_READS=token-state` enables default `/api/v1/token`
-reads from stored token-state snapshots for global and scoped credit views,
+reads from stored token-state snapshots for scoped credit views and the
+indexer's authenticated all-credit read,
 including AMO active/sealed books and sale-ticket lifecycle arrays.
 Missing, stale, incomplete, wallet-scoped, or address-scoped state reads fall
 back to the canonical node/API path. `POW_INDEX_SHADOW_READS=token-history`
@@ -10337,7 +10380,8 @@ GET /api/v1/ids?network=livenet
 GET /api/v1/ids/:id?network=livenet
 POST /api/v1/broadcast/tx
 POST /api/v1/broadcast/slipstream
-GET /api/v1/token?network=livenet
+GET /api/v1/token?network=livenet&asset=:asset
+GET /api/v1/token?network=livenet&address=:address&wallet=1
 GET /api/v1/token-summary?network=livenet
 GET /api/v1/token-history?network=livenet
 GET /api/v1/work-floor?network=livenet
@@ -10367,8 +10411,14 @@ because computing them repeats the full WORK write-status check. Read that
 status from `/api/v1/work-floor`. Other WORK-scoped `/api/v1/token` replies
 still include it, and WORK broadcast admission is unchanged.
 
-Any other `/api/v1/token` reply for WORK or for every credit carries the whole
-ledger, about 80 MB, so each API process serves one at a time. A request that
+A public `/api/v1/token` read must name an asset, or a wallet with `address` and
+`wallet=1`. Otherwise it gets 400 `TOKEN_SCOPE_REQUIRED` with the routes to use.
+Only the indexer's authenticated loopback read may still ask for every credit.
+
+Any other `/api/v1/token` reply for WORK, or that indexer read, can carry the
+whole ledger (about 80 MB for WORK in September 2026; every credit was 330 MB on
+2026-12-29), so each API process serves one at a time. A `fresh=1` WORK read is
+normally answered from the stored summary, about 1 MB. A request that
 arrives while one is being built or sent gets 503 `FULL_TOKEN_READ_BUSY` with
 `Retry-After: 30`, and a reply still downloading after 15 minutes is cut off.
 A non-fresh read of this kind does not start the live WORK address scan, so it

@@ -1,43 +1,41 @@
 {
   "format": "pow-upgrade-impact-v1",
-  "upgrade": "log-recovery-cache",
-  "liveCheck": "scripts/check-log-pending-drift-live.mjs",
+  "upgrade": "credit-read-scope",
+  "liveCheck": "scripts/check-wallet-reservations-live.mjs",
   "ciTests": [
-    "scripts/check-upgrade-impact.test.mjs",
-    "scripts/check-log-snapshot-recovery.test.mjs",
-    "scripts/check-log-snapshot-scoped-recovery.test.mjs",
-    "scripts/check-proof-api-client.test.mjs"
+    "server/unscoped-token-read.test.mjs",
+    "scripts/check-upgrade-impact.test.mjs"
   ],
   "reviews": [
     {
       "targets": [
-        "activity",
-        "computer"
+        "api",
+        "backfill-reorg",
+        "indexer"
       ],
       "disposition": "affected",
-      "reason": "When a Log page is refused because its snapshot was replaced, the standalone and embedded Log now read the new summary from the server. Before, the browser could answer with its saved copy for up to a minute, so the recovery named the same snapshot and showed an error. It still retries once, checks the snapshot and network, and returns to the first page.",
+      "reason": "A public GET /api/v1/token that names neither an asset nor a wallet now gets 400 TOKEN_SCOPE_REQUIRED with the routes to use, instead of a reply of about 330 MB built in the API process. The indexer's optional full ledger snapshot is the only repository caller. It now authenticates that one loopback read, still passes the canonical read gate, and stops instead of storing an empty state if the read is refused. Install the indexer script before or with the API. Rollback is the previous proof-api.mjs.",
       "evidence": [
-        "scripts/check-log-snapshot-recovery.test.mjs",
-        "scripts/check-log-snapshot-scoped-recovery.test.mjs",
-        "scripts/check-proof-api-client.test.mjs"
+        "server/unscoped-token-read.test.mjs",
+        "server/proof-api.mjs",
+        "scripts/backfill-proof-indexer.mjs"
       ]
     },
     {
       "targets": [
         "accounting",
-        "api",
-        "backfill-reorg",
+        "activity",
         "boost",
         "browser",
         "code",
         "compatibility",
+        "computer",
         "desktop",
         "dns",
         "files",
         "growth",
         "id",
         "inception",
-        "indexer",
         "infinity",
         "jobs",
         "landing",
@@ -58,9 +56,13 @@
         "work"
       ],
       "disposition": "compatible",
-      "reason": "Only the Log recovery sets the new cache option. Every other page read keeps the browser cache rules it had, and no API, indexer, wire format, accounting, mail or signing code changes. The release also lists the 71967d1811bb over 0b476bf0869e pair as the next reviewed ordinary rotation in the storage writer and the publication admission reader, and scopes the UI staging cleanup tool to four superseded source checkouts, which its evidence record now names; neither changes a built surface.",
+      "reason": "Every page and wallet read already names a credit, or sends an address with wallet=1, or uses the summary and history routes, and those requests pass unchanged. No page, wire format, accounting, signing or stored data changes. The branch also carries main's publication and staging-cleanup tooling for the 71967d1811bb over 0b476bf0869e pair unchanged, including the cleanup record that names its releases; it does not touch the API or a built surface.",
       "evidence": [
-        "scripts/check-proof-api-client.test.mjs",
+        "server/unscoped-token-read.test.mjs",
+        "src/App.tsx",
+        "src/features/boost/boostWallet.ts",
+        "src/features/code/codeWallet.ts",
+        "src/features/jobs/jobsWorkCapacity.ts",
         "deploy/publish/check-preservation-admission.test.py",
         "deploy/ui-retention/check-scratch-working-files.test.py"
       ]

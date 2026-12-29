@@ -12956,6 +12956,38 @@ function settleFullTokenRead(response) {
   }
 }
 
+// With no usable asset, a read that is not wallet-scoped returns every credit's
+// whole ledger, hundreds of megabytes built in this process. An address alone
+// is only a hint and does not narrow the reply. A wallet read with no valid
+// address keeps its own error.
+function unscopedTokenReadRequested(url) {
+  const params = url.searchParams;
+  return (
+    url.pathname === "/api/v1/token" &&
+    normalizeTokenScope(
+      params.get("asset") ?? params.get("tokenId") ?? params.get("ticker") ?? "",
+    ) === "" &&
+    !/^(?:1|true|yes)$/iu.test(String(params.get("wallet") ?? "").trim())
+  );
+}
+
+function refuseUnscopedTokenRead(response) {
+  errorResponse(
+    response,
+    400,
+    "Name one credit with asset, or one wallet with address and wallet=1. For every credit, use /api/v1/token-summary or /api/v1/token-history.",
+    {
+      code: "TOKEN_SCOPE_REQUIRED",
+      routes: [
+        "/api/v1/token?asset=:asset",
+        "/api/v1/token?address=:address&wallet=1",
+        "/api/v1/token-summary?compact=1",
+        "/api/v1/token-history?kind=:kind",
+      ],
+    },
+  );
+}
+
 async function tokenReadResponsePayload(payload, network, tokenScope, options = {}) {
   const scope = normalizeTokenScope(tokenScope);
   let responsePayload =
@@ -84638,12 +84670,19 @@ async function handleRequest(request, response) {
     }
 
     const authenticatedLoopbackRead = internalVerifierRequestAllowed(request);
+    // Only the indexer's ledger snapshot reads every credit at once. It proves
+    // itself on loopback and still passes the canonical read gate below.
+    const unscopedTokenRead = unscopedTokenReadRequested(url);
+    if (unscopedTokenRead && !authenticatedLoopbackRead) {
+      refuseUnscopedTokenRead(response);
+      return;
+    }
     let canonicalReadGate = null;
     let serveFreshLastGood = false;
     if (
       canonicalPublicReadGateApplies(url.pathname) &&
       !permissionInspectionRead &&
-      !authenticatedLoopbackRead
+      (!authenticatedLoopbackRead || unscopedTokenRead)
     ) {
       const gate = await canonicalPublicReadGate(network, { force: freshRead });
       canonicalReadGate = gate;
