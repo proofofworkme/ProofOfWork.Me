@@ -540,8 +540,8 @@ def run(mode, context):
         require(secure_read(context.config, 65536) == config_before and secure_read(context.state) == state_before,
                 'Lifecycle state changed during qualification')
         manifest = {'schema': 'pow-ui-scratch-working-file-retirement-metadata-v3', 'recordedAt': utc(),
-                    'scope': 'Source checkout of superseded release 0b5182fbb954, except .git and receipt paths. '
-                             'Directories stay.',
+                    'scope': 'Source checkouts of superseded releases %s, except .git and receipt paths. '
+                             'Directories stay.' % ', '.join(sorted(RELEASES)),
                     'identityFields': IDENTITY_FIELDS, 'entryFields': ['kind', 'identity', 'sha256OrSymlinkTarget'],
                     'protectedPair': before, 'headroomBefore': headroom_before, 'referenceCheck': references,
                     'trees': records}

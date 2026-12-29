@@ -58,7 +58,7 @@
         "work"
       ],
       "disposition": "compatible",
-      "reason": "Only the Log recovery sets the new cache option. Every other page read keeps the browser cache rules it had, and no API, indexer, wire format, accounting, mail or signing code changes. The release also lists the 71967d1811bb over 0b476bf0869e pair as the next reviewed ordinary rotation in the storage writer and the publication admission reader, and scopes the UI staging cleanup tool to four superseded source checkouts; neither changes a built surface.",
+      "reason": "Only the Log recovery sets the new cache option. Every other page read keeps the browser cache rules it had, and no API, indexer, wire format, accounting, mail or signing code changes. The release also lists the 71967d1811bb over 0b476bf0869e pair as the next reviewed ordinary rotation in the storage writer and the publication admission reader, and scopes the UI staging cleanup tool to four superseded source checkouts, which its evidence record now names; neither changes a built surface.",
       "evidence": [
         "scripts/check-proof-api-client.test.mjs",
         "deploy/publish/check-preservation-admission.test.py",

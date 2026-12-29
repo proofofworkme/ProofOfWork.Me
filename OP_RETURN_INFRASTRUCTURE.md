@@ -1295,7 +1295,8 @@ The tool's fixed scope is now the staging source checkouts of
 `6975e2c9e105-20261220T041546Z` and `835bd2326e2c-20261222T202214Z`. None is live
 or rollback once the rotation of release `71967d1811bb` has completed, and the tool
 refuses until it has. The same files stay as before, and surface bundles stay out
-of scope. Only pins changed from the third scope:
+of scope. From the third scope, only the pins changed, and the evidence record's
+`scope` line now lists the releases in scope instead of naming one by hand:
 
 - The live and rollback pair is `71967d1811bb` over `0b476bf0869e`.
 - The configuration pin is the package installed on 2026-12-27,
