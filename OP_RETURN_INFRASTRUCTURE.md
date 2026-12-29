@@ -669,7 +669,7 @@ not all 1,452 rows.
 production overlay, so this fix can reach the node as a one-file update with
 the same hash fences, drained restart and automatic restore.
 
-### Browse builds wait for the index — 2026-12-28 (not installed)
+### Browse builds wait for the index (2026-12-28; installed 2026-12-29 UTC)
 
 The background AMO browse build reads the whole market for about 3 seconds and
 then refuses the result unless the index and its worker are ready on Core's
@@ -690,9 +690,79 @@ before the index is ready now waits for the next attempt, normally within 15
 seconds. The API log then says `AMO browse build waits for the index to reach
 the current block` instead of the earlier refusal.
 
-After an install, compare API memory in the minutes after new blocks and the age
-of the browse snapshot after each block. To roll back, restore the previous
-`proof-api.mjs`.
+The install record below has the readings and the rollback.
+
+### Browse build check install record — 2026-12-29 UTC
+
+With the owner's approval, pull request 181 reached the node on 2026-12-29 UTC from
+commit `815d6f4992f6f63c68c98b9406fdecf226417d03`, through the same install tool as
+the 2026-12-28 updates. The owner granted 16,800 bytes; 14,352 were sent.
+
+| File | Update started (UTC) | Before, SHA-256 | After, SHA-256 |
+|---|---|---|---|
+| `server/proof-api.mjs` | 16:02:09 | `a3f5c96a923094fceaa29bdee4be515f70e54ce4c8abcb991dfd2f16f6c22251` | `b7e4fa6a046d76b721f30d88ba502be3946cebf7866a44313598cc5b71ecc089` |
+
+The update adds the seven lines of the pull request and changes nothing else in the
+installed file. The gateway, API and worker restarted once, at 16:02:10 UTC, and no
+restore was needed. The receipt is
+`market-check-api-20261228T000000Z.json` in
+`/var/lib/proofofwork/amo-forward-settings/`; the time in its name is a label. The
+accepted overlay list kept its 107 overlays and moved to manifest
+`662b2dffc087344123faacbe6bbe6c2086a96badc3af684f7cb36e642ebf67e2`, with evidence in
+`/data/proofofwork-release-backups/node-market-check-receipts-20261228`. The runtime
+archive that followed has runtime SHA-256
+`2885a9530285826ceb276949e3d39e92ae20a1378a84c7d2d720a29da6693c22` and archive
+SHA-256 `e104f060d0c6c04a06f4b63edb8c285a9e644af95a97208ffca544d0fba75e95`, and
+release health verified 41 of 41 archives.
+
+Before the install, a local copy of the installed files was updated, failed on
+purpose and restored, then updated and undone. The new undo command and the 19
+API and indexer undo commands held then each restored their earlier file. The browse
+tests passed 22 of 24 on the earlier file and 24 of 24 on the updated one. The index
+recovery check passed 553 of 558 on both, with the same five differences.
+
+| Check | Before, 2026-12-28 | After |
+|---|---|---|
+| Log page (`scripts/check-log-pending-drift-live.mjs`) | passed | passed at block 982189: 55,848 confirmed, 6 pending |
+| WORK floor display (`scripts/check-work-floor-display-live.mjs`) | passed | passed |
+| Wallet reservations (`scripts/check-wallet-reservations-live.mjs`) | passed | passed |
+| Articles (`scripts/check-publish-ssr-live.mjs`) | 34 of 34 | 34 of 34 |
+| Marketplace (`scripts/check-marketplace-regressions.mjs`) | passed | passed |
+| Mail (`scripts/check-mail-regressions.mjs`) | passed | passed |
+| One-hour watch | not run | 13 clean readings to 17:07 UTC: no restart, 94 answers of 503 and no other 5xx |
+
+The browse snapshot is rebuilt after a restart: it was still warming at 16:02:58 UTC
+and answered visitors again at 16:03:34. Nearly all of the 503 answers came within about
+two minutes of a new block, most of them fresh wallet reads.
+
+Background browse builds, from the API log:
+
+| | 24 hours to 15:40 UTC, 2026-12-28 | First 65 minutes after | 24 hours after |
+|---|---|---|---|
+| Refused after reading the market, index still catching up | 489 | 0 | pending |
+| Refused after reading the market, other reasons | 117 | 1 | pending |
+| Stopped before any market read | not possible | 26 | pending |
+
+How long the browse snapshot takes to reach a new block, read every 5 seconds:
+
+| | Before, 2026-12-28 16:19 to 17:10 UTC | After, 2026-12-29 16:07 to 16:36 UTC |
+|---|---|---|
+| From Core's new block to the browse snapshot | 105, 90, 85 and 90 s | 80, 110, 100 and 90 s |
+| Of that, after the index had published the block | 42, 29, 25 and 22 s | 21, 41, 41 and 23 s |
+
+The fourth "before" reading is the last of four blocks that arrived within about two
+minutes; the browse snapshot went straight to it.
+
+API memory just before the install was 5.2 GB in use with a peak of 9.5 GB, after 24.3
+hours. Sixty-five minutes after the restart it was 3.8 GB with a peak of 6.4 GB. That
+peak is not from browse builds: at 16:26:36 UTC one `/api/v1/token` read that named no
+credit or wallet built a 330 MB reply, and memory then stayed near 6 GB for about ten
+minutes. A restart also empties the memory, so these readings show no saving. The
+full-day comparison is pending.
+
+To roll back, send the held undo command, which restores `a3f5c96a…` with one
+restart and holds 2,372 bytes. It must run before the undo of the 2026-12-28 API
+update, which expects that file.
 
 ## WORK floor refresh interval — 2026-12-10
 
@@ -1256,6 +1326,34 @@ The first `check` refused with a live reference in a process command line. The
 remote shell that started it also named the checkout path in a later command.
 Start the tool from a command that does not contain a selected path.
 
+### Fourth scope: four source checkouts — 2026-12-29
+
+On 2026-12-29 `/var/tmp/proofofwork-deploy` held 7,381,860,352 bytes of its 8 GiB
+budget. The last release plan reserved 1,313,976,320 bytes of staging, about
+106 MB more than was left, so the next release would be refused before upload.
+
+The tool's fixed scope is now the staging source checkouts of
+`416c2c1e5d99-20261215T221008Z`, `f130a5bf7ce2-20261218T212737Z`,
+`6975e2c9e105-20261220T041546Z` and `835bd2326e2c-20261222T202214Z`. None is live
+or rollback once the rotation of release `71967d1811bb` has completed, and the tool
+refuses until it has. The same files stay as before, and surface bundles stay out
+of scope. Only pins changed from the third scope:
+
+- The live and rollback pair is `71967d1811bb` over `0b476bf0869e`.
+- The configuration pin is the package installed on 2026-12-27,
+  `072ae711a9e8fb62802cf4ca1a294ac1534f6c892bc82c7f206d2feadc330b22`. Run this
+  scope before the next retention package install, which changes that file.
+- Each checkout's commit, tree and dependency fingerprint is checked against the
+  sealed admission record of the release that followed it.
+
+The read-only `inventory` on 2026-12-29 measured 1,246,543,872 bytes to free in
+39,344 files, with 37 receipt-named files kept in each checkout, and derived the
+pins. Evidence goes to
+`cleanup-evidence/ui-scratch-working-files-20261229-four-checkouts-v1`. Every
+commit is on GitHub `main`, so a checkout can be restored with
+`git checkout -- .` and `npm ci`. The owner approved this scope on 2026-12-29; the
+result is not recorded here yet.
+
 ## Never-published release archives — applied 2026-12-20
 
 On 2026-12-20 the UI host's root disk had 11,916,820,480 bytes free, below the
@@ -1690,6 +1788,32 @@ Before publication, an app run on `pages.proofofwork.me` in Chromium with the
 repository's all-frames test extension saw that extension's provider. After
 publication the page still saw it, and the running app did not. This was
 measured with the test extension, not with UniSat.
+
+## Publication forecast for the 71967d1811bb rollback pair — 2026-12-29
+
+The live pair is release `71967d1811bb-20261228T114944Z` over rollback
+`0b476bf0869e-20261226T214953Z`. The next publication carries the Log page
+recovery that reads a new summary when a page's snapshot expires (`42f148ee`). In
+the ordinary rotation it retires the outgoing rollback's archive group
+(`proofofwork-ui-release-0b476bf0869e-20261226T214953Z.tgz` with its `.sha256`
+and `.provenance`) and the rollback root
+`proofofwork-www-pre-71967d1811bb-20261228T114944Z`. This candidate adds exactly
+this ordered pair to `deploy/audit30/ui-storage.py` and
+`deploy/publish/publication_admission.py`. The successor storage writer SHA-256
+is `215fcd8556cc9263c6e4c9a0c3086a45a13688931672662783e1f537cf059d02`;
+`deploy/audit30/ui-release-policy.py` admits it and keeps every historical
+writer hash.
+
+The admission reader had 12 bytes left under its 16,384-byte bound. Its two
+forecast branches now share one rule for the pair, model and four retired paths,
+with the same results, and it is 15,695 bytes with this pair in it. Each later
+pair adds 72 bytes.
+
+The four retired paths are disjoint from the preserved groups, and a forecast
+that names a preserved path, the reversed pair or any later pair is refused.
+This is not installation or deletion authority: the installed retention package
+must be upgraded first, which uses the 25th of 64 chain places, and the
+retirement needs an owner decision at action time.
 
 ## Publication forecast for the 0b476bf0869e rollback pair — 2026-12-27
 
@@ -2460,24 +2584,47 @@ that code, so the line was accepted and the hour restarted at 15:48 UTC.
 
 Refused `/api/v1/log-history` reads, from the API log:
 
-| Reason | 24 hours before | First 69 minutes after |
+| Reason | 24 hours before | 24 hours after |
 |---|---|---|
 | Page does not match its summary (what pull request 178 changes) | 74 | 0 |
-| Fresh read does not match the exact summary | 16 | 0 |
-| Reader's cursor belongs to an older snapshot (unchanged) | 175 | 8 |
-| Tip changed during the read (unchanged) | 2 | 1 |
+| Fresh read does not match the exact summary (unchanged) | 16 | 0 |
+| Reader's cursor belongs to an older snapshot (unchanged) | 175 | 48 |
+| Tip changed during the read (unchanged) | 2 | 2 |
 | Page does not match its snapshot membership (unchanged) | 1 | 0 |
 
-These refusals come in bursts, so 69 minutes are too short to compare; a full
-day's count is pending. Between 15:55:27 and 15:56:19 UTC four pending items
+The periods are 2026-12-27 15:40:35 to 2026-12-28 15:40:35 UTC, with 162 new
+blocks, and 2026-12-28 15:40:54 to 2026-12-29 15:40:54 UTC, with 163. The Log
+was read much less in the second: the web server log has 885 answered
+`log-history` requests before and 237 after. At the earlier rate about 20 of
+those 237 would have been page mismatches, and none was. The cursor refusals
+stayed at about 20% of the answered requests.
+
+`/api/v1/log-summary` answered 503 to 11 of 713 reads before and 20 of 193
+after. All but one were `fresh=1` reads, which wait for the index after a new
+block and which this install does not change: 11 of 65 before and 19 of 61 after.
+They were 9% of the reads before and 32% after.
+
+Between 15:55:27 and 15:56:19 UTC four pending items
 confirmed before the next summary was published, and the Log page kept
-answering. A pending Mail keeping its first time (the indexer's part) had not
-been seen in production when this was recorded.
+answering. A pending Mail keeping its first time (the indexer's part) has not
+been observed in production, so only the local tests cover it.
 
 API memory in use was 7.6 GB, with a peak of 10.3 GB, just before the first
 restart, after 33 hours. Sixty-nine minutes after the last restart it was 2.6 GB with
-a peak of 4.9 GB. A restart also empties the memory, so this shows no saving; the
-full-day comparison is pending.
+a peak of 4.9 GB. A restart also empties the memory, so this shows no saving.
+
+The first 24 hours of three API runs, read about every 15 minutes:
+
+| | From 2026-12-25 | From 2026-12-27 | This install, from 2026-12-28 15:40:54 UTC |
+|---|---|---|---|
+| Peak | 7.79 GB | 9.18 GB | 9.50 GB |
+| Middle reading in use | 4.58 GB | 4.69 GB | 4.85 GB |
+| API requests in the web server log | 12,492 | 16,049 | 24,717 |
+
+Pull request 180 has therefore not been shown to lower the API's memory. This run
+answered 54% more requests than the one before it, and a nightly backup and two
+restore tests ran during it, so one day cannot show whether it helped. The
+API did not restart, and the node's lowest available memory was 94 GB.
 
 To roll back, send the held undo commands newest first: indexer, API, reader.
 Each expects the file hash above and restarts the services once. They hold 7,155

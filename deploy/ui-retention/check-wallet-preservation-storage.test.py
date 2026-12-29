@@ -93,7 +93,7 @@ class WalletPreservationStorageTests(unittest.TestCase):
         self.assertTrue(S.reviewed_forecast(forecast))
         self.assertEqual(S.wallet_retirement_paths(self.plan, self.layout), group)
         self.assertTrue(set(group).isdisjoint(S.wallet_preservation_paths(self.layout)))
-        self.assertEqual(S.REVIEWED_RETIRED_PAIRS[-6], (live, outgoing))
+        self.assertEqual(S.REVIEWED_RETIRED_PAIRS[-7], (live, outgoing))
         for held in sorted(S.wallet_preservation_paths(self.layout)):
             with self.subTest(held=held):
                 self.assertFalse(S.reviewed_forecast({**forecast, 'wouldRetire': sorted(group + [held])}))
@@ -157,6 +157,20 @@ class WalletPreservationStorageTests(unittest.TestCase):
 
     def test_app_runner_isolation_rotation_retires_only_the_835b_group_outside_the_hold(self):
         live, outgoing = '0b476bf0869e-20261226T214953Z', '835bd2326e2c-20261222T202214Z'
+        del self.plan['walletPublicationPreservation']
+        forecast = self.plan['privateStageRetention']['forecast']
+        group = sorted(S.wallet_preservation_group(self.layout, outgoing, live))
+        forecast.update(releaseId='abcdefabcdef-20261231T090000Z', wouldRetire=group,
+                        previousPair={'current': live, 'previous': outgoing})
+        self.assertTrue(S.reviewed_forecast(forecast))
+        self.assertTrue(set(group).isdisjoint(S.wallet_preservation_paths(self.layout)))
+        for held in sorted(S.wallet_preservation_paths(self.layout)):
+            with self.subTest(held=held):
+                self.assertFalse(S.reviewed_forecast({**forecast, 'wouldRetire': sorted(group + [held])}))
+        self.assertFalse(S.reviewed_forecast({**forecast, 'previousPair': {'current': 'abcdefabcdef-20261231T090000Z', 'previous': live}}))
+
+    def test_log_recovery_rotation_retires_only_the_0b47_group_outside_the_hold(self):
+        live, outgoing = '71967d1811bb-20261228T114944Z', '0b476bf0869e-20261226T214953Z'
         del self.plan['walletPublicationPreservation']
         forecast = self.plan['privateStageRetention']['forecast']
         group = sorted(S.wallet_preservation_group(self.layout, outgoing, live))

@@ -250,12 +250,14 @@ class ScratchWorkingFiles(unittest.TestCase):
         self.f.tool.run('apply', self.f.context())
         self.assertEqual((other / 'keep.txt').read_text(), 'keep\n')
 
-    def test_production_scope_is_the_one_reviewed_checkout(self):
+    def test_production_scope_is_the_four_reviewed_checkouts(self):
         tool = load()
-        self.assertEqual(sorted(tool.RELEASES), ['0b5182fbb954-20261212T022750Z'])
+        self.assertEqual(sorted(tool.RELEASES), [
+            '416c2c1e5d99-20261215T221008Z', '6975e2c9e105-20261220T041546Z', '835bd2326e2c-20261222T202214Z',
+            'f130a5bf7ce2-20261218T212737Z'])
         self.assertFalse(set(tool.RELEASES) & set(tool.EXPECTED_PAIR.values()))
-        self.assertEqual(tool.EXPECTED_PAIR, {'current': 'f130a5bf7ce2-20261218T212737Z',
-                                              'previous': '416c2c1e5d99-20261215T221008Z'})
+        self.assertEqual(tool.EXPECTED_PAIR, {'current': '71967d1811bb-20261228T114944Z',
+                                              'previous': '0b476bf0869e-20261226T214953Z'})
         for release, pin in tool.RELEASES.items():
             self.assertTrue(release.startswith(pin['commit'][:12]))
             self.assertRegex(pin['contentSha256'], '^[0-9a-f]{64}$')

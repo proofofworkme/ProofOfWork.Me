@@ -170,10 +170,14 @@ class PublicationAdmission(unittest.TestCase):
         self.assert_exact_rotation('835bd2326e2c-20261222T202214Z', '6975e2c9e105-20261220T041546Z')
 
     def test_app_runner_isolation_publication_forecasts_only_the_exact_0b47_835b_rotation(self):
-        current, previous = '0b476bf0869e-20261226T214953Z', '835bd2326e2c-20261222T202214Z'
+        self.assert_exact_rotation('0b476bf0869e-20261226T214953Z', '835bd2326e2c-20261222T202214Z')
+
+    def test_log_recovery_publication_forecasts_only_the_exact_7196_0b47_rotation(self):
+        current, previous = '71967d1811bb-20261228T114944Z', '0b476bf0869e-20261226T214953Z'
         self.assert_exact_rotation(current, previous)
         self.assertLessEqual((HERE / 'publication_admission.py').stat().st_size, 16_384)
         storage = runpy.run_path(str(HERE.parent / 'audit30/ui-storage.py'))
+        self.assertEqual(A['REVIEWED_RETIRED_PAIRS'], storage['REVIEWED_RETIRED_PAIRS'])
         for pairs in (A['REVIEWED_RETIRED_PAIRS'], storage['REVIEWED_RETIRED_PAIRS']):
             self.assertEqual(pairs[-1], (current, previous))
             self.assertFalse(any(prior == current for _, prior in pairs))
