@@ -2488,24 +2488,47 @@ that code, so the line was accepted and the hour restarted at 15:48 UTC.
 
 Refused `/api/v1/log-history` reads, from the API log:
 
-| Reason | 24 hours before | First 69 minutes after |
+| Reason | 24 hours before | 24 hours after |
 |---|---|---|
 | Page does not match its summary (what pull request 178 changes) | 74 | 0 |
-| Fresh read does not match the exact summary | 16 | 0 |
-| Reader's cursor belongs to an older snapshot (unchanged) | 175 | 8 |
-| Tip changed during the read (unchanged) | 2 | 1 |
+| Fresh read does not match the exact summary (unchanged) | 16 | 0 |
+| Reader's cursor belongs to an older snapshot (unchanged) | 175 | 48 |
+| Tip changed during the read (unchanged) | 2 | 2 |
 | Page does not match its snapshot membership (unchanged) | 1 | 0 |
 
-These refusals come in bursts, so 69 minutes are too short to compare; a full
-day's count is pending. Between 15:55:27 and 15:56:19 UTC four pending items
+The periods are 2026-12-27 15:40:35 to 2026-12-28 15:40:35 UTC, with 162 new
+blocks, and 2026-12-28 15:40:54 to 2026-12-29 15:40:54 UTC, with 163. The Log
+was read much less in the second: the web server log has 885 answered
+`log-history` requests before and 237 after. At the earlier rate about 20 of
+those 237 would have been page mismatches, and none was. The cursor refusals
+stayed at about 20% of the answered requests.
+
+`/api/v1/log-summary` answered 503 to 11 of 713 reads before and 20 of 193
+after. All but one were `fresh=1` reads, which wait for the index after a new
+block and which this install does not change: 11 of 65 before and 19 of 61 after.
+They were 9% of the reads before and 32% after.
+
+Between 15:55:27 and 15:56:19 UTC four pending items
 confirmed before the next summary was published, and the Log page kept
-answering. A pending Mail keeping its first time (the indexer's part) had not
-been seen in production when this was recorded.
+answering. A pending Mail keeping its first time (the indexer's part) has not
+been observed in production, so only the local tests cover it.
 
 API memory in use was 7.6 GB, with a peak of 10.3 GB, just before the first
 restart, after 33 hours. Sixty-nine minutes after the last restart it was 2.6 GB with
-a peak of 4.9 GB. A restart also empties the memory, so this shows no saving; the
-full-day comparison is pending.
+a peak of 4.9 GB. A restart also empties the memory, so this shows no saving.
+
+The first 24 hours of three API runs, read about every 15 minutes:
+
+| | From 2026-12-25 | From 2026-12-27 | This install, from 2026-12-28 15:40:54 UTC |
+|---|---|---|---|
+| Peak | 7.79 GB | 9.18 GB | 9.50 GB |
+| Middle reading in use | 4.58 GB | 4.69 GB | 4.85 GB |
+| API requests in the web server log | 12,492 | 16,049 | 24,717 |
+
+Pull request 180 has therefore not been shown to lower the API's memory. This run
+answered 54% more requests than the one before it, and a nightly backup and two
+restore tests ran during it, so one day cannot show whether it helped. The
+API did not restart, and the node's lowest available memory was 94 GB.
 
 To roll back, send the held undo commands newest first: indexer, API, reader.
 Each expects the file hash above and restarts the services once. They hold 7,155
