@@ -2427,7 +2427,7 @@ Refused `/api/v1/log-history` reads, from the API log:
 | Page does not match its snapshot membership (unchanged) | 1 | 0 |
 
 The periods are 2026-12-27 15:40:35 to 2026-12-28 15:40:35 UTC, with 162 new
-blocks, and 2026-12-28 15:40:54 to 2026-12-29 15:40:54 UTC, with 159. The Log
+blocks, and 2026-12-28 15:40:54 to 2026-12-29 15:40:54 UTC, with 163. The Log
 was read much less in the second: the web server log has 885 answered
 `log-history` requests before and 237 after. At the earlier rate about 20 of
 those 237 would have been page mismatches, and none was. The cursor refusals
