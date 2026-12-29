@@ -1,30 +1,27 @@
 {
   "format": "pow-upgrade-impact-v1",
-  "upgrade": "amo-browse-early-check",
+  "upgrade": "backup-compression",
   "liveCheck": "scripts/check-work-floor-display-live.mjs",
   "ciTests": [
-    "server/amo-browse-snapshot.test.mjs"
+    "scripts/check-upgrade-impact.test.mjs"
   ],
   "reviews": [
     {
       "targets": [
-        "api",
-        "marketplace",
-        "liquidity"
+        "backfill-reorg"
       ],
       "disposition": "affected",
-      "reason": "The background AMO browse build asks the canonical read gate before reading the market and stops when the index or its worker is not ready on the current block. The final checkpoint check already required that readiness and still runs, so the same snapshots are published. A build that starts just before the index is ready waits for the next attempt, normally within 15 seconds, while the last verified snapshot stays up. Rollback is the previous proof-api.mjs.",
+      "reason": "The nightly database backup that recovery and rebuilds depend on is compressed with zstd level 3 instead of gzip level 6. The PostgreSQL custom format, checksums, catalog check, retention rules, storage reserve and time limits are unchanged, and the retention monitor expects the new script hash. The base is the script with the 170-minute limit installed on 2026-12-28, whose first gzip run took 91.6 minutes; undoing this change returns to that script.",
       "evidence": [
-        "server/amo-browse-snapshot.test.mjs",
-        "server/proof-api.mjs",
-        "server/amo-browse-snapshot.mjs"
+        "scripts/check-backup-supervision.py",
+        "deploy/monitoring-reconciliation/pinned_backup_monitor.test.py"
       ]
     },
     {
       "targets": [
         "accounting",
         "activity",
-        "backfill-reorg",
+        "api",
         "boost",
         "browser",
         "code",
@@ -40,8 +37,10 @@
         "infinity",
         "jobs",
         "landing",
+        "liquidity",
         "local-signing",
         "mail",
+        "marketplace",
         "nft",
         "notifications",
         "pages",
@@ -55,9 +54,9 @@
         "work"
       ],
       "disposition": "compatible",
-      "reason": "Only the timing of one background read inside the API changes. No page, indexer, wire format, accounting, signing, stored data or other route changes.",
+      "reason": "No page, API, indexer, wire format, accounting or signing code changes. The backup keeps its low CPU and I/O priority and its memory limits; only how the dump file is compressed changes.",
       "evidence": [
-        "server/amo-browse-snapshot.test.mjs"
+        "scripts/check-backup-supervision.py"
       ]
     }
   ]
