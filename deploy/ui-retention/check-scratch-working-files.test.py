@@ -2,6 +2,7 @@
 """Temp-root tests for the files-only UI staging cleanup."""
 
 import fcntl
+import gzip
 import hashlib
 import importlib.util
 import json
@@ -181,6 +182,9 @@ class ScratchWorkingFiles(unittest.TestCase):
         names = sorted(p.name for p in f.evidence().iterdir())
         self.assertEqual(names, [RELEASE + '-completed.json', RELEASE + '-started.json',
                                  'completed.json', 'intent.json', 'ui-metadata.json.gz'])
+        manifest = json.loads(gzip.decompress((f.evidence() / 'ui-metadata.json.gz').read_bytes()))
+        self.assertEqual(manifest['scope'], 'Source checkouts of superseded releases ' + RELEASE +
+                         ', except .git and receipt paths. Directories stay.')
         self.assertTrue((f.scratch / ('recovery-publish-' + RELEASE + '-initial') / 'receipt.json').is_file())
         with self.assertRaisesRegex(RuntimeError, 'already exists'):
             f.tool.run('apply', f.context())
