@@ -985,8 +985,12 @@ the token is missing or the API refuses the read, the snapshot stops instead of
 storing an empty `all` state. The snapshot's 8 MiB storage limit is unchanged,
 so a ledger of the size above cannot be stored by that job.
 
-A public `asset=WORK` read without a wallet still returns the whole WORK ledger,
-one at a time. This change does not limit it.
+A public `asset=WORK` read without a wallet or `fresh=1` can still build the whole
+WORK ledger, one at a time. None appears in the API log from 2026-12-23 16:00 to
+2026-12-29 16:48 UTC, so its current size is unknown. With `fresh=1` the stored
+summary normally answers instead, 0.9 to 1.0 MB in that log; if that summary is
+unavailable, the read can fall back to the whole ledger. This change limits
+neither.
 
 Install `scripts/backfill-proof-indexer.mjs` before or together with
 `server/proof-api.mjs`; the older API ignores the extra header. After the
@@ -10263,9 +10267,10 @@ A public `/api/v1/token` read must name an asset, or a wallet with `address` and
 `wallet=1`. Otherwise it gets 400 `TOKEN_SCOPE_REQUIRED` with the routes to use.
 Only the indexer's authenticated loopback read may still ask for every credit.
 
-Any other `/api/v1/token` reply for WORK, or that indexer read, carries the whole
-ledger (about 80 MB for WORK in September 2026; every credit was 330 MB on
-2026-12-29), so each API process serves one at a time. A request that
+Any other `/api/v1/token` reply for WORK, or that indexer read, can carry the
+whole ledger (about 80 MB for WORK in September 2026; every credit was 330 MB on
+2026-12-29), so each API process serves one at a time. A `fresh=1` WORK read is
+normally answered from the stored summary, about 1 MB. A request that
 arrives while one is being built or sent gets 503 `FULL_TOKEN_READ_BUSY` with
 `Retry-After: 30`, and a reply still downloading after 15 minutes is cut off.
 A non-fresh read of this kind does not start the live WORK address scan, so it
