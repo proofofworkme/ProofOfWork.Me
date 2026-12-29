@@ -669,7 +669,7 @@ not all 1,452 rows.
 production overlay, so this fix can reach the node as a one-file update with
 the same hash fences, drained restart and automatic restore.
 
-### Browse builds wait for the index — 2026-12-28 (not installed)
+### Browse builds wait for the index (2026-12-28; installed 2026-12-29 UTC)
 
 The background AMO browse build reads the whole market for about 3 seconds and
 then refuses the result unless the index and its worker are ready on Core's
@@ -690,9 +690,79 @@ before the index is ready now waits for the next attempt, normally within 15
 seconds. The API log then says `AMO browse build waits for the index to reach
 the current block` instead of the earlier refusal.
 
-After an install, compare API memory in the minutes after new blocks and the age
-of the browse snapshot after each block. To roll back, restore the previous
-`proof-api.mjs`.
+The install record below has the readings and the rollback.
+
+### Browse build check install record — 2026-12-29 UTC
+
+With the owner's approval, pull request 181 reached the node on 2026-12-29 UTC from
+commit `815d6f4992f6f63c68c98b9406fdecf226417d03`, through the same install tool as
+the 2026-12-28 updates. The owner granted 16,800 bytes; 14,352 were sent.
+
+| File | Update started (UTC) | Before, SHA-256 | After, SHA-256 |
+|---|---|---|---|
+| `server/proof-api.mjs` | 16:02:09 | `a3f5c96a923094fceaa29bdee4be515f70e54ce4c8abcb991dfd2f16f6c22251` | `b7e4fa6a046d76b721f30d88ba502be3946cebf7866a44313598cc5b71ecc089` |
+
+The update adds the seven lines of the pull request and changes nothing else in the
+installed file. The gateway, API and worker restarted once, at 16:02:10 UTC, and no
+restore was needed. The receipt is
+`market-check-api-20261228T000000Z.json` in
+`/var/lib/proofofwork/amo-forward-settings/`; the time in its name is a label. The
+accepted overlay list kept its 107 overlays and moved to manifest
+`662b2dffc087344123faacbe6bbe6c2086a96badc3af684f7cb36e642ebf67e2`, with evidence in
+`/data/proofofwork-release-backups/node-market-check-receipts-20261228`. The runtime
+archive that followed has runtime SHA-256
+`2885a9530285826ceb276949e3d39e92ae20a1378a84c7d2d720a29da6693c22` and archive
+SHA-256 `e104f060d0c6c04a06f4b63edb8c285a9e644af95a97208ffca544d0fba75e95`, and
+release health verified 41 of 41 archives.
+
+Before the install, a local copy of the installed files was updated, failed on
+purpose and restored, then updated and undone. The new undo command and the 19
+API and indexer undo commands held then each restored their earlier file. The browse
+tests passed 22 of 24 on the earlier file and 24 of 24 on the updated one. The index
+recovery check passed 553 of 558 on both, with the same five differences.
+
+| Check | Before, 2026-12-28 | After |
+|---|---|---|
+| Log page (`scripts/check-log-pending-drift-live.mjs`) | passed | passed at block 982189: 55,848 confirmed, 6 pending |
+| WORK floor display (`scripts/check-work-floor-display-live.mjs`) | passed | passed |
+| Wallet reservations (`scripts/check-wallet-reservations-live.mjs`) | passed | passed |
+| Articles (`scripts/check-publish-ssr-live.mjs`) | 34 of 34 | 34 of 34 |
+| Marketplace (`scripts/check-marketplace-regressions.mjs`) | passed | passed |
+| Mail (`scripts/check-mail-regressions.mjs`) | passed | passed |
+| One-hour watch | not run | 13 clean readings to 17:07 UTC: no restart, 94 answers of 503 and no other 5xx |
+
+The browse snapshot is rebuilt after a restart: it was still warming at 16:02:58 UTC
+and answered visitors again at 16:03:34. Nearly all of the 503 answers came within about
+two minutes of a new block, most of them fresh wallet reads.
+
+Background browse builds, from the API log:
+
+| | 24 hours to 15:40 UTC, 2026-12-28 | First 65 minutes after | 24 hours after |
+|---|---|---|---|
+| Refused after reading the market, index still catching up | 489 | 0 | pending |
+| Refused after reading the market, other reasons | 117 | 1 | pending |
+| Stopped before any market read | not possible | 26 | pending |
+
+How long the browse snapshot takes to reach a new block, read every 5 seconds:
+
+| | Before, 2026-12-28 16:19 to 17:10 UTC | After, 2026-12-29 16:07 to 16:36 UTC |
+|---|---|---|
+| From Core's new block to the browse snapshot | 105, 90, 85 and 90 s | 80, 110, 100 and 90 s |
+| Of that, after the index had published the block | 42, 29, 25 and 22 s | 21, 41, 41 and 23 s |
+
+The fourth "before" reading is the last of four blocks that arrived within about two
+minutes; the browse snapshot went straight to it.
+
+API memory just before the install was 5.2 GB in use with a peak of 9.5 GB, after 24.3
+hours. Sixty-five minutes after the restart it was 3.8 GB with a peak of 6.4 GB. That
+peak is not from browse builds: at 16:26:36 UTC one `/api/v1/token` read that named no
+credit or wallet built a 330 MB reply, and memory then stayed near 6 GB for about ten
+minutes. A restart also empties the memory, so these readings show no saving. The
+full-day comparison is pending.
+
+To roll back, send the held undo command, which restores `a3f5c96a…` with one
+restart and holds 2,372 bytes. It must run before the undo of the 2026-12-28 API
+update, which expects that file.
 
 ## WORK floor refresh interval — 2026-12-10
 
