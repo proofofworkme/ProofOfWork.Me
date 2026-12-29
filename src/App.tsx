@@ -16572,13 +16572,14 @@ async function fetchGlobalActivityPayload(
   fresh = false,
   summary = false,
   signal?: AbortSignal,
+  cache?: RequestCache,
 ): Promise<PowActivityApiResponse> {
   const basePath = summary ? "/api/v1/log-summary" : "/api/v1/log";
   const path = fresh ? `${basePath}?fresh=1` : basePath;
   const payload = await fetchProofApiJson<PowActivityApiResponse>(
     path,
     targetNetwork,
-    { signal },
+    { cache, signal },
   );
   return {
     ...payload,
@@ -16647,7 +16648,8 @@ async function fetchGlobalActivityHistoryRead(
         error.code !== "CANONICAL_LOG_HISTORY_STABLE_SNAPSHOT_MISMATCH" ||
         !options?.snapshotId || options.fresh || !requestIsActive()) throw error;
     onRecovery();
-    const head = await fetchGlobalActivityPayload(targetNetwork, false, true, options.signal);
+    // The browser may still hold the expired summary, which names the same snapshot.
+    const head = await fetchGlobalActivityPayload(targetNetwork, false, true, options.signal, "reload");
     if (!requestIsActive()) throw new DOMException("Log read superseded.", "AbortError");
     if (!head.snapshotId || head.snapshotId === options.snapshotId || head.consistency?.ok !== true || head.network !== targetNetwork) {
       throw new Error("Log refresh has no verified matching summary. Refresh to retry.");

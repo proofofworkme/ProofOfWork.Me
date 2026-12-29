@@ -60,6 +60,7 @@ export async function fetchProofApiJson<T>(
   path: string,
   network: BitcoinNetwork,
   options: {
+    cache?: RequestCache;
     signal?: AbortSignal;
     timeoutMs?: number;
   } = {},
@@ -84,7 +85,7 @@ export async function fetchProofApiJson<T>(
 
   try {
     const response = await fetch(url, {
-      cache: isFreshRead ? "no-store" : "default",
+      cache: options.cache ?? (isFreshRead ? "no-store" : "default"),
       headers: {
         Accept: "application/json",
       },

@@ -62,6 +62,17 @@ test("successful exact data and invalid JSON retain their semantics", async () =
   assert.deepEqual(await fetchProofApiJson("/ok?fresh=1", "livenet"), { exact: "9007199254740993", confirmed: true });
   await assert.rejects(fetchProofApiJson("/invalid", "livenet"), SyntaxError);
 });
+test("reads use the browser cache unless they are fresh or the caller sets a cache mode", async () => {
+  const original = globalThis.fetch;
+  const modes = [];
+  globalThis.fetch = (url, init) => { modes.push(init.cache); return original(url, init); };
+  try {
+    await fetchProofApiJson("/ok", "livenet");
+    await fetchProofApiJson("/ok?fresh=1", "livenet");
+    await fetchProofApiJson("/ok", "livenet", { cache: "reload" });
+  } finally { globalThis.fetch = original; }
+  assert.deepEqual(modes, ["default", "no-store", "reload"]);
+});
 test("settled reads detach caller cancellation listeners", async () => {
   const controller = new AbortController();
   let attached = 0;
