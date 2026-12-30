@@ -5969,8 +5969,8 @@ The restore test below covered a complete copy. The time limits stay as they are
 
 The restore test before the install used a zstd copy written from the restored
 database, not a nightly set. A test of the first nightly zstd set is recorded
-below. That backup replaces the previous gzip set in the ordinary
-rotation, and the pinned 2026-11-12 gzip set stays. Any `pg_restore` used
+below. That backup replaced the previous gzip set in the ordinary
+rotation, and the pinned 2026-11-12 gzip set stayed. Any `pg_restore` used
 elsewhere must be version 16 or later and built with zstd. Only the script and
 `pinned_backup_monitor.py` change, and they are installed together. To undo,
 restore both; sets already written with zstd stay readable.
@@ -6028,8 +6028,18 @@ The first nightly zstd backup ran on 2026-12-30 from 03:18:49 to 03:37:24 UTC,
 `proof_indexer-20261230T031849Z.dumpset`, 37,330,407,885 bytes against
 43,346,536,397, with its checksums and restore catalog verified. The ordinary
 rotation then retired `proof_indexer-20261229T031849Z.dumpset`; the pinned
-2026-11-12 set stayed. A restore test of this nightly set started at 03:41 UTC
-the same day; its result is pending.
+2026-11-12 set stayed.
+
+A restore test of this nightly set, with the owner's approval, ran from 03:41 to
+04:22 UTC the same day under the same limits and passed. All 36 tables and
+3,183,045 rows in the restored database matched the backup. The schema text
+differed only in the one constraint line described above, where a restore writes
+one pair of brackets fewer. Checksums took 33 seconds, the restore 27.7 minutes and the
+comparison 13.0 minutes. The test removed its temporary cluster, and free space on
+`/data` was lowest at 267.3 GB. The result is in
+`/data/proofofwork-zstd-restore-test-20261230T034107Z/result.json`. It has the
+same limits as the earlier test: no role passwords, role memberships,
+`pg_amcheck` or point-in-time recovery.
 
 The retention monitor checks the script's exact SHA-256, so install the script,
 the unit and `pinned_backup_monitor.py` together while no backup is running,
