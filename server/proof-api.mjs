@@ -13415,6 +13415,7 @@ async function canonicalWorkMarketplaceListingAnchor(
         network,
         {
           checkpoint: options.checkpoint,
+          pendingSpender: options.pendingSpender,
           requireAll: true,
           verifyFinalTip: options.verifyFinalTip,
         },
@@ -13478,7 +13479,11 @@ async function signedTransactionInputAddresses(inputOutpoints, network) {
   });
 }
 
-async function signedWorkMarketplaceWriteActions(txHex, network) {
+async function signedWorkMarketplaceWriteActions(
+  txHex,
+  network,
+  { pendingTxid = "" } = {},
+) {
   const outputs = signedTransactionOutputs(txHex);
   const economicOutputs = signedWorkAmoEconomicOutputs(outputs, network);
   const exactProtocolCandidates = outputs.map((output, protocolVout) => ({
@@ -13688,6 +13693,9 @@ async function signedWorkMarketplaceWriteActions(txHex, network) {
       (txid) =>
         canonicalWorkMarketplaceListingAnchor(txid, network, {
           checkpoint: listingAuthorityTip,
+          ...(pendingTxid
+            ? { pendingSpender: { inputs: inputOutpoints, txid: pendingTxid } }
+            : {}),
           verifyFinalTip: false,
         }),
     )
@@ -21205,6 +21213,33 @@ function tokenListingRequiresCoreBuyabilityProof(listing) {
   return tokenListingHasConfirmedSaleTicketSeal(listing);
 }
 
+// Core's mempool view hides a sale ticket from the very transaction that
+// spends it, so a pending buy or delist is checked against the confirmed
+// output instead. Core keeps one mempool spender per output: while that same
+// transaction is in the mempool, no other transaction there can spend it.
+async function coreTicketForPendingSpender(anchor, spender) {
+  if (
+    !spender.inputs.some(
+      (input) => input.txid === anchor.txid && input.vout === anchor.vout,
+    )
+  ) {
+    return null;
+  }
+  const [ticket, entry] = await Promise.all([
+    bitcoinRpc("gettxout", [anchor.txid, anchor.vout, false]),
+    bitcoinRpc("getmempoolentry", [spender.txid]),
+  ]).catch((error) => [{ error }, null]);
+  const waiting = coreMempoolEntryPresent(entry);
+  const gone = entry?.ok === false && Number(entry.error?.code) === -5;
+  if (ticket?.ok !== true || ticket.result === undefined || !(waiting || gone)) {
+    throw tokenListingAuthorityUnavailable(
+      "Bitcoin Core did not answer for a pending sale-ticket spend.",
+      { reason: errorSummary(ticket?.error ?? entry?.error) },
+    );
+  }
+  return waiting ? ticket.result : null;
+}
+
 async function strictCoreTokenListingReconciliation(
   listings,
   network,
@@ -21324,11 +21359,17 @@ async function strictCoreTokenListingReconciliation(
             { reason: errorSummary(response?.error) },
           );
         }
-        if (response.result === null) {
+        let output = response.result;
+        if (output === null && options.pendingSpender) {
+          output = await coreTicketForPendingSpender(
+            anchor,
+            options.pendingSpender,
+          );
+        }
+        if (output === null) {
           return { key, listing, status: "spent" };
         }
 
-        const output = response.result;
         const bestBlock = String(output?.bestblock ?? "")
           .trim()
           .toLowerCase();
@@ -76930,6 +76971,7 @@ async function pendingWorkVerifierStageTransactionInvalidReason(
     const actions = await signedWorkMarketplaceWriteActions(
       record.transaction.hex,
       network,
+      { pendingTxid: record.txid },
     );
     const decision = workAmoV8ActiveMutationDecision(
       shape,

@@ -1,35 +1,52 @@
 {
   "format": "pow-upgrade-impact-v1",
-  "upgrade": "credit-read-scope",
+  "upgrade": "amo-pending-ticket-spend",
   "liveCheck": "scripts/check-wallet-reservations-live.mjs",
   "ciTests": [
-    "server/unscoped-token-read.test.mjs",
+    "server/work-amo-pending-ticket-spend.test.mjs",
     "scripts/check-upgrade-impact.test.mjs"
   ],
   "reviews": [
     {
       "targets": [
-        "api",
-        "backfill-reorg",
-        "indexer"
+        "api"
       ],
       "disposition": "affected",
-      "reason": "A public GET /api/v1/token that names neither an asset nor a wallet now gets 400 TOKEN_SCOPE_REQUIRED with the routes to use, instead of a reply of about 330 MB built in the API process. The indexer's optional full ledger snapshot is the only repository caller. It now authenticates that one loopback read, still passes the canonical read gate, and stops instead of storing an empty state if the read is refused. Install the indexer script before or with the API. Rollback is the previous proof-api.mjs.",
+      "reason": "The pending WORK check refused every waiting AMO V8 buy and delist, because Core's mempool view hides a sale ticket from the transaction that spends it. For that transaction only, the check now reads the confirmed ticket and confirms the transaction is still in the mempool. A ticket spent in a block stays spent, a missing Core answer records no verdict, and the broadcast gate still refuses a ticket that any waiting transaction spends. Rollback is the previous proof-api.mjs.",
       "evidence": [
-        "server/unscoped-token-read.test.mjs",
-        "server/proof-api.mjs",
-        "scripts/backfill-proof-indexer.mjs"
+        "server/work-amo-pending-ticket-spend.test.mjs",
+        "server/proof-api.mjs"
+      ]
+    },
+    {
+      "targets": [
+        "activity",
+        "computer",
+        "indexer",
+        "marketplace",
+        "notifications",
+        "search",
+        "token",
+        "wallet",
+        "work"
+      ],
+      "disposition": "affected",
+      "reason": "While a valid buy waits, these now receive the pending sale and closing listing they already show for other credits, instead of a refused attempt; a waiting delist gives the closing listing. No reader changes. The listing's confirmed record stays active and its WORK stays reserved until confirmation, when the worker replaces the waiting rows with the confirmed ones. A repeat pending check on the same block loads the whole base again while such a row waits.",
+      "evidence": [
+        "server/work-amo-pending-ticket-spend.test.mjs",
+        "scripts/backfill-proof-indexer.mjs",
+        "server/db/proof-index-reader.mjs",
+        "src/App.tsx"
       ]
     },
     {
       "targets": [
         "accounting",
-        "activity",
+        "backfill-reorg",
         "boost",
         "browser",
         "code",
         "compatibility",
-        "computer",
         "desktop",
         "dns",
         "files",
@@ -42,29 +59,19 @@
         "liquidity",
         "local-signing",
         "mail",
-        "marketplace",
         "nft",
-        "notifications",
         "pages",
         "pay",
         "permission",
         "publish",
-        "search",
-        "token",
-        "wallet",
-        "wire",
-        "work"
+        "wire"
       ],
       "disposition": "compatible",
-      "reason": "Every page and wallet read already names a credit, or sends an address with wallet=1, or uses the summary and history routes, and those requests pass unchanged. No page, wire format, accounting, signing or stored data changes. The branch also carries main's publication and staging-cleanup tooling for the 71967d1811bb over 0b476bf0869e pair unchanged, including the cleanup record that names its releases; it does not touch the API or a built surface.",
+      "reason": "No wire format, signing, confirmed replay, accounting or stored history changes. Growth, balances and network value read confirmed records only, and these surfaces do not show a waiting WORK sale.",
       "evidence": [
-        "server/unscoped-token-read.test.mjs",
-        "src/App.tsx",
-        "src/features/boost/boostWallet.ts",
-        "src/features/code/codeWallet.ts",
-        "src/features/jobs/jobsWorkCapacity.ts",
-        "deploy/publish/check-preservation-admission.test.py",
-        "deploy/ui-retention/check-scratch-working-files.test.py"
+        "server/work-amo-pending-ticket-spend.test.mjs",
+        "server/work-wallet-capacity.mjs",
+        "src/features/jobs/jobsWorkCapacity.ts"
       ]
     }
   ]
