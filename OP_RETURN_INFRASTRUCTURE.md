@@ -1419,6 +1419,26 @@ and is needed only before undoing the same-block List repair. Together they hold
 bytes. Each command expects the file this install left in place, so undo any later
 update of the same file first.
 
+### Credit history reads never rebuild the ledger — 2026-12-30 (not installed)
+
+The stored index answers most `/api/v1/token-history` reads. The ones it cannot answer
+fell back to the credit read, and a fresh one asked for a rebuild of the whole ledger.
+The read stopped waiting after 8 to 12 seconds and answered from stored data, but the
+rebuild ran on. On 2026-12-30 one such read took 35.9 seconds, kept a rebuild running
+for about two minutes and raised API memory from 2.6 to 4.9 GB. The rebuild then failed
+on an invalid Inception bond.
+
+A history read now uses only what is stored: the index, or the stored ledger if it is at
+the tip. If neither is current, it does what it did after a failed rebuild: it answers
+from the API's cached credit state, or with a 503 to retry if there is none. It no longer
+waits for a rebuild or starts one. The Log's WORK transaction search uses the same
+function, so it starts none either. Paging and the preview flags are unchanged.
+
+Only `server/proof-api.mjs` changes at run time.
+`server/token-history-stored-ledger.test.mjs` runs the real history read, credit read
+and ledger refresh for nine kinds of history and five credits, and counts rebuilds. To
+roll back, restore the previous `proof-api.mjs`.
+
 ### Expired wallet replies leave the API's memory (2026-12-28; installed 2026-12-28 UTC)
 
 The API keeps each finished wallet credit reply (`wallet=1`) for 10 seconds, so
@@ -4824,8 +4844,9 @@ pages in the ledger snapshot and the API repaginates those stored pages with
 snapshot cursors. Unscoped `/api/v1/token-history?kind=tokens` directory reads use
 an exact current proof-index page or paginate the stored hash-bound Token summary;
 `fresh=1` verifies that checkpoint against the Core tip instead of materializing
-the full credit ledger. Token history and token state snapshots use a 24-hour
-stable confirmed-data guard by default.
+the full credit ledger. No Token History read starts a rebuild of the full ledger.
+Token history and token state snapshots use a 24-hour stable confirmed-data guard by
+default.
 
 AMO activity organization is exposed through the additive
 `kind=market-listings`, `kind=market-seals`, and `kind=market-sales` Token

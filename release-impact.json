@@ -1,30 +1,31 @@
 {
   "format": "pow-upgrade-impact-v1",
-  "upgrade": "amo-same-block-lifecycle",
-  "liveCheck": "scripts/check-wallet-reservations-live.mjs",
+  "upgrade": "token-history-stored-ledger",
+  "liveCheck": "scripts/check-log-pending-drift-live.mjs",
   "ciTests": [
-    "scripts/check-amo-same-block-lifecycle.test.mjs",
+    "server/token-history-stored-ledger.test.mjs",
     "scripts/check-upgrade-impact.test.mjs"
   ],
   "reviews": [
     {
       "targets": [
-        "backfill-reorg",
-        "indexer"
+        "activity",
+        "api",
+        "marketplace",
+        "token",
+        "work"
       ],
       "disposition": "affected",
-      "reason": "The indexer refused a whole block, and could not move past it, when a WORK AMO List confirmed in the same block as its Seal, its Delist, or its Seal and Buy. It now stores the List as it stood at its own position, but only when the same sealed block holds that exact valid later record. Any other List row that names a later action is still refused. Blocks it could already store give the same rows. Rollback is the previous backfill-proof-indexer.mjs.",
+      "reason": "A fresh /api/v1/token-history read that the stored index cannot answer asked for a rebuild of the whole ledger and left it running after it had answered. It now answers from the index, the stored ledger at the tip or the cached credit state, or with a 503 to retry, and starts no rebuild. The Log's WORK transaction search uses the same function. Paging and preview flags are unchanged. Rollback is the previous proof-api.mjs.",
       "evidence": [
-        "scripts/check-amo-same-block-lifecycle.test.mjs",
-        "scripts/check-index-recovery-behavior.mjs",
-        "scripts/backfill-proof-indexer.mjs"
+        "server/token-history-stored-ledger.test.mjs",
+        "server/proof-api.mjs"
       ]
     },
     {
       "targets": [
         "accounting",
-        "activity",
-        "api",
+        "backfill-reorg",
         "boost",
         "browser",
         "code",
@@ -36,13 +37,13 @@
         "growth",
         "id",
         "inception",
+        "indexer",
         "infinity",
         "jobs",
         "landing",
         "liquidity",
         "local-signing",
         "mail",
-        "marketplace",
         "nft",
         "notifications",
         "pages",
@@ -50,18 +51,15 @@
         "permission",
         "publish",
         "search",
-        "token",
         "wallet",
-        "wire",
-        "work"
+        "wire"
       ],
       "disposition": "compatible",
-      "reason": "No API, reader, page, wire format, signing or accounting changes. A List and its later action from one block give the kinds of rows these surfaces already read when the two confirm in separate blocks. Both listing sizes keep their fees, amounts and totals, and no stored history changes.",
+      "reason": "The change is one option that only history reads set. Credit, wallet, summary and consistency reads keep their refresh. The market page's refresh already repeats a refused fresh history read without fresh=1. The indexer sends fresh history reads only when an optional setting is on, and those settings are off on the node. No wire format, signing, accounting or stored data changes.",
       "evidence": [
-        "scripts/check-amo-same-block-lifecycle.test.mjs",
-        "scripts/check-work-amo-v5.mjs",
-        "server/proof-api.mjs",
-        "server/db/proof-index-reader.mjs"
+        "server/token-history-stored-ledger.test.mjs",
+        "src/App.tsx",
+        "scripts/backfill-proof-indexer.mjs"
       ]
     }
   ]
