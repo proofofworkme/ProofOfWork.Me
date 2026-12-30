@@ -96,6 +96,21 @@ test("retained accepted balances are explicitly last verified while refreshing o
 
 const deferred = () => { let resolve; let reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
 const flush = () => new Promise((resolve) => setImmediate(resolve));
+// The account effect reads through the app's visible read loop, so run that helper's real source too.
+// The page events, clock and timer are stand-ins: Node has no page.
+const loopSource = ts.transpileModule(await readFile("src/shared/api/useVisibleReadLoop.ts", "utf8"), { compilerOptions: {
+  target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS,
+} }).outputText;
+function visiblePage() {
+  const listeners = new Map(); const timers = new Map(); const loop = {}; let now = 0; let timerId = 0;
+  const events = { addEventListener: (event, handler) => listeners.set(event, handler), removeEventListener: (event) => listeners.delete(event) };
+  const globals = { exports: loop, window: events, document: { ...events, visibilityState: "visible" }, Date: { now: () => now },
+    setTimeout: (handler) => { timers.set(++timerId, handler); return timerId; }, clearTimeout: (id) => timers.delete(id) };
+  new Function(...Object.keys(globals), loopSource)(...Object.values(globals));
+  // The loop ignores a focus event in the first second of a read, so step past that second.
+  const focus = async () => { now += 1_000; listeners.get("focus")(); await flush(); };
+  return { createVisibleReadLoop: loop.createVisibleReadLoop, timers, focus };
+}
 function accountHydrationFixture(wallet = address, network = "livenet") {
   let effect;
   function visit(node) {
@@ -104,28 +119,27 @@ function accountHydrationFixture(wallet = address, network = "livenet") {
     ts.forEachChild(node, visit);
   }
   visit(ast); assert.ok(effect);
-  const requests = []; const accepted = []; const listeners = new Map(); let statuses = freshStatuses(); let acceptedScope;
+  const requests = []; const accepted = []; const page = visiblePage(); let statuses = freshStatuses(); let acceptedScope;
   const env = { ...constants, address: wallet, network, tokenIndexAddress: "registry",
     tokenStateScopeKey: bindings.tokenStateScopeKey, emptyAccountTokenLaneStatuses: freshStatuses,
     emptyTokenState: () => ({ empty: true }), AbortController,
     setAccountTokenBalanceScope: (value) => { acceptedScope = value; },
     setAccountTokenLaneStatuses: (value) => { statuses = typeof value === "function" ? value(statuses) : value; },
     errorMessage: (error) => error.message,
-    window: { setInterval: (handler) => { listeners.set("interval", handler); return 1; }, clearInterval() {},
-      addEventListener: (event, handler) => listeners.set(event, handler), removeEventListener: (event) => listeners.delete(event) },
+    createVisibleReadLoop: page.createVisibleReadLoop,
     fetchTokenState: (...args) => { const gate = deferred(); requests.push({ ...gate, args }); return gate.promise; },
   };
   for (const name of ["setAccountTokenState", "setAccountWorkTokenState", "setAccountPowbTokenState", "setAccountIncbTokenState"])
     env[name] = (state) => { if (!state.empty) accepted.push({ name, state }); };
   const start = new Function(...Object.keys(env), `${transpile(`const effect = ${effect.getText(ast)};`)};return effect`)(...Object.values(env));
   const stop = start();
-  return { requests, accepted, listeners, stop, scope: () => acceptedScope, statuses: () => statuses };
+  return { requests, accepted, timers: page.timers, focus: page.focus, stop, scope: () => acceptedScope, statuses: () => statuses };
 }
 
 test("wallet hydration coalesces in-flight focus reads and publishes independent lanes before fresh WORK", async () => {
-  const fixture = accountHydrationFixture();
+  const fixture = accountHydrationFixture(); await flush();
   assert.equal(fixture.scope(), scope()); assert.equal(fixture.requests.length, 4);
-  fixture.listeners.get("focus")(); fixture.listeners.get("interval")();
+  await fixture.focus(); assert.equal(fixture.timers.size, 0, "no periodic read is due while one is in flight");
   assert.equal(fixture.requests.length, 4);
   for (const request of fixture.requests) {
     assert.equal(request.args[5], true); assert.deepEqual(request.args[4], [address]);
@@ -134,20 +148,22 @@ test("wallet hydration coalesces in-flight focus reads and publishes independent
   fixture.requests[1].resolve({ verified: "cached-work" }); await flush();
   assert.equal(fixture.requests.length, 5); assert.equal(fixture.statuses().work.loaded, true);
   assert.equal(fixture.statuses().work.loading, true); assert.equal(fixture.accepted.length, 1);
-  fixture.listeners.get("focus")(); assert.equal(fixture.requests.length, 5);
+  await fixture.focus(); assert.equal(fixture.requests.length, 5);
   for (const index of [0, 2, 3, 4]) fixture.requests[index].resolve({ verified: index });
   await flush(); assert.equal(fixture.statuses().work.loading, false);
-  fixture.listeners.get("focus")(); assert.equal(fixture.requests.length, 9);
+  assert.equal(fixture.timers.size, 1, "the next periodic read is due once this one has settled");
+  await fixture.focus(); assert.equal(fixture.requests.length, 9);
   fixture.stop(); for (const request of fixture.requests.slice(5)) request.resolve({ obsolete: true }); await flush();
   assert.equal(fixture.accepted.length, 5);
 });
 
 test("account/network change aborts obsolete requests and late responses never commit", async () => {
-  const old = accountHydrationFixture(); old.stop();
+  const old = accountHydrationFixture(); await flush(); old.stop();
   for (const request of old.requests) { assert.equal(request.args[7].aborted, true); request.resolve({ obsolete: true }); }
   await flush(); assert.deepEqual(old.accepted, []); assert.equal(old.requests.length, 4);
-  const next = accountHydrationFixture("new-account", "testnet");
-  assert.equal(next.scope(), scope("testnet", "new-account"));
+  assert.equal(old.timers.size, 0, "the old account has no further read due");
+  const next = accountHydrationFixture("new-account", "testnet"); await flush();
+  assert.equal(next.scope(), scope("testnet", "new-account")); assert.equal(next.requests.length, 4);
   assert.ok(next.requests.every(({ args }) => args[0] === "testnet" && args[4][0] === "new-account"));
   next.stop(); for (const request of next.requests) request.reject(new Error("aborted")); await flush();
   assert.deepEqual(next.accepted, []);
