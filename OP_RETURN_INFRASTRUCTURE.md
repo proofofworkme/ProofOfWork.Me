@@ -1115,7 +1115,7 @@ WORK ledger, one at a time. None appears in the API log from 2026-12-23 16:00 to
 2026-12-29 16:48 UTC, so its current size is unknown. With `fresh=1` the stored
 summary normally answers instead, 0.9 to 1.0 MB in that log; if that summary is
 unavailable, the read can fall back to the whole ledger. This change limits
-neither.
+neither; "WORK credit reads need a wallet or `fresh=1`" below does.
 
 Install `scripts/backfill-proof-indexer.mjs` before or together with
 `server/proof-api.mjs`; the older API ignores the extra header. After the
@@ -1207,6 +1207,45 @@ command restores `00cfa1d8…` and must run before the undo of the 2026-12-28 in
 update. Each command expects the file this install left in place, so undo any later
 update of the same file first. Undoing only the API is enough to accept the open read
 again.
+
+### WORK credit reads need a wallet or `fresh=1` — 2026-12-30 (not installed)
+
+The change above left one open read of similar cost: `GET /api/v1/token?asset=WORK`
+without a wallet built the whole WORK ledger, 78 MB when last measured in September
+2026. An address without `wallet=1` did the same even with `fresh=1`, because the
+address skipped the stored summary.
+
+The API now answers both with 400 `TOKEN_SCOPE_REQUIRED` and the WORK routes to use
+instead, before any index, database or Core work:
+
+- one wallet: `/api/v1/token?asset=WORK&address=:address&wallet=1`;
+- current WORK state: `/api/v1/token?asset=WORK&fresh=1`, with no address;
+- public data: `/api/v1/token-summary?asset=WORK&compact=1`;
+- history, in pages: `/api/v1/token-history?asset=WORK&kind=:kind`.
+
+A public `fresh=1` read is now answered only by the stored summary, about 1 MB. If
+that summary is missing or behind the index, the answer is a 503 to retry (`Fresh
+credit state is still catching up`) instead of the whole ledger from memory, the
+index or the cache. Other credits and wallet reads are unchanged.
+
+No page sends the refused reads: each one names a wallet or uses the summary routes.
+From 2026-12-23 16:00 to 2026-12-30 17:30 UTC the API log has 32 WORK reads without a
+wallet. All 32 had `fresh=1` and no address, and got 0.94 to 0.96 MB. The WORK probe
+in `scripts/audit-production-surfaces.mjs` now sends `fresh=1` even when the script's
+fresh setting is off. The indexer's optional full ledger snapshot also reads all of
+WORK. That read now sends the internal verifier header on loopback, as its `all` read
+does, and still passes the canonical read gate.
+
+Install `scripts/backfill-proof-indexer.mjs` before or together with
+`server/proof-api.mjs`. After the install, check the refusal on testnet first:
+
+```bash
+curl -s -w '\n%{http_code}\n' "https://computer.proofofwork.me/api/v1/token?network=testnet&asset=WORK"
+```
+
+It must print `TOKEN_SCOPE_REQUIRED` and 400. `server/unscoped-token-read.test.mjs`
+runs the real request checks, the token route and the indexer's read. To roll back,
+restore the previous `proof-api.mjs`; the indexer script works with either version.
 
 ### Expired wallet replies leave the API's memory (2026-12-28; installed 2026-12-28 UTC)
 
@@ -10690,13 +10729,15 @@ status from `/api/v1/work-floor`. Other WORK-scoped `/api/v1/token` replies
 still include it, and WORK broadcast admission is unchanged.
 
 A public `/api/v1/token` read must name an asset, or a wallet with `address` and
-`wallet=1`. Otherwise it gets 400 `TOKEN_SCOPE_REQUIRED` with the routes to use.
-Only the indexer's authenticated loopback read may still ask for every credit.
+`wallet=1`. A WORK read must also name a wallet that way, or send `fresh=1` and no
+address. Otherwise it gets 400 `TOKEN_SCOPE_REQUIRED` with the routes to use. Only
+the indexer's authenticated loopback read may still ask for every credit or for the
+whole WORK ledger.
 
-Any other `/api/v1/token` reply for WORK, or that indexer read, can carry the
-whole ledger (about 80 MB for WORK in September 2026; every credit was 330 MB on
-2026-12-29), so each API process serves one at a time. A `fresh=1` WORK read is
-normally answered from the stored summary, about 1 MB. A request that
+That indexer read can carry a whole ledger (about 80 MB for WORK in September 2026;
+every credit was 330 MB on 2026-12-29). A public `fresh=1` WORK read is answered only
+from the stored summary, about 1 MB, or gets a 503 to retry. Each API process serves
+one read of either kind at a time. A request that
 arrives while one is being built or sent gets 503 `FULL_TOKEN_READ_BUSY` with
 `Retry-After: 30`, and a reply still downloading after 15 minutes is cut off.
 A non-fresh read of this kind does not start the live WORK address scan, so it

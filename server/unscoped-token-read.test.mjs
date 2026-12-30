@@ -9,6 +9,12 @@ const api = await readFile(new URL("./proof-api.mjs", import.meta.url), "utf8");
 const backfill = await readFile(new URL("../scripts/backfill-proof-indexer.mjs", import.meta.url), "utf8");
 const WORK = "d".repeat(64);
 const TOKEN = "t".repeat(40);
+const ADDRESS = "1BoatSLRHtKNngkdXEeobR76b53LETtpyT";
+const credits = {
+  WORK_TOKEN_ID: WORK, WORK_TOKEN_TICKER: "WORK", POWB_TOKEN_ID: "a".repeat(64), POWB_TOKEN_TICKER: "POWB",
+  INCB_TOKEN_ID: "b".repeat(64), INCB_TOKEN_TICKER: "INCB",
+  isValidBitcoinAddress: (value) => value === ADDRESS,
+};
 
 function definition(source, name) {
   const start = source.search(new RegExp(`^(?:async )?function ${name}\\(`, "mu"));
@@ -27,7 +33,9 @@ function between(source, from, to) {
 const route = between(api,
   "    const authenticatedLoopbackRead = internalVerifierRequestAllowed(request);",
   '    if (url.pathname === "/api/v1/internal/registry-parity") {');
-const helpers = ["normalizeTokenTicker", "normalizeTokenScope", "unscopedTokenReadRequested", "refuseUnscopedTokenRead"]
+const helpers = ["normalizeTokenTicker", "normalizeTokenScope", "freshReadRequested", "addressLooksRecoverable",
+  "recoveryAddressCandidateValuesFromSearchParams", "recoveryAddressesFromSearchParams", "recoveryAddressHintsFromSearchParams",
+  "unscopedTokenReadRequested", "refuseUnscopedTokenRead", "wholeWorkTokenReadRequested", "refuseWholeWorkTokenRead"]
   .map((name) => definition(api, name)).join("\n");
 
 async function withApi(run, { gate = { ok: true, atTip: true } } = {}) {
@@ -35,14 +43,13 @@ async function withApi(run, { gate = { ok: true, atTip: true } } = {}) {
   const handle = vm.runInNewContext(`${helpers}
     (async (request, response) => {
       const url = new URL(request.url, "http://localhost");
-      const network = "livenet", freshRead = url.searchParams.get("fresh") === "1";
+      const network = "livenet", freshRead = freshReadRequested(url.searchParams);
       const checkpointedRead = freshRead, workFloorDisplayRead = false, permissionInspectionRead = false;
       ${route}
       seen.admitted += 1;
       response.end("{}");
     })`, {
-    URL, WORK_TOKEN_ID: WORK, WORK_TOKEN_TICKER: "WORK", POWB_TOKEN_ID: "a".repeat(64), POWB_TOKEN_TICKER: "POWB",
-    INCB_TOKEN_ID: "b".repeat(64), INCB_TOKEN_TICKER: "INCB", errorResponse, seen,
+    ...credits, URL, errorResponse, seen,
     internalVerifierRequestAllowed: (request) => request.headers["x-pow-internal-verifier"] === TOKEN,
     canonicalPublicReadGateApplies: () => true,
     canonicalPublicReadGate: async () => { seen.gates += 1; return gate; },
@@ -86,8 +93,9 @@ test("a public read of every credit is refused before any index work", async () 
 
 test("one-credit, wallet, summary and history reads still pass", async () => {
   await withApi(async (get, seen) => {
-    const paths = ["/api/v1/token?asset=WORK", `/api/v1/token?tokenId=${WORK}`, "/api/v1/token?ticker=powb&fresh=1",
-      "/api/v1/token?address=x&wallet=1", "/api/v1/token?wallet=true&address=x&asset=WORK",
+    const paths = ["/api/v1/token?asset=WORK&fresh=1", `/api/v1/token?tokenId=${WORK}&refresh=true`,
+      "/api/v1/token?asset=POWB", "/api/v1/token?ticker=powb&fresh=1", `/api/v1/token?asset=INCB&address=${ADDRESS}`,
+      "/api/v1/token?address=x&wallet=1", `/api/v1/token?wallet=true&address=${ADDRESS}&asset=WORK`,
       // No address: the route's own wallet error answers this one.
       "/api/v1/token?wallet=1",
       "/api/v1/token-summary", "/api/v1/token-history?kind=tokens", "/api/v1/marketplace-summary"];
@@ -96,18 +104,95 @@ test("one-credit, wallet, summary and history reads still pass", async () => {
   });
 });
 
+test("a public read of the whole WORK ledger is refused before any index work", async () => {
+  await withApi(async (get, seen) => {
+    for (const query of ["asset=WORK", `tokenId=${WORK}`, `asset=${WORK.toUpperCase()}`, "ticker=work", "asset=WORK&fresh=0",
+      "asset=WORK&wallet=0", `asset=WORK&address=${ADDRESS}`, `asset=WORK&fresh=1&address=${ADDRESS}`,
+      `asset=WORK&fresh=1&seller=${ADDRESS}`, `asset=WORK&fresh=1&q=${ADDRESS}`]) {
+      const response = await get(`/api/v1/token?${query}`);
+      const body = await response.json();
+      assert.equal(response.status, 400, query);
+      assert.equal(response.headers.get("cache-control"), "no-store", query);
+      assert.deepEqual(Object.keys(body).sort(), ["details", "error", "ok"]);
+      // The indexer already stops its snapshot on this code.
+      assert.equal(body.details.code, "TOKEN_SCOPE_REQUIRED");
+      assert.ok(body.details.routes.every((entry) => entry.includes("asset=WORK")));
+      for (const part of ["wallet=1", "fresh=1", "token-summary", "token-history"]) {
+        assert.ok(body.details.routes.some((entry) => entry.includes(part)), part);
+      }
+    }
+    assert.deepEqual(seen, { admitted: 0, gates: 0 });
+  });
+});
+
+// The real token route, from its scope parsing to the last whole-ledger read.
+const tokenRoute = between(api,
+  '    if (url.pathname === "/api/v1/token") {\n      const tokenScope', '    if (url.pathname === "/api/v1/token-summary") {');
+
+async function readTokenRoute(query, { authenticated = false, summary = null } = {}) {
+  const calls = [];
+  const source = (name, value = { from: name }) => async () => { calls.push(name); return value; };
+  const run = vm.runInNewContext(`${helpers}
+    (async (url, authenticatedLoopbackRead) => {
+      const network = "livenet", freshRead = freshReadRequested(url.searchParams);
+      const canonicalReadGate = { ok: true }, serveFreshLastGood = false, response = {};
+      ${tokenRoute}
+    })`, {
+    ...credits, URL, errorResponse, admitFullTokenRead: () => calls.push("slot"),
+    currentExactTipTokenPayloadForRead: source("memory"),
+    currentCanonicalTokenSummaryPayloadForFreshRead: source("summary", summary),
+    proofIndexReadFeatureEnabled: () => true, proofIndexTokenReadEligibility: () => ({ eligible: true }),
+    currentProofIndexTokenPayloadForRead: source("index"), currentMemoryTokenPayloadForRead: source("memory"),
+    cachedTokenPayloadFallbackForRead: source("cache"), tokenPayloadForRead: source("ledger"),
+    proofIndexWithWalletRequestReadiness: (read) => read(), walletScopedTokenPayload: source("wallet"),
+    tokenPayloadMatchesCanonicalGate: () => true, cacheTokenPayload() {}, tokenReadResponsePayload: async (payload) => payload,
+    freshDataUnavailableError: (message) => Object.assign(new Error(message), { statusCode: 503 }),
+    jsonResponse: (_response, status, payload) => calls.push(`${status} ${payload.from}`),
+    TOKEN_READ_CACHE_CONTROL: "", FRESH_READ_CACHE_CONTROL: "", TOKEN_SCOPED_FRESH_WAIT_MS: 1,
+    WORK_TOKEN_LIVE_RECOVERY_WAIT_MS: 1, TOKEN_ADDRESS_HINT_LIVE_WAIT_MS: 1,
+  });
+  try {
+    await run(new URL(`http://localhost/api/v1/token?${query}`), authenticated);
+  } catch (error) {
+    if (error.statusCode !== 503) throw error;
+    calls.push(`503 ${error.message}`);
+  }
+  return calls;
+}
+
+test("a public fresh WORK read is answered only by the stored summary", async () => {
+  assert.deepEqual(await readTokenRoute("asset=WORK&fresh=1", { summary: { from: "summary" } }),
+    ["slot", "summary", "200 summary"]);
+  // The checks retry on this message, so a late summary is waited for.
+  assert.deepEqual(await readTokenRoute("asset=WORK&fresh=1"),
+    ["slot", "summary", `503 Fresh credit state is still catching up for ${WORK}.`]);
+  // Even if the request checks were bypassed, no whole ledger is read.
+  assert.deepEqual(await readTokenRoute("asset=WORK"), ["slot", `503 Fresh credit state is still catching up for ${WORK}.`]);
+});
+
+test("wallet, other-credit and authenticated reads keep their sources", async () => {
+  assert.deepEqual(await readTokenRoute(`asset=WORK&wallet=1&address=${ADDRESS}`), ["wallet", "200 wallet"]);
+  assert.deepEqual(await readTokenRoute("asset=POWB"), ["memory", "200 memory"]);
+  assert.deepEqual(await readTokenRoute("asset=POWB&fresh=1"), ["memory", "200 memory"]);
+  assert.deepEqual(await readTokenRoute("asset=WORK", { authenticated: true }), ["slot", "memory", "200 memory"]);
+});
+
 test("the authenticated loopback read passes, still behind the canonical gate", async () => {
   const headers = { "X-PoW-Internal-Verifier": TOKEN };
   await withApi(async (get, seen) => {
     assert.equal((await get("/api/v1/token", headers)).status, 200);
-    assert.equal((await get("/api/v1/token", { "X-PoW-Internal-Verifier": "wrong" })).status, 400);
-    assert.deepEqual(seen, { admitted: 1, gates: 1 });
+    assert.equal((await get("/api/v1/token?asset=WORK", headers)).status, 200);
+    for (const path of ["/api/v1/token", "/api/v1/token?asset=WORK"]) {
+      assert.equal((await get(path, { "X-PoW-Internal-Verifier": "wrong" })).status, 400);
+    }
+    assert.deepEqual(seen, { admitted: 2, gates: 2 });
   });
   await withApi(async (get, seen) => {
     assert.equal((await get("/api/v1/token", headers)).status, 503);
+    assert.equal((await get("/api/v1/token?asset=WORK", headers)).status, 503);
     // Other authenticated reads keep skipping the gate.
-    assert.equal((await get("/api/v1/token?asset=WORK", headers)).status, 200);
-    assert.deepEqual(seen, { admitted: 1, gates: 1 });
+    assert.equal((await get("/api/v1/token?asset=POWB", headers)).status, 200);
+    assert.deepEqual(seen, { admitted: 1, gates: 2 });
   }, { gate: { ok: false } });
 });
 
@@ -126,21 +211,26 @@ function scopeReader(readJson, base = "http://127.0.0.1:8081") {
   return vm.runInNewContext(`(${definition(backfill, "tokenHistorySnapshotsForScope")})`, {
     readJson, endpoint: (path, params) => new URL(`${path}?${new URLSearchParams(params)}`, base),
     scopedTokenSnapshotSourceParams: (_scope, params) => params, TOKEN_HISTORY_SNAPSHOT_KINDS: [],
-    REFRESH_SNAPSHOT_SOURCES: false, REFRESH_TOKEN_SNAPSHOT_SOURCES: false,
+    REFRESH_SNAPSHOT_SOURCES: false, REFRESH_TOKEN_SNAPSHOT_SOURCES: false, WORK_TOKEN_ID: WORK,
   });
 }
 
-test("the indexer authenticates only its read of every credit, and only on loopback", async () => {
+test("the indexer authenticates only its whole-ledger reads, and only on loopback", async () => {
   const requests = [];
   const read = readJsonWith(TOKEN, requests);
   await scopeReader(read)({ key: "all", params: {} }, "s");
   await scopeReader(read)({ key: WORK, params: { asset: WORK } }, "s");
+  await scopeReader(read)({ key: credits.POWB_TOKEN_ID, params: { asset: credits.POWB_TOKEN_ID } }, "s");
   await scopeReader(read, "https://example.invalid")({ key: "all", params: {} }, "s");
-  assert.deepEqual(requests.map(({ headers }) => headers["X-PoW-Internal-Verifier"]), [TOKEN, undefined, undefined]);
+  await scopeReader(read, "https://example.invalid")({ key: WORK, params: { asset: WORK } }, "s");
+  assert.deepEqual(requests.map(({ headers }) => headers["X-PoW-Internal-Verifier"]),
+    [TOKEN, TOKEN, undefined, undefined, undefined]);
 
-  await assert.rejects(scopeReader(readJsonWith("", requests))({ key: "all", params: {} }, "s"),
-    { code: "POW_INTERNAL_VERIFIER_TOKEN_REQUIRED" });
-  assert.equal(requests.length, 3);
+  for (const scope of [{ key: "all", params: {} }, { key: WORK, params: { asset: WORK } }]) {
+    await assert.rejects(scopeReader(readJsonWith("", requests))(scope, "s"),
+      { code: "POW_INTERNAL_VERIFIER_TOKEN_REQUIRED" });
+  }
+  assert.equal(requests.length, 5);
 });
 
 test("a refused read stops the snapshot instead of storing an empty ledger", async () => {
