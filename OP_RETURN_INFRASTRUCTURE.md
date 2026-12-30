@@ -514,7 +514,8 @@ The node's source checkout is at the commit above, which a squash merge leaves o
 `main`'s history. The next checkout sync still starts from it. The next merge update of
 this file must use `77c9d1a3` as its merge base. `main` already holds pull request
 198's change to this file and the node does not, so a base that contains it would leave
-that change out on the node, without a conflict or an error.
+that change out on the node, without a conflict or an error. The install of pull requests
+191 and 198 later that day did both, so the next update starts from `a6737e45`.
 
 Before the install, a local copy of the installed files was updated, failed on purpose
 and restored, then updated and undone. The new undo command and the 22 undo commands
@@ -735,8 +736,8 @@ been measured for a waiting sale.
 
 Only `server/proof-api.mjs` changes at run time.
 `server/work-amo-pending-ticket-spend.test.mjs` runs the real gate and pending
-check on a mainnet listing and the buy that closed it. The repair takes effect
-only after the node runtime is updated.
+check on a mainnet listing and the buy that closed it. The repair reached the node
+on 30 December; see "WORK read and waiting AMO buy install record" below.
 
 ## API terminated by a database restart — 2026-12-08
 
@@ -1289,9 +1290,10 @@ API memory just before the install was 5.7 GB in use with a peak of 8.8 GB, afte
 hours. About an hour after the second restart it was 3.6 GB with a peak of 5.5 GB. A
 restart also empties the memory, so these readings show no saving.
 
-A public `asset=WORK` read without a wallet or `fresh=1` can still build the whole WORK
-ledger. The indexer's own full read has not been exercised in production, because its
-ledger snapshot (`POW_INDEX_WORKER_BACKFILL_STORE_LEDGER_SNAPSHOT`) is off there.
+A public `asset=WORK` read without a wallet or `fresh=1` could still build the whole
+WORK ledger until pull request 198 was installed later that day (below). The indexer's
+own full read has not been exercised in production, because its ledger snapshot
+(`POW_INDEX_WORKER_BACKFILL_STORE_LEDGER_SNAPSHOT`) is off there.
 
 To roll back, send the two held undo commands, the API first and then the indexer
 script, with one restart each; together they hold 4,792 bytes. The API command restores
@@ -1301,7 +1303,7 @@ update. Each command expects the file this install left in place, so undo any la
 update of the same file first. Undoing only the API is enough to accept the open read
 again.
 
-### WORK credit reads need a wallet or `fresh=1` — 2026-12-30 (not installed)
+### WORK credit reads need a wallet or `fresh=1` — 2026-12-30 (installed 2026-12-30)
 
 The change above left one open read of similar cost: `GET /api/v1/token?asset=WORK`
 without a wallet built the whole WORK ledger, 78 MB when last measured in September
@@ -1339,6 +1341,83 @@ curl -s -w '\n%{http_code}\n' "https://computer.proofofwork.me/api/v1/token?netw
 It must print `TOKEN_SCOPE_REQUIRED` and 400. `server/unscoped-token-read.test.mjs`
 runs the real request checks, the token route and the indexer's read. To roll back,
 restore the previous `proof-api.mjs`; the indexer script works with either version.
+
+The install record below has the hashes, checks and rollback.
+
+### WORK read and waiting AMO buy install record — 2026-12-30 UTC
+
+With the owner's approval, pull requests 191 and 198 reached the node together on
+2026-12-30 UTC from commit `a6737e45ba2a02f871198f1368f31c487a7322f3`, through the same
+install tool as the earlier updates. They went in together because both change the API
+file. The owner granted 61,768 bytes: 56,962 were sent and 4,806 are held for the two
+undo commands.
+
+| File | Update started (UTC) | Before, SHA-256 | After, SHA-256 |
+|---|---|---|---|
+| `scripts/backfill-proof-indexer.mjs` | 18:36:44 | `c684c006bf2a8f5ae8d4fe06bebe4be000756076c6d9b6a726f0511cd9dad8b4` | `784d55881527ad58394f78b9057a81a0189cb4bcd1f303dbcb7962ab65824ac8` |
+| `server/proof-api.mjs` | 18:36:51 | `038a22f0daff98787d0b50f05de952bd72aa2bb4550eed12427231cf52fe0f9b` | `7a281cd06ac031d7aed06a84efad06a11402c7686be9a30d95b0005fe96a330e` |
+
+The indexer file gained pull request 198's change, and the API file both pull requests'
+changes. Both merges used `77c9d1a30d48fe4f99c5573d23c757b2d4a6f98e` as their base. The
+gateway, API and worker restarted once for each file, the last time at 18:36:52 UTC, and
+no restore was needed. The receipts are `work-ledger-read-indexer-20261230T000000Z.json`
+and `work-ledger-read-api-20261230T000000Z.json` in
+`/var/lib/proofofwork/amo-forward-settings/`; the time in their names is a label. The
+accepted overlay list kept its 107 overlays and moved to manifest
+`d08f1c6b77de7afe5ea9f1c52004bbddf7a529ac7943941883e2a2cfd1ca8b4e`, with evidence in
+`/data/proofofwork-release-backups/node-work-ledger-read-receipts-20261230`. The runtime
+archive that followed has runtime SHA-256
+`0124f8a496c6284305ea81fb436c67638ebbbd12b35b45ed3161851bf1a76009` and archive
+SHA-256 `4689be73f556d8f187bd909cdfc82e980cba23a2241eded1c0a782092daf02dc`, and
+release health verified 44 of 44 archives. The node's source checkout is at the commit
+above, which is on `main`.
+
+Before the install, a local copy of the installed files was updated, failed on purpose
+and restored, then updated and undone. The two new undo commands and the 23 held then
+each restored their earlier file. On the earlier files, 3 of the 7 waiting AMO tests
+failed and the WORK read tests could not load; on the updated ones all 7 and all 8
+passed. Of 116 checks run on both, 101 passed on the updated files, and the other 15 did
+no better on the earlier ones.
+
+| Check | Result |
+|---|---|
+| `/api/v1/token?asset=WORK` on testnet, then on livenet | 400 `TOKEN_SCOPE_REQUIRED`, 404 bytes each |
+| The same with an address but no `wallet=1`, with and without `fresh=1` | 400 `TOKEN_SCOPE_REQUIRED` |
+| `/api/v1/token` with no asset | 400 `TOKEN_SCOPE_REQUIRED` |
+| `/api/v1/token?asset=WORK&fresh=1` | 200, 959,800 bytes |
+| WORK for one wallet, `/api/v1/token-summary?asset=WORK&compact=1` and `/api/v1/token-history?asset=WORK&kind=transfers` | 200 |
+| Log page (`scripts/check-log-pending-drift-live.mjs`) | passed at block 982337: 55,934 confirmed, 4 pending |
+| WORK floor display (`scripts/check-work-floor-display-live.mjs`) | passed |
+| Wallet reservations (`scripts/check-wallet-reservations-live.mjs`) | passed |
+| Articles (`scripts/check-publish-ssr-live.mjs`) | 34 of 34 |
+| Mail (`scripts/check-mail-regressions.mjs`) | passed |
+| Marketplace (`scripts/check-marketplace-regressions.mjs`) | passed |
+| One-hour watch | clean, 18:37 to 19:37 UTC, but not in one run: it stopped at 18:47 and resumed at 18:50 (below). No restart; 7 of 612 answers were 503 pauses and there was no other server error |
+
+The watch stopped for three API log lines it did not know. A test read of token history
+by another session had started a rebuild of the whole ledger. The read answered 200
+after 35.9 seconds. The rebuild ran on until 18:47:42 UTC and failed on the invalid
+Inception bond `b00b9451…` of block 963782, and API memory rose from 2.6 to 4.9 GB.
+Every function on that path is the same in both API files, so the install did not cause
+it and does not repair it.
+
+By 19:37 UTC the updated indexer had stored the new blocks 982338 to 982345.
+
+No WORK sale or delist has confirmed since the install and no refusal was logged, so
+pull request 191 has not been seen on a live sale. Before the install, a real buy did
+meet the fault: `3ed71237a57ed35ff37492fa87e5874dae90f72960b6a891c196e3514a8a19a6` was
+logged as `WORK_AMO_V8_PENDING_REJECTED` six times between 17:51:05 and 18:13:47 UTC,
+then confirmed as a valid sale in block 982337.
+
+API memory just before the install was 3.9 GB in use with a peak of 6.7 GB, after 1.4
+hours. At the end of the watch it was 3.3 GB with a peak of 5.4 GB. A restart also
+empties the memory, so these readings show no saving.
+
+To roll back, send the held API undo command: it restores `038a22f0…` with one restart
+and takes both changes out. The indexer undo restores `c684c006…`, also with one restart,
+and is needed only before undoing the same-block List repair. Together they hold 4,806
+bytes. Each command expects the file this install left in place, so undo any later
+update of the same file first.
 
 ### Expired wallet replies leave the API's memory (2026-12-28; installed 2026-12-28 UTC)
 
