@@ -5,6 +5,7 @@ import importlib.util
 import json
 import pathlib
 import shlex
+import subprocess
 import sys
 import types
 import unittest
@@ -18,6 +19,11 @@ spec.loader.exec_module(module)
 RELEASE = 'abcdef123456-20260905T160000Z'
 BASE = {b'POW_INDEX_DATABASE_URL': b'postgresql://synthetic:dummy@127.0.0.1/proof_indexer',
         b'NETWORK': b'livenet', b'DECLARATION_PIN': b'preserve-exactly', b'NODE_OPTIONS': b'--max-old-space-size=6144'}
+
+
+def git(*arguments):
+    return subprocess.run(['git', '-C', str(ROOT), *arguments], stdout=subprocess.PIPE,
+                          text=True, timeout=30, check=True).stdout
 
 
 class PrivateLauncherTests(unittest.TestCase):
@@ -168,8 +174,12 @@ class PrivateLauncherTests(unittest.TestCase):
         self.assertEqual(run.call_args_list[0].args[0], [module.NODE, *expected[0]])
         self.assertEqual(run.call_args_list[1].args[0], [module.NODE, *expected[1]])
 
-    def test_all_gate_commands_match_current_package_scripts_and_existing_files(self):
-        scripts = json.loads((ROOT / 'package.json').read_text())['scripts']
+    def test_all_gate_commands_match_the_named_release_scripts_and_files(self):
+        # Later tools pin this launcher's exact bytes, so its gates stay those of the release it
+        # names. A launcher bound to a newer release has to match that release's scripts.
+        release = module.PROBE_COMMIT
+        scripts = json.loads(git('show', release + ':package.json'))['scripts']
+        files = git('ls-tree', '-r', '--name-only', release).splitlines()
         for name, argv in module.GATES.items():
             if name in ('check:work-amo-v8', 'check:work-amo-v8-gates'):
                 commands = [shlex.split(command.strip()) for command in scripts['check:work-amo-v8'].split('&&')]
@@ -179,14 +189,14 @@ class PrivateLauncherTests(unittest.TestCase):
             else:
                 self.assertEqual(shlex.split(scripts[name]), ['node', *argv], name)
             entry = next(argument for argument in argv if argument.endswith('.mjs'))
-            self.assertTrue((ROOT / entry).is_file(), name)
+            self.assertTrue(entry in files, name)
         for name, sequence in module.SEQUENCED_GATES.items():
             commands = [shlex.split(command.strip()) for command in scripts[name].split('&&')]
             self.assertEqual(commands, [['node', *argv] for argv in sequence], name)
             entries = [argument for argv in sequence for argument in argv if argument.endswith('.mjs')]
             self.assertTrue(entries)
-            self.assertTrue(all((ROOT / entry).is_file() for entry in entries), name)
-        parity_source = (ROOT / 'scripts/check-proof-indexer-parity.mjs').read_text()
+            self.assertTrue(all(entry in files for entry in entries), name)
+        parity_source = git('show', release + ':scripts/check-proof-indexer-parity.mjs')
         self.assertIn('process.env.POW_INDEX_PARITY_STRICT', parity_source)
 
     def test_runtime_audits_cannot_fall_back_to_live_api_or_write_candidate_reports(self):
