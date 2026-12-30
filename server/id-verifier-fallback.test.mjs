@@ -5,6 +5,7 @@ import vm from "node:vm";
 import * as bitcoin from "bitcoinjs-lib";
 import ts from "typescript";
 import { canonicalProtocolCandidateFromOutput } from "./canonical-op-return.mjs";
+import { measurePrivateRegistryPhase } from "./wallet-read-observation.mjs";
 import { workAmoV5HasNoTextStorageNul } from "./work-amo-v5.mjs";
 
 // Extract the production parser and verifier without starting the API or a DB.
@@ -280,7 +281,7 @@ function coreHydrationRuntime(raw) {
   const context = vm.createContext({
     Buffer, bitcoin, TRANSACTION_CACHE: new Map(), declarationHydrationAuthority: Symbol("declaration"),
     WORK_AMO_V5_DECLARATION_TXID: "", WORK_AMO_V6_DECLARATION_TXID: "", TX_FETCH_CONCURRENCY: 2,
-    bitcoinRpcHydrationProducer: value => value,
+    measurePrivateRegistryPhase, bitcoinRpcHydrationProducer: value => value,
     bitcoinRpc: async method => method === "getrawtransaction" ? { ok: true, result: raw }
       : { ok: true, result: { time: 1783076761 } },
     mapWithConcurrencyStopAndDrain: async (items, _limit, project) => Promise.all(items.map(project)),

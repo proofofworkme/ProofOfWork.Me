@@ -339,14 +339,20 @@ test("fresh ID ownership reads retain the real canonical request gate without un
     "canonicalRebuildTrustState", "summarySnapshotCoversCanonicalReadModels",
     "proofIndexWorkerExactTipReadiness", "loadCanonicalPublicReadGate", "proveCurrentIdAbsence",
     "canonicalPublicReadGateApplies", "canonicalSummarySnapshotReadGateApplies",
-    "canonicalFreshReadCanUseLastGood"];
+    "canonicalFreshReadCanUseLastGood", "unscopedTokenReadRequested"];
   const declarations = names.map(name => {
     const declaration = parsed.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name);
     assert.ok(declaration, `missing actual API helper ${name}`);
     return declaration.getText(parsed);
   });
   let requestGate;
+  // The gate reads these request constants, so take the handler's own definitions.
+  const gateInputs = { workFloorDisplayRead: "", checkpointedRead: "", unscopedTokenRead: "" };
   function visit(node) {
+    if (ts.isVariableStatement(node)) {
+      const name = node.declarationList.declarations[0].name.getText(parsed);
+      if (Object.hasOwn(gateInputs, name)) gateInputs[name] += node.getText(parsed);
+    }
     if (ts.isIfStatement(node) && node.expression.getText(parsed).includes("canonicalPublicReadGateApplies(url.pathname)")) {
       requestGate = node.getText(parsed);
     }
@@ -354,6 +360,7 @@ test("fresh ID ownership reads retain the real canonical request gate without un
   }
   visit(parsed);
   assert.ok(requestGate, "the public request gate must remain inspectable");
+  for (const [name, input] of Object.entries(gateInputs)) assert.ok(input, `missing request gate input ${name}`);
   const hash = "a".repeat(64);
   const height = 971455;
   let status;
@@ -394,6 +401,7 @@ test("fresh ID ownership reads retain the real canonical request gate without un
       const network = "livenet", freshRead = true, permissionInspectionRead = false,
         authenticatedLoopbackRead = false, response = {};
       const url = new URL("https://boost.proofofwork.me/api/v1/ids/alice?fresh=1");
+      ${Object.values(gateInputs).join("\n")}
       let canonicalReadGate = null, serveFreshLastGood = false;
       ${requestGate}
       return canonicalReadGate;

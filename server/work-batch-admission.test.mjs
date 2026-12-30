@@ -7,6 +7,7 @@ import { normalizeWorkBatchDeclarationPins, WORK_BATCH_MIN_DECLARATION_BLOCK_HEI
   workBatchDeclarationCommitment, workBatchDeclarationEvidenceFromTransaction } from "./work-batch-declaration.mjs";
 import { completeWorkBatchDeclarationDiscovery } from "./work-batch-selection.mjs";
 import { canonicalProtocolCandidateFromOutput } from "./canonical-op-return.mjs";
+import { SUMMARY_BUILD_ROLE, apiRoleFromEnvironment, summaryBuildRoleServes } from "./summary-build-api-base.mjs";
 import { address, networks, script } from "bitcoinjs-lib";
 const source = fs.readFileSync(new URL("./proof-api.mjs", import.meta.url), "utf8");
 const start = source.indexOf("async function assertWorkBatchBroadcastAllowed(");
@@ -254,15 +255,23 @@ test("actual GET handler resolves batch status network before later route-local 
   assert.ok(begin > 0 && finish > begin && parserStart > 0 && parserEnd > parserStart);
   const networkFromSearch = Function("NETWORKS", `return (${source.slice(parserStart, parserEnd)});`)(
     new Set(["livenet", "testnet"]));
+  // The handler reads these on every request: the process role, and the slot for one full credit reply.
+  const moduleSource = [/^const SUMMARY_BUILD_ROLE_ACTIVE =[^;]+;$/mu,
+    /^const FULL_TOKEN_READ = [\s\S]+?^function settleFullTokenRead\(response\) \{[\s\S]+?^\}$/mu].map(pattern => {
+    const found = source.match(pattern);
+    assert.ok(found, `missing handler dependency ${pattern}`);
+    return found[0];
+  }).join("\n");
   const requests = [];
   const dependencies = {
+    SUMMARY_BUILD_ROLE, apiRoleFromEnvironment, summaryBuildRoleServes, process: { env: {} },
     networkFromSearch,
     workBatchMetadata: async network => { requests.push(network); return { protocol: "work-batch-v1", network }; },
     jsonResponse: (response, status, body, cache) => Object.assign(response, { status, body, cache }),
     errorResponse: (response, status, message) => Object.assign(response, { status, message }),
     console: { error: () => {} },
   };
-  const handler = Function(...Object.keys(dependencies), `return (${source.slice(begin, finish)});`)(
+  const handler = Function(...Object.keys(dependencies), `${moduleSource}\nreturn (${source.slice(begin, finish)});`)(
     ...Object.values(dependencies));
   for (const [query, network] of [["", "livenet"], ["?network=livenet", "livenet"], ["?network=testnet", "testnet"]]) {
     const response = {};

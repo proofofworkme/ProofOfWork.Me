@@ -65,13 +65,16 @@ test("current activity pins the reviewed Pay overlay while retaining historical 
   const program = source.slice(start + 1, end);
   const profile = JSON.parse(readFileSync("deploy/pay/runtime-profile.json", "utf8"));
   const root = mkdtempSync(join(tmpdir(), "pow-pay-runtime-pins-"));
-  const copy = path => {
+  const copy = (path, bytes = readFileSync(path)) => {
     mkdirSync(join(root, path, ".."), {recursive:true});
-    writeFileSync(join(root, path), readFileSync(path));
+    writeFileSync(join(root, path), bytes);
   };
   try {
     for (const path of ["deploy/audit-remediation/profile.py", "deploy/activity-fee-factor/profile.py",
-      "deploy/linked-publish/profile.py", ...Object.keys(profile.sources)]) copy(path);
+      "deploy/linked-publish/profile.py"]) copy(path);
+    // The reviewed profile describes one release, so read its sources at the commit it names.
+    for (const path of Object.keys(profile.sources)) copy(path, execFileSync("git",
+      ["show", `${profile.sourceCommit}:${path}`], { timeout: 15_000, maxBuffer: 64 * 1024 ** 2 }));
     mkdirSync(join(root, "deploy/pay"), {recursive:true});
     const run = (value=profile, mode="current") => {
       writeFileSync(join(root, "deploy/pay/runtime-profile.json"), JSON.stringify(value));
