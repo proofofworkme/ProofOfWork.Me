@@ -1394,12 +1394,12 @@ no better on the earlier ones.
 | Marketplace (`scripts/check-marketplace-regressions.mjs`) | passed |
 | One-hour watch | clean, 18:37 to 19:37 UTC, but not in one run: it stopped at 18:47 and resumed at 18:50 (below). No restart; 7 of 612 answers were 503 pauses and there was no other server error |
 
-The watch stopped for three API log lines it did not know. A test read by another
-session, `/api/v1/token-history?asset=WORK&kind=sales&fresh=1`, had started a rebuild of
-the whole ledger. The read answered 200 after 35.9 seconds. The rebuild ran on until
-18:47:42 UTC and failed on the invalid Inception bond `b00b9451…` of block 963782, and
-API memory rose from 2.6 to 4.9 GB. Every function on that path is the same in both API
-files, so the install did not cause it and does not repair it.
+The watch stopped for three API log lines it did not know. A test read of token history
+by another session had started a rebuild of the whole ledger. The read answered 200
+after 35.9 seconds. The rebuild ran on until 18:47:42 UTC and failed on the invalid
+Inception bond `b00b9451…` of block 963782, and API memory rose from 2.6 to 4.9 GB.
+Every function on that path is the same in both API files, so the install did not cause
+it and does not repair it.
 
 By 19:37 UTC the updated indexer had stored the new blocks 982338 to 982345.
 
