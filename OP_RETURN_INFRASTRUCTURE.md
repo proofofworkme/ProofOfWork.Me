@@ -515,7 +515,8 @@ The node's source checkout is at the commit above, which a squash merge leaves o
 this file must use `77c9d1a3` as its merge base. `main` already holds pull request
 198's change to this file and the node does not, so a base that contains it would leave
 that change out on the node, without a conflict or an error. The install of pull requests
-191 and 198 later that day did both, so the next update starts from `a6737e45`.
+191 and 198 later that day did both, and the history read install that evening moved the
+start of the next update to `7f8fcce9`.
 
 Before the install, a local copy of the installed files was updated, failed on purpose
 and restored, then updated and undone. The new undo command and the 22 undo commands
@@ -1419,7 +1420,7 @@ and is needed only before undoing the same-block List repair. Together they hold
 bytes. Each command expects the file this install left in place, so undo any later
 update of the same file first.
 
-### Credit history reads never rebuild the ledger — 2026-12-30 (not installed)
+### Credit history reads never rebuild the ledger — 2026-12-30 (installed 2026-12-30)
 
 The stored index answers most `/api/v1/token-history` reads. The ones it cannot answer
 fell back to the credit read, and a fresh one asked for a rebuild of the whole ledger.
@@ -1437,9 +1438,10 @@ function, so it starts none either. Paging and the preview flags are unchanged.
 Only `server/proof-api.mjs` changes at run time.
 `server/token-history-stored-ledger.test.mjs` runs the real history read, credit read
 and ledger refresh for nine kinds of history and five credits, and counts rebuilds. To
-roll back, restore the previous `proof-api.mjs`.
+roll back, restore the previous `proof-api.mjs`. The install record below has
+the hashes, checks and rollback.
 
-### Sales history pages come from the index — 2026-12-30 (not installed)
+### Sales history pages come from the index — 2026-12-30 (installed 2026-12-30)
 
 `GET /api/v1/token-history?kind=sales` was the one market history page the index did
 not answer: its list of kinds read from the event table left `sales` out, and the
@@ -1460,6 +1462,76 @@ requests plain `kind=sales`, so only direct API readers see the difference.
 Only `server/db/proof-index-reader.mjs` changes at run time.
 `server/sales-history-index-read.test.mjs` runs the real reader function over a stub of
 its event-table query. To roll back, restore the previous `proof-index-reader.mjs`.
+The install record below has the hashes, checks and rollback.
+
+### Credit history read install record — 2026-12-30 UTC
+
+With the owner's approval, pull requests 201 and 202 reached the node together on
+2026-12-30 UTC from commit `7f8fcce93614661edc2e6bc600a50ae9ba91e888`, through the same
+install tool as the earlier updates. The owner granted 30,316 bytes: 25,539 were sent
+and 4,777 are held for the two undo commands.
+
+| File | Update started (UTC) | Before, SHA-256 | After, SHA-256 |
+|---|---|---|---|
+| `server/proof-api.mjs` | 21:58:21 | `7a281cd06ac031d7aed06a84efad06a11402c7686be9a30d95b0005fe96a330e` | `0497c1b40b3fc86b230995ddf403c951d67b824fbc4bea3887bf859c89b234fa` |
+| `server/db/proof-index-reader.mjs` | 22:02:32 | `d91d051cd7ece1cc16ba9142898c70d1564d16a1ae64109e9262a2a9c607b078` | `3ace439b872754f532a7e474d6b4ef63d347d7b9c43095cd1830a2a9908ca5fb` |
+
+The API file gained pull request 201's change and the reader file pull request 202's.
+Both merges used `a6737e45ba2a02f871198f1368f31c487a7322f3` as their base, and each
+changes exactly the lines its pull request changed. The gateway, API and worker
+restarted once for each file, and no restore was needed. The install ended at 22:03:12
+UTC. The receipts are `history-read-api-20261230T000000Z.json` and
+`history-read-reader-20261230T000000Z.json` in
+`/var/lib/proofofwork/amo-forward-settings/`; the time in their names is a label. The
+accepted overlay list kept its 107 overlays and moved to manifest
+`fbd05320204b9461cfd5ce9ae5caef6efc55ddb5957c81d4cf6d59ffa6fa8c6d`, with evidence in
+`/data/proofofwork-release-backups/node-history-read-receipts-20261230`. The runtime
+archive that followed has runtime SHA-256
+`497e4dd6af0f8bca655bf35baebdf56b7e1459a411c4b3b40a448ed86915536d` and archive SHA-256
+`c6b6f7e4b0c2901f28494d241ddd97dfd107ca9375576790dbcf26add3f30b0d`, and release health
+verified 45 of 45 archives. The node's source checkout is at the commit above, which is
+on `main`.
+
+Before the install, 38 rehearsal cases passed, among them every step failing or giving a
+wrong answer. The two new undo commands and the 25 held then each restored their earlier
+file. Of 118 checks run on the files before and after, 103 passed on the updated files.
+The other 15 failed the same way on the earlier ones. The new tests of both pull
+requests failed on the earlier files and passed on the updated ones.
+
+The install paused from 21:59:02 to 22:02:25 UTC, between the two files. Its live check
+expected two forms of the sales page to be equal, but before pull request 202 they
+differ in the `creditAmountMoved` group on 69 sales, with the earlier API file too. The
+expectation was wrong, not the update. The rest of the check was clean, so the install
+went on with the reader file.
+
+| Check | Result |
+|---|---|
+| A history read that could start a ledger rebuild before, with only the API file in | 200 in 21.1 s, and no rebuild line in the API log more than 200 seconds later |
+| Plain `kind=sales` page, all 155 sales, before the install and with only the API file in | 12.6 and 13.2 s |
+| The same page with both files in | 1.8 s, then eight more reads: seven from 1.8 to 2.8 s and one of 7.2 s (below) |
+| Its rows against the page before | same 155 sales and order; only the `creditAmountMoved` group changed, on 69 rows, and it equals `amount` on all 155 |
+| WORK credit reads | as after pull request 198: 400 `TOKEN_SCOPE_REQUIRED` without a wallet, 200 for one wallet and for the stored summary |
+| Log page (`scripts/check-log-pending-drift-live.mjs`) | passed at block 982363: 55,934 confirmed, 261 pending |
+| WORK floor display (`scripts/check-work-floor-display-live.mjs`) | passed |
+| Wallet reservations (`scripts/check-wallet-reservations-live.mjs`) | passed |
+| Articles (`scripts/check-publish-ssr-live.mjs`) | 34 of 34 |
+| Mail (`scripts/check-mail-regressions.mjs`) | passed |
+| Marketplace (`scripts/check-marketplace-regressions.mjs`) | passed |
+| One-hour watch | clean, 22:03 to 23:03 UTC, 13 readings: no restart and no ledger rebuild line; 5 of 510 answers were 503 pauses and there was no other server error; blocks 982364 to 982371 stored |
+
+The API worked on the 7.2 s read for only 0.9 s. It was busy with other requests at
+22:09 UTC and logged nothing for almost six seconds while that read waited.
+
+API memory just before the install was 5.2 GB in use with a peak of 7.1 GB, after 3.4
+hours. Between the two files it was 4.4 GB with a peak of 5.2 GB, four minutes after a
+restart. From five minutes into the watch it read 2.6 to 4.9 GB, with a peak of 5.1 GB.
+A restart also empties the memory, so these readings show no saving.
+
+To roll back, send the held undo commands. The API undo restores `7a281cd0…` and the
+history reads can start rebuilds again; the reader undo restores `d91d051c…` and the
+sales page goes back to the ledger. Each takes one restart, and neither needs the other.
+Together they hold 4,777 bytes. Each command expects the file this install left in
+place, so undo any later update of the same file first.
 
 ### Expired wallet replies leave the API's memory (2026-12-28; installed 2026-12-28 UTC)
 
