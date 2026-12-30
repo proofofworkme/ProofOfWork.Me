@@ -508,7 +508,8 @@ sales for about an hour. Both confirmed, in blocks 979190 and 979188, and the
 confirmed path records each as a valid sale with its listing closed. No sale
 was lost.
 
-The rule that refused them is not established. The pending path stored only
+The rule that refused them was not known until 29 December; the cause and the
+repair are at the end of this section. The pending path stored only
 the public message `WORK AMO V8 rejected this listing or frozen settlement
 transaction.` and wrote nothing to the service log, and both listings had
 closed before a replay could be attempted.
@@ -520,8 +521,8 @@ hint and the signed-shape check results. `WORK_AMO_V8_BROADCAST_REJECTED`,
 previously written for one code only, is now written for every refused
 broadcast decision in the same shape. Acceptance rules, counters, stored
 events and public messages are unchanged. This identifies the next refusal; it
-does not repair the false rejection, and it takes effect only after the node
-runtime is updated.
+does not by itself repair the false rejection, and it takes effect only after
+the node runtime is updated.
 
 On 8 December at 04:43 UTC two AMO marketplace broadcasts were refused with the
 generic `WORK AMO V8 governed writes are paused` message and left no log line.
@@ -597,6 +598,52 @@ line, each repeat also logs one
 `WORK_AMO_V8_READINESS_SWEEP_REPEATED {repeatedAfter, readerCode, sweep}` line,
 which is the count of collisions the repeat absorbed. Cost: one more forced
 audit, about three seconds, on the affected request only.
+
+### Cause and repair of the false refusal — 2026-12-29
+
+A V8 buy or delist spends its listing's sale ticket. The pending check asked
+Bitcoin Core for that ticket with the mempool included, where Core hides every
+output that a waiting transaction spends. The waiting transaction was the one
+being checked, so the check took its own spend for an earlier one and refused
+it: buys with `reasonCode` `work-amo-v8-frozen-terms-unavailable`, delists with
+`work-amo-v8-token-id-invalid`. The Core read came into the shared listing
+check with `6ec144a8` on 26 August 2026. It is right for the broadcast gate,
+which checks a transaction before it enters the mempool. Block verification
+does not run this check, so no sale was lost.
+
+The two buys above and the two logged since,
+`3c243b6dfffaf5745a8fc8056f7cd63ce1fc120b8965e332deeb337e9374e101` and
+`5d81da50e405a67f1de1eb615e74c2d110ad80d7768e9e596f0402c0414d9aaa`, were run
+through the API's own functions with a Core stand-in. Each is refused without
+the change and recorded as a pending sale with it.
+
+The pending check now names the transaction it is checking. When Core hides the
+ticket and that transaction spends it, the check reads the confirmed output and
+asks Core whether the transaction is still in the mempool. Core keeps at most
+one mempool spender per output, so while it is, nothing else there can spend
+the ticket. The confirmed output then passes the same block, confirmation,
+script, value and tip checks as before. A ticket spent in a block stays spent.
+If Core does not answer, the check ends without a verdict and is retried. The
+broadcast gate names no transaction and still refuses a ticket that any waiting
+transaction spends, so a second buyer is refused as before.
+
+While a buy waits, readers now get a pending sale and a closing listing; for a
+waiting delist, the closing listing. The listing's confirmed record stays active
+and its WORK stays reserved until confirmation, and balances and network value
+still use confirmed records only. Waiting transactions are judged in txid order,
+so a transfer of the bought WORK counts as valid while both wait only if it
+sorts after the buy.
+
+Each check rewrites the stored rows of all waiting transactions, and sale and
+close rows count in the kept base's row digest. While a buy or delist waits, a
+repeat check on the same block therefore loads the whole base again: 18.5
+seconds at the median instead of 5.9, by the timings of 25 December. It has not
+been measured for a waiting sale.
+
+Only `server/proof-api.mjs` changes at run time.
+`server/work-amo-pending-ticket-spend.test.mjs` runs the real gate and pending
+check on a mainnet listing and the buy that closed it. The repair takes effect
+only after the node runtime is updated.
 
 ## API terminated by a database restart — 2026-12-08
 
