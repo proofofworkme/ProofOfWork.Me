@@ -5951,7 +5951,7 @@ of about 1.4 minutes a night the new limit lasts some weeks, not indefinitely.
 Most of the time was one process compressing with gzip; the next paragraphs
 change that.
 
-Backup compression, drafted 2026-12-28 and not installed yet: the dump changes
+Backup compression, installed 2026-12-29: the dump changed
 from `gzip:6` to `zstd:3`. The format stays PostgreSQL custom, and the node's
 `pg_dump` and `pg_restore` 16.16 both support zstd. On 300 MB samples read from
 the 2026-12-27 backup, on 2026-12-28:
@@ -5965,15 +5965,81 @@ Two live tables, 4.3 GB as text, gave the same SHA-256 after a dump and
 `pg_restore` through either method, without writing to disk. In a throwaway
 PostgreSQL 16 database a made-up table of 120,000 rows, its index and a sequence
 restored completely from both, and `pg_restore` refused a zstd dump cut in half.
-A complete production backup has not yet been written or restored with zstd, so
-its run time is not known; the time limits stay as they are.
+The restore test below covered a complete copy. The time limits stay as they are.
 
-After an install, restore the first zstd set into an isolated database before
-relying on it. That backup replaces the previous gzip set in the ordinary
-rotation, and the pinned 2026-11-12 gzip set stays. Any `pg_restore` used
+The restore test before the install used a zstd copy written from the restored
+database, not a nightly set. A test of the first nightly zstd set is recorded
+below. That backup replaced the previous gzip set in the ordinary
+rotation, and the pinned 2026-11-12 gzip set stayed. Any `pg_restore` used
 elsewhere must be version 16 or later and built with zstd. Only the script and
 `pinned_backup_monitor.py` change, and they are installed together. To undo,
 restore both; sets already written with zstd stay readable.
+
+Restore test, 2026-12-29 UTC, with the owner's approval and before the install. A
+private, time-limited unit with no network and no access to the live database
+restored `proof_indexer-20261229T031849Z.dumpset` (gzip, 43,346,534,911 bytes of dump
+files) into a temporary cluster, wrote a zstd level 3 dump from it, compared the two
+files, restored the zstd dump and compared the result. The database restored from zstd
+matched the zstd dump exactly: all 36 tables, 3,017,666 rows, and every schema line.
+The zstd dump matched the gzip backup in every table. Its schema text differed in one
+line: `pg_dump` wrote `work_batch_transition_supersessions_v1_check` with one more pair
+of brackets in the original backup than after a restore. The condition is the same, and a
+local test showed the same change with gzip and zstd alike.
+
+| Step | Time |
+|---|---|
+| Check the backup's checksums | 34 seconds |
+| Restore from gzip | 29.4 minutes |
+| Write the zstd dump | 17.1 minutes, 36,862,178,356 bytes |
+| Compare the two files | 9.4 minutes |
+| Restore from zstd | 28.0 minutes |
+| Compare the restored database | 13.0 minutes |
+
+This was the second attempt. The first, from 04:54:09 to 05:49:59 UTC the same day,
+stopped at the file comparison because of that one schema line and did not save it. The
+corrected test saves differing lines and accepts only that exact pair.
+
+The unit was limited to four CPUs at low priority and used four restore jobs, so
+these are not nightly backup times. Both attempts removed their temporary cluster and
+dump; free space on `/data` was lowest at 229.3 GB. The results are in
+`/data/proofofwork-zstd-restore-test-20261229T045409Z/result.json` (failed) and
+`/data/proofofwork-zstd-restore-test-20261229T063354Z/result.json` (passed). The test
+did not cover role passwords, role memberships, `pg_amcheck` or point-in-time recovery.
+
+Install record, 2026-12-29 UTC. With the owner's approval, pull request 177 reached
+the node at 13:27:55 UTC from commit `bc09ec9b`, in one step that held the
+operations lock and the backup lock and then ran `systemctl daemon-reload`. The
+API, indexer and database were not restarted.
+
+- `/usr/local/sbin/proofofwork-postgres-logical-backup`:
+  `fc819d8f7a178d69740ebc598f2a253855276c0465d0229ca55f3ea591f648a3` became
+  `db5180232e19b58c066d80ae47439965c8e33b0c38bf49f232eee26c1d576aca`.
+- `/usr/local/sbin/proofofwork-retention-protection`:
+  `754357b5db83308d37691d795c9f4bd3d5f458b70f488c0a9a7a979fbd457914` became
+  `1ef2d52d736cec3d0628eaa14a7113c67c9403fb7dea4638a4e5a220f391c511`.
+
+The receipt and both previous files are in
+`/var/lib/proofofwork-monitoring-reconciliation/20261228-backup-compression`.
+After it, the retention monitor reported no issues, the 180-minute service limit was unchanged,
+the API kept its process and the next backup stayed scheduled for 03:18:48 UTC.
+
+The first nightly zstd backup ran on 2026-12-30 from 03:18:49 to 03:37:24 UTC,
+18.6 minutes, against 91.6 for the last gzip one. It published
+`proof_indexer-20261230T031849Z.dumpset`, 37,330,407,885 bytes against
+43,346,536,397, with its checksums and restore catalog verified. The ordinary
+rotation then retired `proof_indexer-20261229T031849Z.dumpset`; the pinned
+2026-11-12 set stayed.
+
+A restore test of this nightly set, with the owner's approval, ran from 03:41 to
+04:22 UTC the same day under the same limits and passed. All 36 tables and
+3,183,045 rows in the restored database matched the backup. The schema text
+differed only in the one constraint line described above, where a restore writes
+one pair of brackets fewer. Checksums took 33 seconds, the restore 27.7 minutes and the
+comparison 13.0 minutes. The test removed its temporary cluster, and free space on
+`/data` was lowest at 267.3 GB. The result is in
+`/data/proofofwork-zstd-restore-test-20261230T034107Z/result.json`. It has the
+same limits as the earlier test: no role passwords, role memberships,
+`pg_amcheck` or point-in-time recovery.
 
 The retention monitor checks the script's exact SHA-256, so install the script,
 the unit and `pinned_backup_monitor.py` together while no backup is running,
