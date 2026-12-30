@@ -64,10 +64,9 @@ function timeoutMs() {
     : DEFAULT_TIMEOUT_MS;
 }
 
-function apiUrl(path) {
+function apiUrl(path, fresh = FRESH) {
   const separator = path.includes("?") ? "&" : "?";
-  const fresh = FRESH ? `${separator}fresh=1` : "";
-  return `${API_BASE}${path}${fresh}`;
+  return `${API_BASE}${path}${fresh ? `${separator}fresh=1` : ""}`;
 }
 
 const SURFACES = [
@@ -192,7 +191,8 @@ const SURFACES = [
     probes: [
       {
         label: "WORK token",
-        url: apiUrl("/api/v1/token?network=livenet&asset=WORK"),
+        // The API refuses a WORK read with no wallet unless it is fresh.
+        url: apiUrl("/api/v1/token?network=livenet&asset=WORK", true),
         validate: validateWorkToken,
       },
     ],

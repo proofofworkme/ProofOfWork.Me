@@ -13846,7 +13846,7 @@ check("full public credit reads run one at a time until sent and settled", () =>
   const route = readFileSync(API_PATH, "utf8");
   assert.match(
     route,
-    /if \(\s*!walletScoped &&\s*\(tokenScope === "" \|\| tokenScope === WORK_TOKEN_ID\)\s*\) \{\s*admitFullTokenRead\(response\);\s*\}\s*if \(!walletScoped && recoveryAddresses\.length === 0\) \{\s*const cachedPayload = await currentExactTipTokenPayloadForRead\(/u,
+    /if \(\s*!walletScoped &&\s*\(tokenScope === "" \|\| tokenScope === WORK_TOKEN_ID\)\s*\) \{\s*admitFullTokenRead\(response\);\s*\}[\s\S]{0,400}?if \(\s*!walletScoped &&\s*recoveryAddresses\.length === 0 &&\s*!publicWorkRead\s*\) \{\s*const cachedPayload = await currentExactTipTokenPayloadForRead\(/u,
   );
   assert.match(
     route,

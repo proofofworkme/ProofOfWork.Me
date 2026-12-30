@@ -12290,8 +12290,9 @@ async function tokenHistorySnapshotsForScope(scope, ledgerSnapshotId) {
       "/api/v1/token",
       scopedTokenSnapshotSourceParams(scope, scope.params),
     ),
-    // The API serves every credit at once only to this authenticated read.
-    { internalVerifier: scope.key === "all" },
+    // The API serves every credit, or all of WORK, only to this authenticated
+    // read.
+    { internalVerifier: scope.key === "all" || scope.key === WORK_TOKEN_ID },
   );
   const expectedSnapshotId = String(ledgerSnapshotId ?? "").trim();
   const sourceSnapshotId = String(rawState?.snapshotId ?? "").trim();

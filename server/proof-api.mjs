@@ -12971,6 +12971,40 @@ function unscopedTokenReadRequested(url) {
   );
 }
 
+// WORK alone is tens of megabytes. Without a wallet, only a plain fresh read
+// stays small, because the stored summary answers it. An address hint sends
+// even a fresh read past that summary to the whole ledger.
+function wholeWorkTokenReadRequested(url, network) {
+  const params = url.searchParams;
+  return (
+    url.pathname === "/api/v1/token" &&
+    normalizeTokenScope(
+      params.get("asset") ?? params.get("tokenId") ?? params.get("ticker") ?? "",
+    ) === WORK_TOKEN_ID &&
+    !/^(?:1|true|yes)$/iu.test(String(params.get("wallet") ?? "").trim()) &&
+    (!freshReadRequested(params) ||
+      recoveryAddressesFromSearchParams(params, network).length > 0 ||
+      recoveryAddressHintsFromSearchParams(params, network).length > 0)
+  );
+}
+
+function refuseWholeWorkTokenRead(response) {
+  errorResponse(
+    response,
+    400,
+    "Name one wallet with address and wallet=1, or read the current WORK summary with fresh=1 and no address. For WORK history, use /api/v1/token-history.",
+    {
+      code: "TOKEN_SCOPE_REQUIRED",
+      routes: [
+        "/api/v1/token?asset=WORK&address=:address&wallet=1",
+        "/api/v1/token?asset=WORK&fresh=1",
+        "/api/v1/token-summary?asset=WORK&compact=1",
+        "/api/v1/token-history?asset=WORK&kind=:kind",
+      ],
+    },
+  );
+}
+
 function refuseUnscopedTokenRead(response) {
   errorResponse(
     response,
@@ -84712,11 +84746,17 @@ async function handleRequest(request, response) {
     }
 
     const authenticatedLoopbackRead = internalVerifierRequestAllowed(request);
-    // Only the indexer's ledger snapshot reads every credit at once. It proves
-    // itself on loopback and still passes the canonical read gate below.
+    // Only the indexer's ledger snapshot reads every credit, or all of WORK, at
+    // once. It proves itself on loopback and still passes the canonical read
+    // gate below.
     const unscopedTokenRead = unscopedTokenReadRequested(url);
+    const wholeWorkTokenRead = wholeWorkTokenReadRequested(url, network);
     if (unscopedTokenRead && !authenticatedLoopbackRead) {
       refuseUnscopedTokenRead(response);
+      return;
+    }
+    if (wholeWorkTokenRead && !authenticatedLoopbackRead) {
+      refuseWholeWorkTokenRead(response);
       return;
     }
     let canonicalReadGate = null;
@@ -84724,7 +84764,7 @@ async function handleRequest(request, response) {
     if (
       canonicalPublicReadGateApplies(url.pathname) &&
       !permissionInspectionRead &&
-      (!authenticatedLoopbackRead || unscopedTokenRead)
+      (!authenticatedLoopbackRead || unscopedTokenRead || wholeWorkTokenRead)
     ) {
       const gate = await canonicalPublicReadGate(network, { force: freshRead });
       canonicalReadGate = gate;
@@ -85673,7 +85713,17 @@ async function handleRequest(request, response) {
       ) {
         admitFullTokenRead(response);
       }
-      if (!walletScoped && recoveryAddresses.length === 0) {
+      // The stored summary is the only answer to a public WORK read. The memory,
+      // index and cache copies below can hold the whole ledger.
+      const publicWorkRead =
+        !walletScoped &&
+        tokenScope === WORK_TOKEN_ID &&
+        !authenticatedLoopbackRead;
+      if (
+        !walletScoped &&
+        recoveryAddresses.length === 0 &&
+        !publicWorkRead
+      ) {
         const cachedPayload = await currentExactTipTokenPayloadForRead(
           network,
           tokenScope,
@@ -85720,6 +85770,11 @@ async function handleRequest(request, response) {
           );
           return;
         }
+      }
+      if (publicWorkRead) {
+        throw freshDataUnavailableError(
+          `Fresh credit state is still catching up for ${tokenScope}.`,
+        );
       }
       if (
         !walletScoped &&
