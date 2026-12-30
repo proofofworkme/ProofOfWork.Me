@@ -1439,6 +1439,28 @@ Only `server/proof-api.mjs` changes at run time.
 and ledger refresh for nine kinds of history and five credits, and counts rebuilds. To
 roll back, restore the previous `proof-api.mjs`.
 
+### Sales history pages come from the index — 2026-12-30 (not installed)
+
+`GET /api/v1/token-history?kind=sales` was the one market history page the index did
+not answer: its list of kinds read from the event table left `sales` out, and the
+stored history snapshot it fell back to is no longer kept. The API then answered from
+the ledger, and a plain read took about 14 s on 2026-12-30.
+
+The index now answers `sales` pages from the event table, as it already does for
+`market-sales`, `closed-listings` and `market-log`. The page also carries the block
+hash it was read at. Reads by transaction and stored cursors keep their paths.
+
+The event table keeps each WORK amount in the form it was stored in, so the page puts
+every WORK sale in the current form, as the ledger does. On 2026-12-30 the 155 sales
+from the ledger and from the event rows with this step had the same order and the same
+fields, except the `creditAmountMoved` group. The ledger page left that group at 0 on
+69 WORK sales; the index page gives the exact amount. No site page reads that group or
+requests plain `kind=sales`, so only direct API readers see the difference.
+
+Only `server/db/proof-index-reader.mjs` changes at run time.
+`server/sales-history-index-read.test.mjs` runs the real reader function over a stub of
+its event-table query. To roll back, restore the previous `proof-index-reader.mjs`.
+
 ### Expired wallet replies leave the API's memory (2026-12-28; installed 2026-12-28 UTC)
 
 The API keeps each finished wallet credit reply (`wallet=1`) for 10 seconds, so
