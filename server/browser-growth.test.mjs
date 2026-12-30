@@ -5,6 +5,7 @@ import vm from 'node:vm';
 import * as amo from './work-amo-v5.mjs';
 import { integerBigInt } from './bond-units.mjs';
 import { q8ToNumber } from './work-units.mjs';
+import { powcatPointerFromAttachment } from '../src/shared/protocol/powcatMail.mjs';
 
 // Exercise the real API classification, contribution mapping, and strict
 // reconciliation without starting the API or accessing a wallet/database.
@@ -27,7 +28,7 @@ const constantDeps={...Object.fromEntries(Object.entries(amo).filter(([name])=>n
  BOOST_EVENT_KINDS:new Set(),DNS_REGISTRY_ACTIVITY_KINDS:new Set(),DNS_MARKETPLACE_MUTATION_KINDS:new Set(),
  ID_MARKETPLACE_MUTATION_KINDS:new Set(),TOKEN_MARKETPLACE_MUTATION_KINDS:new Set(),MARKETPLACE_MUTATION_KINDS:new Set(),
  GROWTH_ID_DENSITY_NUMERATOR:26868933906745133n,GROWTH_ID_DENSITY_DENOMINATOR:100000000000000n,
- GROWTH_VALUE_MULTIPLE:5n,VALUE_Q8_SCALE:100000000n,integerBigInt,q8ToNumber,
+ GROWTH_VALUE_MULTIPLE:5n,VALUE_Q8_SCALE:100000000n,integerBigInt,q8ToNumber,powcatPointerFromAttachment,
  uniqueMarketplaceMutationActivity:()=>[],marketplaceMutationPaymentSatsBigInt:()=>0n,
 };
 const reconciliation='workAmoV5LegacyBootstrapReconciliation';

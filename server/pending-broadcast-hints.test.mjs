@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { Transaction, opcodes, script } from "bitcoinjs-lib";
+import { assertPayBroadcastAllowed } from "./pay.mjs";
 import { BROADCAST_HINT_LIMIT, BROADCAST_HINT_MODEL, BROADCAST_HINT_TTL_MS, createBroadcastHints } from "./pending-broadcast-hints.mjs";
 
 function transaction(index, { data = true, witness = false } = {}) {
@@ -135,12 +136,13 @@ for (const [name, source] of [["broadcastNodePayload","node"],["broadcastSlipstr
       stored = hints.rememberAccepted(...args);
       return new Promise(() => {}); // Stalled storage cannot hold the HTTP response.
     } };
-    const fn = new Function("pendingBroadcastHints", "submit", "txHex", "errorSummary", "console",
+    const bitcoinRpc = () => { throw new Error("no Pay carrier, so the Pay guard must not read"); };
+    const fn = new Function("pendingBroadcastHints", "submit", "txHex", "errorSummary", "console", "assertPayBroadcastAllowed", "bitcoinRpc",
       "const readJsonRequestBody=async()=>({txHex}), BROADCAST_BODY_TIMEOUT_MS=1000;"
       + "const assertWorkMarketplaceBroadcastAllowed=async()=>{}, assertNoUnexpectedListingAnchorSpend=async()=>{},"
       + " cachePendingTokenTransactionByTxid=async()=>{}, submitSlipstreamTransaction=submit, submitNodeTransaction=submit;"
-      + apiFunction("noteAcceptedBroadcast") + "\n" + apiFunction(name) + "\nreturn " + name
-    )(pendingBroadcastHints, submit, tx.toHex(), error => error.message, {error: (...args) => warnings.push(args)});
+      + apiFunction("noteAcceptedBroadcast") + "\n" + apiFunction("guardPayBroadcast") + "\n" + apiFunction(name) + "\nreturn " + name
+    )(pendingBroadcastHints, submit, tx.toHex(), error => error.message, {error: (...args) => warnings.push(args)}, assertPayBroadcastAllowed, bitcoinRpc);
     assert.equal(await fn({}, "livenet"), receipt);
     await stored;
     assert.deepEqual(note, [receipt, tx.toHex(), "livenet"]);

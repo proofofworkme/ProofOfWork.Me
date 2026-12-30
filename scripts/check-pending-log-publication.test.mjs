@@ -3,7 +3,9 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
+import { withSharedWorkBatchEvidence } from "../server/db/work-batch-reader.mjs";
 import { isWorkTransferProjectionReference } from "../server/db/work-transfer-projection-store.mjs";
+import { measurePrivatePhase, withPrivatePhaseTimings } from "../server/wallet-read-observation.mjs";
 
 const worker = readFileSync(new URL("./backfill-proof-indexer.mjs", import.meta.url), "utf8");
 const api = readFileSync(new URL("../server/proof-api.mjs", import.meta.url), "utf8");
@@ -85,7 +87,8 @@ test("a live observation has a distinct snapshot, preserves confirmed economics 
   const growth = { actualValue: { totalQ8: "101" } };
   let tip = checkpoint.blockHash;
   const attached = (payload, ledger) => ({ ...payload, snapshotId: ledger.snapshotId, indexedThroughBlock: checkpoint.height });
-  const build = load(api, ["internalCanonicalSummaryPayload"], {
+  const build = load(api, ["internalCanonicalSummaryPayload", "internalCanonicalSummaryPayloadObserved"], {
+    measurePrivatePhase, withPrivatePhaseTimings, withSharedWorkBatchEvidence,
     exactCanonicalSummaryCheckpoint: async () => ({ indexedThroughBlock: checkpoint.height, tipHash: tip }),
     buildIndexedCanonicalLedgerPayload: async () => ({ snapshotId: "ledger", metrics, consistency: { ok: true }, workFloor: floor }),
     ledgerPayloadHasCurrentChecks: () => true, ledgerPayloadIndexedThroughBlock: () => checkpoint.height,

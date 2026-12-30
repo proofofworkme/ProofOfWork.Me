@@ -175,6 +175,7 @@ function broadcastAdmissionFixture({
     [
       "workAmoV8SignedMutationShape",
       "workAmoV8ActiveMutationDecision",
+      "workAmoV8RejectionLogRecord",
       "assertWorkMarketplaceBroadcastAllowed",
     ],
     {

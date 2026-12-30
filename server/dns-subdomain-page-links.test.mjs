@@ -226,7 +226,7 @@ vm.runInContext(fixtures, rawContext);
 const serialized = messages => rawContext.block([rawContext.transaction(messages)], childPages.DNS_SUBDOMAIN_PAGE_LINK_ACTIVATION_HEIGHT);
 
 const childEnvelopeSource = apiSource.slice(apiSource.indexOf("function dnsSubdomainPageLinkEnvelope("),
-  apiSource.indexOf("const discoverPermissions =", apiSource.indexOf("function dnsSubdomainPageLinkEnvelope(")));
+  apiSource.indexOf("const rehearsePermissionJournal =", apiSource.indexOf("function dnsSubdomainPageLinkEnvelope(")));
 const canonicalPrevoutSource = apiSource.slice(apiSource.indexOf("function transactionHasCompleteCanonicalPrevouts("),
   apiSource.indexOf("function transactionMinerFeeSats("));
 function normalizedRawTransaction(tx, confirmed = true) {

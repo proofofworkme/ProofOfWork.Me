@@ -804,14 +804,20 @@ expect(
 );
 expect(
   "fresh reads require canonical exact-tip truth unless a bounded last-good read is explicit",
-  /let serveFreshLastGood = false[\s\S]*?serveFreshLastGood =[\s\S]*?canonicalFreshReadCanUseLastGood\(url, gate\)/u.test(
-    requestGate,
+  /const workFloorDisplayRead = !freshRead && url\.pathname === "\/api\/v1\/work-floor" && url\.searchParams\.get\("view"\) === "display";/u.test(
+    server,
   ) &&
-    /if \(freshRead && gate\.atTip !== true && !serveFreshLastGood\)/u.test(
+    /const checkpointedRead = freshRead \|\| workFloorDisplayRead;/u.test(server) &&
+    /let serveFreshLastGood = false[\s\S]*?serveFreshLastGood =\s+checkpointedRead && canonicalFreshReadCanUseLastGood\(url, gate\);/u.test(
       requestGate,
     ) &&
-    !/if \(freshRead && gate\.ready !== true\)/u.test(requestGate) &&
-    /CANONICAL_INDEX_CATCHING_UP/u.test(requestGate),
+    /const serveLastGoodFloorDisplay =\s+workFloorDisplayRead && canonicalGateCanUseLastGoodSummaryDisplay\(gate\);/u.test(
+      requestGate,
+    ) &&
+    /if \(\s+checkpointedRead &&\s+gate\.atTip !== true &&\s+!serveFreshLastGood &&\s+!serveLastGoodFloorDisplay\s+\) \{\s+errorResponse\(\s+response,\s+503,[^;]*?\{ code: "CANONICAL_INDEX_CATCHING_UP", \.\.\.gate \},\s+\);\s+return;/u.test(
+      requestGate,
+    ) &&
+    !/if \((?:freshRead|checkpointedRead) && gate\.ready !== true\)/u.test(requestGate),
 );
 expect(
   "fresh wallet token reads require an authoritative wallet overlay before global token fallbacks",
