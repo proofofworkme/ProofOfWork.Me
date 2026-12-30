@@ -786,9 +786,14 @@ Background browse builds, from the API log:
 
 | | 24 hours to 15:40 UTC, 2026-12-28 | First 65 minutes after | 24 hours after |
 |---|---|---|---|
-| Refused after reading the market, index still catching up | 489 | 0 | pending |
-| Refused after reading the market, other reasons | 117 | 1 | pending |
-| Stopped before any market read | not possible | 26 | pending |
+| Refused after reading the market, index still catching up | 489 | 0 | 4 |
+| Refused after reading the market, other reasons | 117 | 1 | 24 |
+| Stopped before any market read | not possible | 26 | 577 |
+
+In the 24 hours from 16:02:12 UTC on 2026-12-29, 28 builds were refused after reading
+the market, against 606 in the 24 hours to 15:40 UTC on 2026-12-28. The later day had
+fewer blocks, 134 against 162, so per block that is 0.2 against 3.7. Another 577 stopped
+before any market read.
 
 How long the browse snapshot takes to reach a new block, read every 5 seconds:
 
@@ -804,8 +809,11 @@ API memory just before the install was 5.2 GB in use with a peak of 9.5 GB, afte
 hours. Sixty-five minutes after the restart it was 3.8 GB with a peak of 6.4 GB. That
 peak is not from browse builds: at 16:26:36 UTC one `/api/v1/token` read that named no
 credit or wallet built a 330 MB reply, and memory then stayed near 6 GB for about ten
-minutes. A restart also empties the memory, so these readings show no saving. The
-full-day comparison is pending.
+minutes. A restart also empties the memory, so these readings show no saving.
+
+At 16:03 UTC on 2026-12-30, 24 hours after the restart and with no restart between, it
+was 5.2 GB in use with a peak of 8.8 GB. Use is unchanged at a similar running time. The
+peak is 0.7 GB lower, but traffic was not the same, so this does not show a memory saving.
 
 To roll back, send the held undo command, which restores `a3f5c96a…` with one
 restart and holds 2,372 bytes. It must run before the undo of the 2026-12-28 API
