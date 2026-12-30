@@ -64,3 +64,10 @@ jobs:
       - run: npm ci --ignore-scripts
       - name: Run the upgrade's declared regression tests
         run: node scripts/check-upgrade-impact.mjs --ci-tests
+      # These tests load functions out of server/proof-api.mjs by name, so an API
+      # change can leave them behind without touching them.
+      - name: Run the API truth check and the tests that read the API source
+        run: |
+          tests=$(git grep -l 'proof-api\.mjs' -- 'server/*.test.mjs' 'scripts/*.test.mjs')
+          node --test --test-concurrency=2 $tests
+          node scripts/check-api-truth-contract.mjs
