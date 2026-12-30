@@ -454,14 +454,15 @@ an opened, carried and sealed larger List.
 without a production overlay, and installs it with the same hash fences,
 drained restart and automatic restore. Any other path is refused.
 
-## A List and its Seal in one block stop the indexer — 2026-12-29 (not installed)
+## A List and its Seal in one block stop the indexer — 2026-12-29 (installed 2026-12-30)
 
 A WORK AMO List can confirm in the same block as its Seal, its Delist, or its
 Seal and Buy, and the engine accepts all three. The indexer refused such a block
 with "Canonical AMO raw candidate coverage diverged" and could not move past it.
 The app waits for a List to confirm before it seals or delists, so this needs
-transactions made outside the app. Tests found it; the live node was not
-checked.
+transactions made outside the app. Tests found it. The node has never met
+such a block: a read-only count on 2026-12-30 found 2,403 market Lists and 2,625
+later Seals, sales and closes, each in a later block than its List.
 
 The confirmed verifier returns each listing as it stands after the whole block,
 so the List's row already named the later Seal, sale or Delist.
@@ -481,8 +482,70 @@ amounts, fees and accounting are unchanged, and stored history is not rewritten.
 `scripts/check-amo-same-block-lifecycle.test.mjs` runs these blocks for both
 listing sizes through the engine, the API's row builder, and the indexer's
 binding, event store and coverage check. Only
-`scripts/backfill-proof-indexer.mjs` changes at run time, and the repair takes
-effect only after that file is updated on the node.
+`scripts/backfill-proof-indexer.mjs` changes at run time.
+
+The install record below has the hashes, checks and rollback.
+
+### Same-block List install record — 2026-12-30 UTC
+
+With the owner's approval, this repair reached the node on 2026-12-30 UTC from commit
+`12c9bf546e6572fd1bae5add088118449be0a4dc`, through the same install tool as the
+earlier updates. It was installed before it was published, because this text says how
+to stop an indexer that lacks it. The owner granted 26,342 bytes: 23,921 were sent and
+2,421 are held for the undo.
+
+| File | Update started (UTC) | Before, SHA-256 | After, SHA-256 |
+|---|---|---|---|
+| `scripts/backfill-proof-indexer.mjs` | 17:12:12 | `bdaac918913e53b4bfd477db9587f28674e498e16d984d7c19ccc126702b5986` | `c684c006bf2a8f5ae8d4fe06bebe4be000756076c6d9b6a726f0511cd9dad8b4` |
+
+The update adds the 57 lines of the pull request and changes nothing else in the
+installed file. The gateway, API and worker restarted once, at 17:12:13 UTC, and no
+restore was needed. The receipt is `same-block-list-indexer-20261230T000000Z.json` in
+`/var/lib/proofofwork/amo-forward-settings/`; the time in its name is a label. The
+accepted overlay list kept its 107 overlays and moved to manifest
+`f5348bec8cc8d898c8613109cbd1683abd0e99cdfe99bfe8dd29f98296ebe791`, with evidence in
+`/data/proofofwork-release-backups/node-same-block-list-receipts-20261230`. The runtime
+archive that followed has runtime SHA-256
+`ab043b5f0c92fe9b68f2f84acca7f06f8eac65c9e6af92e4448e22402644b172` and archive
+SHA-256 `932994c09ba863b6cea729b57de5c004cb6c7f4f1172d8a9153cf27d099007a7`, and
+release health verified 43 of 43 archives.
+
+The node's source checkout is at the commit above, which a squash merge leaves out of
+`main`'s history. The next checkout sync still starts from it. The next merge update of
+this file must use `77c9d1a3` as its merge base. `main` already holds pull request
+198's change to this file and the node does not, so a base that contains it would leave
+that change out on the node, without a conflict or an error.
+
+Before the install, a local copy of the installed files was updated, failed on purpose
+and restored, then updated and undone. The new undo command and the 22 undo commands
+held then each restored their earlier file. The pull request's three tests failed on
+the earlier file and passed on the updated one. Of 46 checks that load the indexer, 36
+passed on the updated files, and the other 10 fail in the same way on the earlier
+ones. On PostgreSQL 16 with the node's storage tables, the three kinds of block were
+refused before and stored after, for both listing sizes, and 11 layouts that already
+stored gave identical rows.
+
+| Check | Result |
+|---|---|
+| Log page (`scripts/check-log-pending-drift-live.mjs`) | passed at block 982331: 55,929 confirmed, 4 pending |
+| WORK floor display (`scripts/check-work-floor-display-live.mjs`) | passed |
+| Wallet reservations (`scripts/check-wallet-reservations-live.mjs`) | passed |
+| Articles (`scripts/check-publish-ssr-live.mjs`) | 34 of 34 |
+| Mail (`scripts/check-mail-regressions.mjs`) | passed |
+| Marketplace (`scripts/check-marketplace-regressions.mjs`) | passed |
+| One-hour watch | clean, 17:18 to 18:18 UTC: no restart, 49 of 1,744 answers were 503 pauses and there was no other server error; it stopped twice for API log lines that earlier days also have, and was resumed |
+
+The WORK floor, Mail and Marketplace checks needed repeats. Between about 17:11 and
+17:25 UTC the route from the checking computer to the provider lost 30 to 50% of
+packets at times, and one Marketplace run at 17:28 met a burst of wallet reads. Those
+runs ended in timeouts and 503 answers, not in wrong results.
+
+By 18:19 UTC the indexer had stored the new blocks 982332 to 982336 normally. None of
+them held a ProofOfWork.Me record, so the new path has not run in production yet.
+
+To roll back, send the held undo command, which restores `bdaac918…` with one restart
+and holds 2,421 bytes. It must run before the undo of the credit read refusal's
+indexer update, which expects that file.
 
 ## Retention repair for the published 9b202c66062b release — 2026-12-05
 
