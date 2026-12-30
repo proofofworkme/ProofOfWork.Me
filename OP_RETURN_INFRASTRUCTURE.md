@@ -1189,7 +1189,8 @@ a log line it did not know: `Proof index token-history shadow read returned no
 payload.` The API had logged the same line six times before the install.
 
 From 16:04:49 to 17:07:30 UTC, `/api/v1/token` answered 31 reads with 200, 4 with 400
-and 5 with 503. The largest reply was 5,066,839 bytes, for one wallet.
+and 5 with 503. All four 400s were our own checks. The largest reply was 5,066,839
+bytes, for one wallet.
 
 API memory just before the install was 5.7 GB in use with a peak of 8.8 GB, after 24.0
 hours. About an hour after the second restart it was 3.6 GB with a peak of 5.5 GB. A
@@ -1203,7 +1204,9 @@ To roll back, send the two held undo commands, the API first and then the indexe
 script, with one restart each; together they hold 4,792 bytes. The API command restores
 `b7e4fa6a…` and must run before the undo of the 2026-12-29 API update. The indexer
 command restores `00cfa1d8…` and must run before the undo of the 2026-12-28 indexer
-update. Undoing only the API is enough to accept the open read again.
+update. Each command expects the file this install left in place, so undo any later
+update of the same file first. Undoing only the API is enough to accept the open read
+again.
 
 ### Expired wallet replies leave the API's memory (2026-12-28; installed 2026-12-28 UTC)
 
