@@ -45422,11 +45422,15 @@ async function tokenPayloadForRead(
       cachedLedger = shouldFreshenLedger
         ? await existingCanonicalLedgerPayload(network)
         : null;
-      const ledgerPromise = shouldFreshenLedger
+      // A refresh rebuilds the whole ledger and runs on after its reader has
+      // stopped waiting. Readers that can use the stored one say so.
+      const refreshLedger =
+        shouldFreshenLedger && options.storedLedgerOnly !== true;
+      const ledgerPromise = refreshLedger
         ? summaryCanonicalLedgerPayload(network, true)
-        : existingCanonicalLedgerPayload(network);
+        : (cachedLedger ?? existingCanonicalLedgerPayload(network));
       ledger =
-        shouldFreshenLedger && (indexedFreshFloor || cachedLedger)
+        refreshLedger && (indexedFreshFloor || cachedLedger)
           ? await payloadWithFallbackAfterMs(
               ledgerPromise,
               cachedLedger,
@@ -62854,6 +62858,7 @@ async function tokenHistoryPayload(network, tokenScope, kind, searchParams, fres
         ? TOKEN_ADDRESS_HINT_LIVE_WAIT_MS
         : undefined,
     recoverWorkSalesOnly: queriedWorkSaleHistory,
+    storedLedgerOnly: true,
     },
   );
   if (workMarketHistoryKind) {
