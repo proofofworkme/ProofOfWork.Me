@@ -24,7 +24,7 @@ export const ACTIVE = {
   evidenceCommitment: { model: WORK_MAIL_BATCH_DECLARATION_COMMITMENT_MODEL, payloadBytes: 1, sha256: "32".repeat(32) },
 };
 
-function block(transactions, height = HEIGHT) {
+function block(transactions, height = HEIGHT, previousHash = PRIOR_HASH) {
   const coinbase = new bitcoin.Transaction();
   coinbase.addInput(Buffer.alloc(32), 0xffffffff, 0xffffffff, Buffer.from("0401020304", "hex"));
   coinbase.addOutput(Buffer.from("51", "hex"), 0n);
@@ -36,7 +36,7 @@ function block(transactions, height = HEIGHT) {
   }
   const header = Buffer.alloc(80);
   header.writeInt32LE(1, 0);
-  Buffer.from(PRIOR_HASH, "hex").reverse().copy(header, 4);
+  Buffer.from(previousHash, "hex").reverse().copy(header, 4);
   hashes[0].copy(header, 36);
   header.writeUInt32LE(1_700_000_000, 68);
   header.writeUInt32LE(0x1d00ffff, 72);
@@ -75,7 +75,7 @@ function openingState(height, amount = SUPPLY.toString()) {
 }
 
 export function replay(transactions, { height = HEIGHT, amount, workMailBatchV1 = ACTIVE, ...overrides } = {}) {
-  const context = block(transactions, height);
+  const context = block(transactions, height, overrides.expectedPreviousBlockHash);
   const records = context.blockTransactions.flatMap((tx, blockTransactionIndex) => {
     const reconstructed = canonicalRawProtocolRecordSetFromTransaction(tx);
     return reconstructed.records.map(record => ({
