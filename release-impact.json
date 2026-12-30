@@ -1,30 +1,27 @@
 {
   "format": "pow-upgrade-impact-v1",
-  "upgrade": "token-history-stored-ledger",
-  "liveCheck": "scripts/check-log-pending-drift-live.mjs",
+  "upgrade": "sales-history-index-read",
+  "liveCheck": "scripts/check-wallet-reservations-live.mjs",
   "ciTests": [
-    "server/token-history-stored-ledger.test.mjs",
+    "server/sales-history-index-read.test.mjs",
     "scripts/check-upgrade-impact.test.mjs"
   ],
   "reviews": [
     {
       "targets": [
-        "activity",
-        "api",
-        "marketplace",
-        "token",
-        "work"
+        "api"
       ],
       "disposition": "affected",
-      "reason": "A fresh /api/v1/token-history read that the stored index cannot answer asked for a rebuild of the whole ledger and left it running after it had answered. It now answers from the index, the stored ledger at the tip or the cached credit state, or with a 503 to retry, and starts no rebuild. The Log's WORK transaction search uses the same function. Paging and preview flags are unchanged. Rollback is the previous proof-api.mjs.",
+      "reason": "The proof index now answers open kind=sales history pages from the event table, as it already does for the other market kinds, instead of leaving them to the ledger. Sale rows keep their order, fields and current WORK amount form. creditAmountMoved now holds the exact amount, where the ledger page had 0 on some WORK rows. Rollback is the previous proof-index-reader.mjs.",
       "evidence": [
-        "server/token-history-stored-ledger.test.mjs",
-        "server/proof-api.mjs"
+        "server/sales-history-index-read.test.mjs",
+        "server/db/proof-index-reader.mjs"
       ]
     },
     {
       "targets": [
         "accounting",
+        "activity",
         "backfill-reorg",
         "boost",
         "browser",
@@ -44,6 +41,7 @@
         "liquidity",
         "local-signing",
         "mail",
+        "marketplace",
         "nft",
         "notifications",
         "pages",
@@ -51,15 +49,17 @@
         "permission",
         "publish",
         "search",
+        "token",
         "wallet",
-        "wire"
+        "wire",
+        "work"
       ],
       "disposition": "compatible",
-      "reason": "The change is one option that only history reads set. Credit, wallet, summary and consistency reads keep their refresh. The market page's refresh already repeats a refused fresh history read without fresh=1. The indexer sends fresh history reads only when an optional setting is on, and those settings are off on the node. No wire format, signing, accounting or stored data changes.",
+      "reason": "Site market pages read the market-* kinds, which the index already answers, and no page reads creditAmountMoved. Reads by transaction or stored cursor keep their paths. No page, wire format, accounting, signing or stored data changes.",
       "evidence": [
-        "server/token-history-stored-ledger.test.mjs",
+        "server/sales-history-index-read.test.mjs",
         "src/App.tsx",
-        "scripts/backfill-proof-indexer.mjs"
+        "scripts/check-index-recovery-behavior.mjs"
       ]
     }
   ]

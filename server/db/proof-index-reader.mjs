@@ -2880,6 +2880,24 @@ export function workPrecisionV2ProjectCurrentPayload(payload) {
   };
 }
 
+// Event rows keep the amount form each sale was stored in. Sales pages show every
+// WORK amount in the current form, as the ledger does.
+export function tokenSalesWithCurrentWorkAmounts(sales) {
+  return workPrecisionV2ProjectCurrentPayload({ sales }).sales.map((sale) =>
+    isWorkTokenId(sale?.tokenId) && sale.amountSubatoms
+      ? {
+          ...sale,
+          creditAmountMoved: sale.amount,
+          creditAmountMovedDecimals: sale.decimals,
+          creditAmountMovedPrecisionModel: sale.precisionModel,
+          creditAmountMovedStorageModel: sale.amountStorageModel,
+          creditAmountMovedSubatoms: sale.amountSubatoms,
+          creditAmountMovedUnitScale: sale.unitScale,
+        }
+      : sale,
+  );
+}
+
 export function workPrecisionV2CurrentPayloadIsExact(
   payload,
   activationHeight,
@@ -26722,6 +26740,7 @@ export async function proofIndexTokenHistoryPayload(
     [
       "listings",
       "closedListings",
+      "sales",
       "market-log",
       "market-listings",
       "market-seals",
@@ -26751,7 +26770,12 @@ export async function proofIndexTokenHistoryPayload(
       },
     );
     if (page) {
-      return currentRelationalHistoryPageWithScanCoverage(page, scan);
+      return currentRelationalHistoryPageWithScanCoverage(
+        eligibility.kind === "sales"
+          ? { ...page, items: tokenSalesWithCurrentWorkAmounts(page.items) }
+          : page,
+        scan,
+      );
     }
   }
 
