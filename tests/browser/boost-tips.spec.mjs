@@ -94,6 +94,27 @@ for (const route of ["/?boost=1", "/?publish=1", "/?folder=boost", "/?folder=pub
     await expect(amount).toHaveValue("12345");
   });
 }
+test("the tip, like and Reboost dialog says why a miner fee is refused", async ({ page }) => {
+  await fixture(page); await page.goto("/?boost=1");
+  await page.getByRole("button", { name: "Connect UniSat", exact: true }).click();
+  for (const [opener, title] of [["Tip, 2 tips", "Tip"], [/^Like, /u, "Like Boost"], [/^Reboost, /u, "Reboost"]]) {
+    await page.getByRole("button", { name: opener }).first().click();
+    if (title === "Reboost") await page.getByRole("menuitem", { name: title, exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: title, exact: true }), fee = dialog.getByLabel("Fee proofs/vB", { exact: true });
+    const reason = dialog.getByRole("alert");
+    await expect(reason).toHaveCount(0);
+    await fee.fill("1 5");
+    await expect(reason).toHaveText("Choose a miner fee of at least 0.1 proofs/vB with up to 8 decimal places.");
+    await dialog.getByRole("button", { name: /^(?:Review tip|Like|Reboost) · /u }).click();
+    await expect(fee).toBeEnabled(); // The field is off until the attempt has ended.
+    await expect(page.getByRole("dialog", { name: "Review content tip" })).toHaveCount(0);
+    await fee.fill("1,5");
+    await expect(fee).toHaveValue("1.5");
+    await expect(reason).toHaveCount(0);
+    await dialog.getByRole("button", { name: "Close Boost action", exact: true }).click();
+  }
+  expect(await page.evaluate(() => window.tipPsbtCalls.length)).toBe(0);
+});
 for (const width of [390, 1440]) {
   test(`article header and confirmed tip activity fit at ${width}px`, async ({ page }, info) => {
     await page.setViewportSize({ width, height: 900 }); await fixture(page);

@@ -1,18 +1,45 @@
 // Post-deployment read-only check for the Liquidity surface. It repeats the
 // page's own reads and ranking, then confirms the result against the full book.
+// Those numbers come from the API, so the page itself is compared with this
+// checkout: its fixed words, and the source of its books and addresses.
 import assert from "node:assert/strict";
-import { pathToFileURL } from "node:url";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { escapeHtml, getSurfaceSeo } from "../src/app/seoMetadata.mjs";
 import { WORK_AMO_BUY_BACK_BOOKS } from "../src/shared/protocol/workAmoBuyBack.mjs";
 import { JOBS_WORK_REGISTRY_ADDRESS } from "../src/shared/protocol/jobs.mjs";
 import { WORK_BATCH_TOKEN_ID } from "../src/shared/protocol/workBatch.mjs";
 import { buyBackCandidate, oldestWindowCovered, rankBuyBack } from "../src/features/liquidity/liquidityRanking.mjs";
 
 const HASH = /^[0-9a-f]{64}$/u;
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
+const SITE = "https://liquidity.proofofwork.me";
+// The page itself, and what decides its books and addresses. The header, footer and links that every site shares are not compared.
+const PAGE_SOURCES = ["src/features/liquidity", ":!src/features/liquidity/*.test.mjs",
+  ...["idRegistry.ts", "jobs.mjs", "workAmoBookFace.mjs", "workAmoBuyBack.mjs", "workAmoExpandedLiquidity.mjs", "saleEnd.mjs"]
+    .map((name) => `src/shared/protocol/${name}`)];
 
-async function read(origin, path) {
+async function get(origin, path) {
   const response = await fetch(`${origin}${path}`, { cache: "no-store", redirect: "error", signal: AbortSignal.timeout(30_000) });
   assert(response.ok, `${path} returned ${response.status}`);
-  return response.json();
+  return response;
+}
+const read = async (origin, path) => (await get(origin, path)).json();
+
+/** The commit the site was built from, if its Liquidity page is the one this checkout builds. Other files may have changed since. */
+export async function servedCommit(origin, root = ROOT) {
+  const html = await (await get(origin, "/")).text();
+  const { title, description, heading, intro } = getSurfaceSeo("liquidity");
+  for (const [part, words] of Object.entries({ title, description, heading, intro })) {
+    assert(html.includes(escapeHtml(words)), `The site serves another Liquidity page: its ${part} differs`);
+  }
+  const { format, commit, trackedDirty } = await read(origin, "/source-provenance.json");
+  assert(format === "proof-of-work-ui-source-v1" && /^[0-9a-f]{40}$/u.test(commit) && trackedDirty === false, "Malformed page provenance");
+  const { error, status, stdout, stderr } = spawnSync("git", ["-C", root, "diff", "--name-only", "--exit-code", commit, "--", ...PAGE_SOURCES],
+    { encoding: "utf8" });
+  assert(status === 0 || status === 1, `Git cannot compare this checkout with the served commit ${commit}. Fetch it first. ${error?.message ?? stderr}`);
+  assert(status === 0, `The site serves another Liquidity page, built from ${commit}. Not as in this checkout: ${stdout?.trim().split("\n").join(", ")}`);
+  return commit;
 }
 
 async function readBook(origin, face, untilCovered) {
@@ -77,11 +104,9 @@ export async function checkLiquiditySurface(origin) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const origin = (process.argv[2] ?? "https://liquidity.proofofwork.me").replace(/\/+$/u, "");
+  const origin = (process.argv[2] ?? SITE).replace(/\/+$/u, "");
   assert.match(origin, /^https:\/\/[a-z0-9.-]+\.proofofwork\.me$/u, "Use a ProofOfWork.Me origin.");
-  if (!process.argv[2]) {
-    const page = await fetch(`${origin}/`, { cache: "no-store", redirect: "error", signal: AbortSignal.timeout(30_000) });
-    assert(page.ok && (await page.text()).includes("<title>ProofOfWork Liquidity | WORK buy-back addresses</title>"), "The Liquidity page is not served.");
-  }
-  console.log(JSON.stringify(await checkLiquiditySurface(origin), null, 2));
+  // Every site has the same API, but only this one serves the page.
+  const page = origin === SITE ? await servedCommit(origin) : "not checked: another site";
+  console.log(JSON.stringify({ servedCommit: page, books: await checkLiquiditySurface(origin) }, null, 2));
 }

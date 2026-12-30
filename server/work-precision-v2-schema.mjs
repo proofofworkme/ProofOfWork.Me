@@ -138,13 +138,20 @@ export const WORK_PRECISION_V2_STATIC_CONSTRAINT_DEFINITIONS = Object.freeze({
   ),
 });
 
-const expandedLiquidityValues = WORK_PRECISION_V2_STATIC_CONSTRAINT_DEFINITIONS.v8Values.replace(
+const v8ValuesForFaces = faces => WORK_PRECISION_V2_STATIC_CONSTRAINT_DEFINITIONS.v8Values.replace(
   "(unit_face_proofs = 25000)",
-  "(unit_face_proofs = ANY (ARRAY[25000, 250000]))",
+  `(unit_face_proofs = ANY (ARRAY[${faces.join(", ")}]))`,
 );
+const expandedLiquidityValues = v8ValuesForFaces([25000, 250000]);
+const expandedLiquidityV2Values = v8ValuesForFaces([25000, 250000, 2500000]);
 
+// Exact text only. The 2,500,000 check still admits a 250,000-proof row.
 export function workAmoExpandedLiquiditySchemaReady(definition) {
-  return constraintText(definition) === expandedLiquidityValues;
+  return [expandedLiquidityValues, expandedLiquidityV2Values].includes(constraintText(definition));
+}
+
+export function workAmoExpandedLiquidityV2SchemaReady(definition) {
+  return constraintText(definition) === expandedLiquidityV2Values;
 }
 
 function exactStaticConstraint(definition, key) {

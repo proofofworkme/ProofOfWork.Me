@@ -61,6 +61,8 @@ import { isMobileWalletBrowser } from "../../shared/wallet/walletLinks";
 import { UnisatMobileHandoff } from "../../shared/components/UnisatMobileHandoff";
 import { createWalletConnectionController } from "../../shared/wallet/walletConnection.mjs";
 import { explorerTxUrl } from "../../shared/bitcoin/networks";
+import { addressesInSmallLetters } from "../../shared/bitcoin/typedAddress.mjs";
+import { typedAddresses, useAddressField } from "../../shared/bitcoin/useAddressField";
 import {
   attachmentFromFile,
   buildAttachmentPayloads,
@@ -74,6 +76,8 @@ import {
   type AppStatusState,
 } from "../../shared/components/AppStatusRow";
 import { FeeRateControl } from "../../shared/components/FeeRateControl";
+import { assertSalePrice, WholePriceInput } from "../../shared/components/WholePriceInput";
+import { FEE_RATE_RULE } from "../../shared/feeRate";
 import { useSocialFeeRate, validSocialFeeRate } from "./socialFeePreference";
 import { SocialFooter } from "../../shared/components/SocialFooter";
 import { errorMessage, formatBytes, formatDate, shortAddress } from "../../functions";
@@ -1230,7 +1234,7 @@ export default function BoostRoot({
     useState<PendingBoostPaidAction | undefined>();
   const [reboostMenuTarget, setReboostMenuTarget] = useState<BoostFeedItem | undefined>();
   const [transferTarget, setTransferTarget] = useState<BoostFeedItem | undefined>();
-  const [transferRecipient, setTransferRecipient] = useState("");
+  const [transferRecipient, setTransferRecipient] = useAddressField();
   const [quoteTarget, setQuoteTarget] = useState<BoostFeedItem | undefined>();
   const [optimisticActions, setOptimisticActions] = useState<Record<string, BoostOptimisticAction>>({});
   const [listingTarget, setListingTarget] = useState<
@@ -1365,7 +1369,7 @@ export default function BoostRoot({
     return () => { active = false; };
   }, [address, directPostOpen]);
   const profileSubject = payload?.profileSubject;
-  const profileSubjectAddress = profileSubject?.address ?? "";
+  const profileSubjectAddress = addressesInSmallLetters(profileSubject?.address ?? "");
   const profileBoostCount = profileSubject?.boostCount ?? payload?.profileTabs?.boosts;
   const profileSubjectId = normalizeBoostId(profileSubject?.id ?? "");
   const profileSelfView = sameBoostWalletAddress(address, profileSubjectAddress);
@@ -1842,7 +1846,7 @@ export default function BoostRoot({
     if (!record?.ownerAddress || !isValidBitcoinAddress(record.ownerAddress, "livenet")) {
       throw new Error("Enter a valid mainnet address or confirmed ProofOfWork ID.");
     }
-    return record.ownerAddress;
+    return addressesInSmallLetters(record.ownerAddress);
   }
 
   function scopedPublishReceipts() {
@@ -2268,10 +2272,8 @@ export default function BoostRoot({
       ) {
         throw new Error("Only the current Boost owner can list this Boost.");
       }
-      const priceSats = Math.floor(listingPriceSats);
-      if (!Number.isSafeInteger(priceSats) || priceSats < 1) {
-        throw new Error("Enter a Boost listing price of at least 1 proof.");
-      }
+      const priceSats = listingPriceSats;
+      assertSalePrice(priceSats);
       if (!isValidBitcoinAddress(ready.registryAddress, "livenet")) {
         throw new Error("boost@proofofwork.me receiver is not a valid address.");
       }
@@ -3507,15 +3509,7 @@ export default function BoostRoot({
               </div>
               <label>
                 Price proofs
-                <input
-                  min={1}
-                  onChange={(event) =>
-                    setListingPriceSats(Number(event.target.value))
-                  }
-                  step={1}
-                  type="number"
-                  value={listingPriceSats}
-                />
+                <WholePriceInput price={listingPriceSats} setPrice={setListingPriceSats} />
               </label>
               <FeeRateControl feeRate={feeRate} setFeeRate={setFeeRate} disabled={Boolean(actionBusy)} />
               <button
@@ -3579,7 +3573,7 @@ export default function BoostRoot({
               Profile
               <input
                 autoComplete="off"
-                onChange={(event) => setProfileLookup(event.target.value)}
+                onChange={(event) => setProfileLookup(typedAddresses(event.target.value))}
                 placeholder="address or id"
                 value={profileLookup}
               />
@@ -4271,6 +4265,7 @@ export default function BoostRoot({
                 {tipCurrency === "WORK" ? <p className="field-note" role="status">{tipWorkStatus || `Spendable WORK: ${tipWorkSpendable === undefined ? "Unavailable" : formatWorkAmount(tipWorkSpendable, true)}`}</p> : null}
               </> : null}
               <FeeRateControl feeRate={feeRate} setFeeRate={setFeeRate} disabled={Boolean(actionBusy)} />
+              {validSocialFeeRate(feeRate) ? null : <p className="field-note bad" role="alert">{FEE_RATE_RULE}</p>}
               <div className="boost-modal-action-row">
                 <button
                   className="secondary"

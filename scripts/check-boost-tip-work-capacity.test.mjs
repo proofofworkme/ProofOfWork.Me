@@ -61,6 +61,13 @@ test("WORK tips use complete canonical capacity after pending debits and reject 
   const mixed = await helper.fetchBoostTipWorkCapacity(wallet);
   assert.equal(mixed.spendableSubatoms, 26n); // 60 available less 3 and 31, rounded independently.
   assert.equal(mixed.anchorOutpoints.length, 2);
+  payload.holders[0].balanceSubatoms = receipt.confirmedBalanceSubatoms = "500";
+  receipt.transferableBalanceSubatoms = "490";
+  payload.listings.push({ ...payload.listings[0], listingId: "3".repeat(64),
+    saleAuthorization: { ...payload.listings[0].saleAuthorization, unitFaceProofs: 2500000 } });
+  const largest = await helper.fetchBoostTipWorkCapacity(wallet);
+  assert.equal(largest.spendableSubatoms, 114n); // 460 available less 3, 31 and 312, rounded independently.
+  assert.equal(largest.anchorOutpoints.length, 3);
   assert.match(requests[0][0], /wallet=1/); assert.match(requests[0][0], /fresh=1/);
   assert.equal(requests[0][1], "livenet");
   payload.collectionHasMore = { transfers: true };

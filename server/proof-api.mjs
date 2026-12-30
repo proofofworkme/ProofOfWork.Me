@@ -1,9 +1,13 @@
 #!/usr/bin/env node
 import {
-  WORK_AMO_FACE_PROOFS, WORK_AMO_EXPANDED_FACE_PROOFS, WORK_AMO_LIQUIDITY_FEE_SATS,
-  WORK_AMO_LISTING_REGISTRY_SCRIPT, workAmoExpandedListFeeOutput,
+  WORK_AMO_EXPANDED_FACE_PROOFS, WORK_AMO_LIQUIDITY_TIERS,
+  WORK_AMO_LISTING_REGISTRY_SCRIPT, workAmoLiquidityTier, workAmoTierListFeeOutputs,
 } from "../src/shared/protocol/workAmoExpandedLiquidity.mjs";
 import { expandedLiquidityTransitionMatches, expandedLiquidityForReplay, expandedLiquidityReadiness, normalizeExpandedLiquidityPins, verifyExpandedLiquidityDeclaration } from "./work-amo-expanded-liquidity.mjs";
+import {
+  EXPANDED_LIQUIDITY_V2_MODEL, expandedLiquidityV2FirstHeight, expandedLiquidityV2ForReplay, expandedLiquidityV2Readiness,
+  expandedLiquidityV2TransitionMatches, normalizeExpandedLiquidityV2Pins, verifyExpandedLiquidityV2Declaration,
+} from "./work-amo-expanded-liquidity-v2.mjs";
 import { bindCanonicalIncbMintPosition } from "./incb-replay-components.mjs";
 import { verifyLinkedArticle, linkedArticleEvidenceMatches, createCoalescedLinkedFileReader, createLinkedWriterCapabilityEndpoint } from './publish-linked.mjs';
 const linkedWriterCapabilityEndpoint=createLinkedWriterCapabilityEndpoint({
@@ -385,6 +389,8 @@ import {
 import {
   tokenListingCanProjectCloseActivity,
   workListingFaceProofs,
+  workListingLiquidityFees,
+  workListingLiquidityFeeSats,
   workListingLiquidityPayment,
 } from "./token-listing-lifecycle.mjs";
 import {
@@ -454,6 +460,7 @@ import {
   proofIndexReadinessEpochCheckpoint,
   proofIndexWorkAmoV8DeclarationCandidates,
   proofIndexWorkAmoExpandedLiquiditySchemaReady,
+  proofIndexWorkAmoExpandedLiquidityV2SchemaReady,
   proofIndexReadFeatureEnabled,
   proofIndexReadUnconfirmedTxStatus,
   proofIndexIdRecordPayload,
@@ -11036,7 +11043,7 @@ async function workMailBatchMetadata(network) {
     activation = await workMailBatchReplayContext(network, tip.height, tip.blockHash);
     if (activation?.active) {
       const [v8, transition] = await Promise.all([
-        workAmoV8Metadata(network, { force: true }),
+        workAmoV8Metadata(network, { force: true, includeExpandedLiquidity: false }),
         proofIndexWorkAmoBlockTransition(network, tip.height, tip.blockHash, {
           withoutLargeStates: true,
         }),
@@ -11191,7 +11198,7 @@ async function workBatchMetadata(network) {
     activation = await workBatchReplayContext(network, tip.height, tip.blockHash);
     if (activation?.active) {
       const [v8, transition] = await Promise.all([
-        workAmoV8Metadata(network, { force: true }),
+        workAmoV8Metadata(network, { force: true, includeExpandedLiquidity: false }),
         proofIndexWorkAmoBlockTransition(network, tip.height, tip.blockHash, {
           withoutLargeStates: true,
         }),
@@ -11503,6 +11510,18 @@ function configuredExpandedLiquidityDeclaration() {
   }
 }
 
+// Undefined when nothing is set, null when what is set cannot be used. Replay
+// goes on without the first and stops on the second.
+function configuredExpandedLiquidityV2Declaration() {
+  const setting = process.env.WORK_AMO_TIER_2500000_DECLARATION?.trim();
+  if (!setting) return undefined;
+  try {
+    return normalizeExpandedLiquidityV2Pins(JSON.parse(setting));
+  } catch {
+    return null;
+  }
+}
+
 async function expandedLiquidityReplayContext(network, height, blockHash, context = null) {
   const pins = configuredExpandedLiquidityDeclaration();
   if (!pins || network !== "livenet" || height < pins.blockHeight) return null;
@@ -11534,25 +11553,104 @@ async function expandedLiquidityReplayContext(network, height, blockHash, contex
   }
 }
 
-async function expandedLiquidityMetadata(network, tipHeight, tipHash, baseAdmissionReady) {
+// A read that fails here is an error, never "no declaration": a block sealed
+// without the declaration would end this book for good. Status and pending
+// reads take the error as "not verified".
+async function expandedLiquidityV2Boundary(network, pins, height, blockHash) {
+  const core = async (method, params) => {
+    const response = await bitcoinRpc(method, params);
+    if (response?.ok) return response.result;
+    throw new Error(`Bitcoin Core ${method}: ${errorSummary(response?.error ?? "not configured")}`, { cause: response?.error });
+  };
+  try {
+    const [positions, transaction, canonicalBlock, canonicalHash] = await Promise.all([
+      proofIndexCanonicalTransactionPositionsPayload(network, [pins.txid]),
+      fetchTransactionFromBitcoinRpc(pins.txid, network, {
+        bypassCache: true, cacheResult: false, includeRawHex: true, requireCanonicalPrevouts: true,
+      }),
+      core("getblock", [pins.blockHash, 1]),
+      core("getblockhash", [pins.blockHeight]),
+    ]);
+    const verified = verifyExpandedLiquidityV2Declaration(pins, { transaction, canonicalBlock, canonicalHash,
+      indexedPosition: positions?.length === 1 ? positions[0] : null });
+    return verified && await core("getblockhash", [height]) === blockHash ? verified : null;
+  } catch (error) {
+    throw new Error(`${EXPANDED_LIQUIDITY_V2_MODEL}-declaration-read-failed: ${errorSummary(error)}`, { cause: error });
+  }
+}
+
+// A caller that stops waiting leaves this read running, and it holds one of the
+// few places for transaction reads. So the status and waiting-List reads of
+// visitors share the one that is running for their tip, and a slow one can never
+// take the places that other sizes need. A List broadcast and the worker's
+// waiting pass read for themselves: what a visitor's stuck read lacks must not
+// decide what they send or store.
+const expandedLiquidityV2BoundaryInFlight = new Map();
+function sharedExpandedLiquidityV2Boundary(network, pins, height, blockHash) {
+  return workAmoV8MetadataSingleFlight(expandedLiquidityV2BoundaryInFlight, `${network}:${pins.txid}:${height}:${blockHash}`,
+    () => expandedLiquidityV2Boundary(network, pins, height, blockHash)).catch(() => null);
+}
+
+// Both larger books are judged side by side on one tip and share its sealed
+// transition. Each keeps its own time limit and fallback, so one that fails or
+// hangs never changes the other's answer. A broadcast names the `faces` it
+// needs and gets no answer for another size; a status gets both.
+async function expandedLiquidityMetadata(network, tipHeight, tipHash, baseAdmissionReady, faces = null) {
   const unavailable = { declaration: null, tipHeight, tipHash, listingWritesEnabled: false,
     schemaReady: false, replayReady: false, reasonCode: "work-amo-expanded-liquidity-declaration-unavailable" };
-  if (!configuredExpandedLiquidityDeclaration()) return unavailable;
+  const unavailableV2 = { ...unavailable, reasonCode: `${EXPANDED_LIQUIDITY_V2_MODEL}-declaration-unavailable` };
+  const unansweredV2 = { ...unavailable, reasonCode: `${EXPANDED_LIQUIDITY_V2_MODEL}-readiness-unavailable` };
+  const declarationV2 = configuredExpandedLiquidityV2Declaration();
+  const asked = statusKey => !faces || faces.some(face => workAmoLiquidityTier(face)?.statusKey === statusKey);
+  const transitions = new Map();
+  const reads = {
+    readCanonicalHash: async height => (await bitcoinRpc("getblockhash", [height]))?.result,
+    readTransition: (height, hash) => {
+      const key = `${height}:${hash}`;
+      if (!transitions.has(key)) {
+        const transition = proofIndexWorkAmoBlockTransition(network, height, hash, {
+          withoutLargeStates: true,
+        });
+        transitions.set(key, transition);
+        transition.catch(() => transitions.delete(key));
+      }
+      return transitions.get(key);
+    },
+    readTip: async () => exactCoreTipFromBlockchainInfo(await bitcoinRpc("getblockchaininfo", [])),
+  };
   const check = async () => expandedLiquidityReadiness({
     declaration: await expandedLiquidityReplayContext(network, tipHeight, tipHash),
     tipHeight, tipHash, baseAdmissionReady,
     writesEnabled: process.env.WORK_AMO_EXPANDED_LIQUIDITY_WRITES_ENABLED === "1",
-    readCanonicalHash: async height => (await bitcoinRpc("getblockhash", [height]))?.result,
-    readTransition: (height, hash) => proofIndexWorkAmoBlockTransition(network, height, hash, {
-      withoutLargeStates: true,
-    }),
     readSchema: proofIndexWorkAmoExpandedLiquiditySchemaReady,
-    readTip: async () => exactCoreTipFromBlockchainInfo(await bitcoinRpc("getblockchaininfo", [])),
+    ...reads,
   });
-  return payloadWithFallbackAfterMs(check(), unavailable, HEALTH_CHECK_TIMEOUT_MS);
+  const checkV2 = async () => expandedLiquidityV2Readiness({
+    declaration: await (faces
+      ? expandedLiquidityV2Boundary(network, declarationV2, tipHeight, tipHash).catch(() => null)
+      : sharedExpandedLiquidityV2Boundary(network, declarationV2, tipHeight, tipHash)),
+    tipHeight, tipHash, baseAdmissionReady,
+    writesEnabled: process.env.WORK_AMO_TIER_2500000_WRITES_ENABLED === "1",
+    readSchema: proofIndexWorkAmoExpandedLiquidityV2SchemaReady,
+    ...reads,
+  });
+  const first = !asked("expandedLiquidity") ? undefined
+    : configuredExpandedLiquidityDeclaration()
+      ? payloadWithFallbackAfterMs(check(), unavailable, HEALTH_CHECK_TIMEOUT_MS)
+      : unavailable;
+  const second = !asked("expandedLiquidityV2") ? undefined
+    : declarationV2
+      ? payloadWithFallbackAfterMs(checkV2(), unansweredV2, HEALTH_CHECK_TIMEOUT_MS)
+      : Promise.resolve(unavailableV2);
+  return {
+    expandedLiquidity: await first,
+    // Whoever needs both waits only this much longer for the second answer than for the first.
+    expandedLiquidityV2: await (faces ? second
+      : payloadWithFallbackAfterMs(second, unansweredV2, Math.min(HEALTH_CHECK_TIMEOUT_MS, 2_500))),
+  };
 }
 
-function workAmoV8Estimates(networkValueBeforeQ8, expanded = false) {
+function workAmoV8Estimates(networkValueBeforeQ8, faces = WORK_AMO_V8_ALLOWED_FACE_PROOFS) {
   if (
     !canonicalNonNegativeIntegerText(networkValueBeforeQ8, {
       allowZero: false,
@@ -11561,7 +11659,7 @@ function workAmoV8Estimates(networkValueBeforeQ8, expanded = false) {
     return {};
   }
   return Object.fromEntries(
-    (expanded ? WORK_AMO_FACE_PROOFS : WORK_AMO_V8_ALLOWED_FACE_PROOFS).flatMap((unitFaceProofs) => {
+    faces.flatMap((unitFaceProofs) => {
       const terms = workAmoV8UnitTerms({
         networkValueBeforeQ8,
         unitFaceProofs,
@@ -11926,6 +12024,8 @@ async function workAmoV8Metadata(
   network,
   {
     includeExpandedLiquidity = true,
+    // The only larger sizes a forced broadcast check needs. A shared status always answers for all of them.
+    expandedFaces = null,
     exactReadinessProbe = null,
     force = false,
     singleFlightBypass = false,
@@ -12032,6 +12132,8 @@ async function workAmoV8Metadata(
     },
     expandedLiquidity: { listingWritesEnabled: false, replayReady: false, schemaReady: false,
       declaration: null, reasonCode: "work-amo-expanded-liquidity-base-unavailable" },
+    expandedLiquidityV2: { listingWritesEnabled: false, replayReady: false, schemaReady: false,
+      declaration: null, reasonCode: "work-amo-expanded-liquidity-v2-base-unavailable" },
     estimates: workAmoV8Estimates(networkValueBeforeQ8),
     indexReady: false,
     migrationReady: false,
@@ -12189,7 +12291,9 @@ async function workAmoV8Metadata(
       });
       return workAmoV8MetadataSingleFlight(
         workAmoV8MetadataInFlight,
-        readinessCacheKey,
+        includeExpandedLiquidity
+          ? readinessCacheKey
+          : `without-expanded-liquidity:${readinessCacheKey}`,
         () =>
           workAmoV8Metadata(network, {
             includeExpandedLiquidity,
@@ -12371,10 +12475,13 @@ async function workAmoV8Metadata(
             : null,
       }
     : null;
-  const expandedLiquidity = includeExpandedLiquidity
+  const judged = includeExpandedLiquidity
     ? await expandedLiquidityMetadata(network, tipHeight, tipHash,
-      status.listingWritesEnabled && liveEvidenceReady && pendingWitnessReady && workerReadiness?.ready === true)
-    : base.expandedLiquidity;
+      status.listingWritesEnabled && liveEvidenceReady && pendingWitnessReady && workerReadiness?.ready === true,
+      expandedFaces)
+    : base;
+  const { expandedLiquidity = base.expandedLiquidity, expandedLiquidityV2 = base.expandedLiquidityV2 } = judged;
+  const tierStatus = { expandedLiquidity, expandedLiquidityV2 };
   const payload = {
     ...status,
     activation: {
@@ -12384,7 +12491,13 @@ async function workAmoV8Metadata(
       tipVerified,
     },
     expandedLiquidity,
-    estimates: workAmoV8Estimates(networkValueBeforeQ8, expandedLiquidity.listingWritesEnabled),
+    expandedLiquidityV2,
+    estimates: workAmoV8Estimates(networkValueBeforeQ8, [
+      ...WORK_AMO_V8_ALLOWED_FACE_PROOFS,
+      ...WORK_AMO_LIQUIDITY_TIERS
+        .filter(({ statusKey }) => tierStatus[statusKey]?.listingWritesEnabled === true)
+        .map(({ unitFaceProofs }) => unitFaceProofs),
+    ]),
     declarationDiscovery,
     declarationDiscoveryReady:
       declarationDiscovery.checked === true,
@@ -13182,14 +13295,20 @@ function signedWorkAmoEconomicOutputs(outputs, network) {
   );
 }
 
-function expandedLiquidityFeeVout(outputs, protocolVout, anchorVout) {
+// The liquidity fees of a larger List as its row records them. Null when a fee
+// is missing, wrong or doubled, and for a face that has no fee rule.
+function expandedLiquidityFeeFields(outputs, protocolVout, { anchorVout, unitFaceProofs }) {
   const economicOutputs = outputs.map((output, vout) => ({
     scriptPubKeyHex: output.scriptpubkey, amountSats: output.value, vout,
   }));
   const registryVout = economicOutputs.find(output => output.vout < protocolVout &&
     output.scriptPubKeyHex === WORK_AMO_LISTING_REGISTRY_SCRIPT &&
     Number.isSafeInteger(output.amountSats) && output.amountSats >= 546)?.vout;
-  return workAmoExpandedListFeeOutput(economicOutputs, { registryVout, anchorVout });
+  const fees = workAmoTierListFeeOutputs(economicOutputs, { unitFaceProofs, registryVout, anchorVout });
+  if (!fees) return null;
+  return unitFaceProofs === WORK_AMO_EXPANDED_FACE_PROOFS
+    ? { liquidityFeeSats: fees[0].sats, liquidityFeeVout: fees[0].vout }
+    : { liquidityFees: fees };
 }
 
 function signedSinglePaymentAmountBeforeTokenProtocol(
@@ -13613,8 +13732,8 @@ async function signedWorkMarketplaceWriteActions(txHex, network) {
         { action, tokenId },
         { paysWorkRegistry },
       ),
-      ...(action === TOKEN_LIST_ACTION && parsedAuthorization?.unitFaceProofs === WORK_AMO_EXPANDED_FACE_PROOFS
-        ? { expandedLiquidityFeeValid: expandedLiquidityFeeVout(outputs, firstTokenProtocolIndex, parsedAuthorization.anchorVout) !== null }
+      ...(action === TOKEN_LIST_ACTION && parsedAuthorization?.unitFaceProofs > 25_000
+        ? { expandedLiquidityFeeValid: expandedLiquidityFeeFields(outputs, firstTokenProtocolIndex, parsedAuthorization) !== null }
         : {}),
       listingId,
       paysWorkRegistry,
@@ -14590,9 +14709,11 @@ async function assertWorkMarketplaceBroadcastAllowed(
   ) {
     return;
   }
+  const expandedFaces = actions.filter(action => action.action === TOKEN_LIST_ACTION)
+    .map(action => Number(action.saleAuthorization?.unitFaceProofs)).filter(face => face > 25_000);
   const workAmoV8AdmissionMetadata = await workAmoV8Metadata(network, {
-    includeExpandedLiquidity: actions.some(action => action.action === TOKEN_LIST_ACTION &&
-      Number(action.saleAuthorization?.unitFaceProofs) === 250000),
+    includeExpandedLiquidity: expandedFaces.length > 0,
+    expandedFaces,
     force: true,
   });
   const delistOnly =
@@ -19504,7 +19625,7 @@ function parseTokenSaleAuthorizationJson(
     draft.version === TOKEN_SALE_AUTH_WORK_AMO_V8_VERSION;
   const workAmoV8Validation = workAmoV8Authorization
     ? validateWorkAmoV8StaticAuthorization(
-      draft.unitFaceProofs === WORK_AMO_EXPANDED_FACE_PROOFS ? parsed : draft,
+      draft.unitFaceProofs > 25_000 ? parsed : draft,
     )
     : null;
   const historicalWorkAmoReference =
@@ -22561,7 +22682,7 @@ function tokenStateWithCreditNetworkValueDetails(state, creditValue) {
         listing.sealCanonicalMinerFeeSats ?? listing.sealMinerFeeSats,
       );
       const payment = workListingLiquidityPayment(listing);
-      const openingFees = TOKEN_MIN_MUTATION_PRICE_SATS + (payment?.liquidityFeeSats ?? 0);
+      const openingFees = TOKEN_MIN_MUTATION_PRICE_SATS + workListingLiquidityFeeSats(listing);
       return {
         ...listing,
         ...payment,
@@ -25406,9 +25527,9 @@ function tokenStateFromTransactions(
           }
 
           const expanded = authorization.version === TOKEN_SALE_AUTH_WORK_AMO_V8_VERSION &&
-            authorization.unitFaceProofs === WORK_AMO_EXPANDED_FACE_PROOFS;
-          const liquidityFeeVout = expanded ? expandedLiquidityFeeVout(vout, protocolVout, authorization.anchorVout) : null;
-          if (expanded && liquidityFeeVout === null) continue;
+            authorization.unitFaceProofs > 25_000;
+          const feeFields = expanded ? expandedLiquidityFeeFields(vout, protocolVout, authorization) : null;
+          if (expanded && feeFields === null) continue;
           const acceptedListing = {
             ...ledgerAmountFields(listedToken.tokenId, listedAmount),
             blockHash,
@@ -25417,7 +25538,7 @@ function tokenStateFromTransactions(
             confirmed,
             createdAt,
             dataBytes: proofProtocolDataBytesForVout(vout),
-            ...(expanded ? { liquidityFeeSats: WORK_AMO_LIQUIDITY_FEE_SATS, liquidityFeeVout } : {}),
+            ...(feeFields ?? {}),
             listingId: txid,
             minerFeeSats,
             network,
@@ -26731,15 +26852,22 @@ function pendingWorkMarketListingFromRecord({
   }
 
   const faceProofs = Number(staticAuthorization.unitFaceProofs);
-  const expanded = faceProofs === WORK_AMO_EXPANDED_FACE_PROOFS;
-  const liquidityFeeVout = expanded ? expandedLiquidityFeeVout(vout, protocolVout, staticAuthorization.anchorVout) : null;
-  if (expanded && liquidityFeeVout === null) {
-    return invalid("work-amo-expanded-liquidity-fee-invalid", "Pending expanded WORK listing is missing its exact List payments.");
+  const expanded = faceProofs > 25_000;
+  const feeFields = expanded ? expandedLiquidityFeeFields(vout, protocolVout, staticAuthorization) : null;
+  // Each larger face is judged by its own declaration, never by the other one.
+  const statusKey = workAmoLiquidityTier(faceProofs)?.statusKey;
+  const tierCheckpoint = expandedCheckpoint?.[statusKey];
+  const tierReason = statusKey === "expandedLiquidityV2" ? EXPANDED_LIQUIDITY_V2_MODEL : "work-amo-expanded-liquidity";
+  if (expanded && feeFields === null) {
+    return invalid(`${tierReason}-fee-invalid`, "Pending expanded WORK listing is missing its exact List payments.");
   }
-  if (expanded && expandedCheckpoint?.beforeBoundary === true) {
-    return invalid("work-amo-expanded-liquidity-before-boundary", "Pending expanded WORK listing precedes the declared first eligible block.");
+  if (statusKey === "expandedLiquidityV2" && tierCheckpoint?.undeclared !== false) {
+    return invalid(`${tierReason}-declaration-unavailable`, "Pending expanded WORK listing has no declared first eligible block.");
   }
-  const verificationPending = expanded && expandedCheckpoint?.verified !== true;
+  if (tierCheckpoint?.beforeBoundary === true) {
+    return invalid(`${tierReason}-before-boundary`, "Pending expanded WORK listing precedes the declared first eligible block.");
+  }
+  const verificationPending = expanded && tierCheckpoint?.verified !== true;
   const priceText = canonicalNonNegativeIntegerText(faceProofs, {
     allowZero: false,
   });
@@ -26755,7 +26883,7 @@ function pendingWorkMarketListingFromRecord({
     listingId: txid,
     minerFeeSats,
     network,
-    ...(expanded ? { liquidityFeeSats: WORK_AMO_LIQUIDITY_FEE_SATS, liquidityFeeVout } : {}),
+    ...(feeFields ?? {}),
     paidSats: TOKEN_MIN_MUTATION_PRICE_SATS,
     priceSats: faceProofs,
     protocolVout,
@@ -26776,7 +26904,7 @@ function pendingWorkMarketListingFromRecord({
     },
     workMarketPricing: {
       estimateOnly: true,
-      reasonCode: verificationPending ? "work-amo-expanded-liquidity-awaiting-evidence" : "pending-work-listing-awaiting-confirmation",
+      reasonCode: verificationPending ? `${tierReason}-awaiting-evidence` : "pending-work-listing-awaiting-confirmation",
       unitFaceProofs: faceProofs,
       valid: verificationPending ? null : true,
       version: TOKEN_SALE_AUTH_WORK_AMO_V8_VERSION,
@@ -26894,11 +27022,23 @@ function pendingWorkMarketPayloadFromTransactions(
   };
 }
 
-async function pendingExpandedLiquidityCheckpoint(network, tip) {
+async function pendingExpandedLiquidityCheckpoint(network, tip, faces = null, forWorker = false) {
   // Confirmed transition authority is inherited along its canonical branch independently
   // of the operator's current List switch, configuration availability and pending worker.
-  const unknown = { verified: false, beforeBoundary: false, networkValueQ8: null };
+  const configuredV2 = configuredExpandedLiquidityV2Declaration();
+  const unknown = { networkValueQ8: null,
+    expandedLiquidity: { verified: false, beforeBoundary: false },
+    // With no declaration set, this book has not opened unless the sealed tip says so.
+    expandedLiquidityV2: { verified: false, beforeBoundary: false, undeclared: configuredV2 === undefined } };
   if (!tip || network !== "livenet") return unknown;
+  // The second declaration is read only for a waiting List of its own size, beside the other reads. A visitor waits a
+  // second for it at most, so a slow answer cannot hide the waiting Lists of the other sizes. The worker stores what
+  // it learns and may keep it for ten minutes, so it waits as long as Core may take.
+  const readsV2 = configuredV2 && tip.height + 1 < expandedLiquidityV2FirstHeight(configuredV2) &&
+    (!faces || faces.some(face => workAmoLiquidityTier(face)?.statusKey === "expandedLiquidityV2"));
+  const boundaryV2 = !readsV2 ? null : forWorker
+    ? payloadWithFallbackAfterMs(expandedLiquidityV2Boundary(network, configuredV2, tip.height, tip.blockHash), null, 10_000)
+    : payloadWithFallbackAfterMs(sharedExpandedLiquidityV2Boundary(network, configuredV2, tip.height, tip.blockHash), null, 1_000);
   try {
     const transition = await proofIndexWorkAmoBlockTransition(network, tip.height, tip.blockHash, {
       withoutLargeStates: true,
@@ -26906,27 +27046,34 @@ async function pendingExpandedLiquidityCheckpoint(network, tip) {
     if (!transition?.payload || transition.blockHash !== tip.blockHash || transition.blockHeight !== tip.height) return unknown;
     const witnessed = normalizeExpandedLiquidityPins(transition.payload.expandedLiquidity);
     const verified = expandedLiquidityTransitionMatches(transition, witnessed, tip.height, tip.blockHash);
+    const witnessedV2 = normalizeExpandedLiquidityV2Pins(transition.payload.expandedLiquidityV2);
+    const verifiedV2 = expandedLiquidityV2TransitionMatches(transition, witnessedV2, tip.height, tip.blockHash);
     const finalTip = exactCoreTipFromBlockchainInfo(await bitcoinRpc("getblockchaininfo", []));
     if (finalTip?.height !== tip.height || finalTip.blockHash !== tip.blockHash) return unknown;
     const networkValueQ8 = canonicalNonNegativeIntegerText(transition.payload.closingNetworkValueQ8, { allowZero: false }) || null;
     const configured = configuredExpandedLiquidityDeclaration();
     const beforeBoundary = !witnessed && configured && tip.height + 1 < configured.blockHeight + configured.firstEligibleBlockOffset &&
       Boolean(await expandedLiquidityReplayContext(network, tip.height, tip.blockHash));
-    return { verified, beforeBoundary: beforeBoundary === true, networkValueQ8 };
+    const beforeBoundaryV2 = !witnessedV2 && Boolean(await boundaryV2);
+    return { networkValueQ8,
+      expandedLiquidity: { verified, beforeBoundary: beforeBoundary === true },
+      expandedLiquidityV2: { verified: verifiedV2, beforeBoundary: beforeBoundaryV2,
+        undeclared: !witnessedV2 && configuredV2 === undefined } };
   } catch {
     return unknown;
   }
 }
 
 async function pendingExpandedLiquidityForTransactions(network, txs) {
-  if (!txs.some(tx => decodedProtocolMessages(tx?.vout ?? [], TOKEN_PROTOCOL_PREFIX)
-    .some(message => message.startsWith("pwt1:list5:") &&
-      rawTokenSaleAuthorization(message)?.unitFaceProofs === WORK_AMO_EXPANDED_FACE_PROOFS))) return null;
+  const faces = txs.flatMap(tx => decodedProtocolMessages(tx?.vout ?? [], TOKEN_PROTOCOL_PREFIX)
+    .filter(message => message.startsWith("pwt1:list5:"))
+    .map(message => rawTokenSaleAuthorization(message)?.unitFaceProofs).filter(workAmoLiquidityTier));
+  if (faces.length === 0) return null;
   try {
     const tip = exactCoreTipFromBlockchainInfo(await bitcoinRpc("getblockchaininfo", []));
-    return await pendingExpandedLiquidityCheckpoint(network, tip);
+    return await pendingExpandedLiquidityCheckpoint(network, tip, faces);
   } catch {
-    return null;
+    return pendingExpandedLiquidityCheckpoint(network, null);
   }
 }
 
@@ -33874,7 +34021,8 @@ function tokenActivityItemsFromState(state, indexAddress) {
     const sealPending = tokenListingHasPendingSaleTicketSeal(listing);
     const face = workListingFaceProofs(listing);
     const payment = workListingLiquidityPayment(listing);
-    const openingFees = TOKEN_MIN_MUTATION_PRICE_SATS + (payment?.liquidityFeeSats ?? 0);
+    const liquidityFees = workListingLiquidityFees(listing);
+    const openingFees = TOKEN_MIN_MUTATION_PRICE_SATS + workListingLiquidityFeeSats(listing);
     return {
       ...(face ? { unitFaceProofs: face } : {}),
       ...payment,
@@ -33915,7 +34063,7 @@ function tokenActivityItemsFromState(state, indexAddress) {
         listing.sellerAddress,
         listing.saleAuthorization?.buyerAddress,
         listing.registryAddress,
-        ...(payment ? [payment.liquidityFeeAddress] : []),
+        ...liquidityFees.map(({ address }) => address),
       ].filter(Boolean),
       protocol: "pwt1",
       tags: [
@@ -33926,7 +34074,7 @@ function tokenActivityItemsFromState(state, indexAddress) {
         sealConfirmed ? "Sealed" : sealPending ? "Seal pending" : "Listing",
         listing.ticker,
         ...(payment ? [`${TOKEN_MIN_MUTATION_PRICE_SATS} registry proofs`,
-          `${payment.liquidityFeeSats.toLocaleString()} liquidity fee proofs`] : []),
+          ...liquidityFees.map(({ sats }) => `${sats.toLocaleString()} liquidity fee proofs`)] : []),
         `${activityAmountText(listing)} ${listing.ticker}`,
         `${listing.priceSats.toLocaleString()} sale proofs`,
       ],
@@ -34343,7 +34491,7 @@ function tokenActivityItemsFromState(state, indexAddress) {
     ...tokenAmountFieldsFromRecord(sale),
     ...tokenCreditAmountMovedFields(sale),
     ...(face ? { unitFaceProofs: face } : {}),
-    amountSats: face === WORK_AMO_EXPANDED_FACE_PROOFS ? sale.priceSats : sale.paidSats,
+    amountSats: face > 25_000 ? sale.priceSats : sale.paidSats,
     actor: sale.buyerAddress,
     blockHash: salePosition.blockHash,
     blockHeight: salePosition.blockHeight,
@@ -38795,6 +38943,7 @@ const TOKEN_SUMMARY_MARKET_PREVIEW_KEYS = [
   "liquidityFeeAddress",
   "liquidityFeeSats",
   "liquidityFeeVout",
+  "liquidityFees",
   "listingId",
   "liveNetworkValueBeforeEventQ8",
   "liveNetworkValueBeforeEventSats",
@@ -38893,6 +39042,7 @@ const TOKEN_SUMMARY_NESTED_LISTING_PREVIEW_KEYS = [
   "liquidityFeeAddress",
   "liquidityFeeSats",
   "liquidityFeeVout",
+  "liquidityFees",
   "listingId",
   "minimumPriceSats",
   "precisionModel",
@@ -50116,7 +50266,11 @@ function readOnlyRetainedWorkAmoV8Metadata(metadata) {
     ...(metadata.expandedLiquidity ? {
       expandedLiquidity: { ...metadata.expandedLiquidity, listingWritesEnabled: false, replayReady: false,
         reasonCode: "work-amo-expanded-liquidity-retained" },
-      estimates: Object.fromEntries(Object.entries(metadata.estimates ?? {}).filter(([face]) => face !== "250000")),
+      estimates: Object.fromEntries(Object.entries(metadata.estimates ?? {}).filter(([face]) => Number(face) <= 25_000)),
+    } : {}),
+    ...(metadata.expandedLiquidityV2 ? {
+      expandedLiquidityV2: { ...metadata.expandedLiquidityV2, listingWritesEnabled: false, replayReady: false,
+        reasonCode: "work-amo-expanded-liquidity-v2-retained" },
     } : {}),
     indexReady: false,
     listingWritesEnabled: false,
@@ -53927,6 +54081,7 @@ async function tokenValueStateFromIndexedActivity(
         ...(item.liquidityFeeSats !== undefined ? {
           liquidityFeeSats: item.liquidityFeeSats, liquidityFeeVout: item.liquidityFeeVout,
         } : {}),
+        ...(item.liquidityFees !== undefined ? { liquidityFees: item.liquidityFees } : {}),
         minerFeeSats: numericValue(item.minerFeeSats),
         network,
         priceSats,
@@ -72420,6 +72575,15 @@ async function completeWorkAmoV5BlockProjection(
     configuredPins: configuredExpandedLiquidityDeclaration(),
     readBoundary: () => expandedLiquidityReplayContext(network, requiredBlockHeight, blockHash, context),
   });
+  const expandedLiquidityV2 = await expandedLiquidityV2ForReplay({
+    blockHeight: requiredBlockHeight, previousBlockHash, priorTransition: opening.priorTransition,
+    configured: configuredExpandedLiquidityV2Declaration(),
+    readBoundary: pins => expandedLiquidityV2Boundary(network, pins, requiredBlockHeight, blockHash),
+  }).catch(error => {
+    // The indexer's own log repeats only the status, code and reason.
+    throw Object.assign(error, { statusCode: 503,
+      details: { code: "WORK_AMO_EXPANDED_LIQUIDITY_V2_REPLAY_STOPPED", reason: error.message } });
+  });
   const workBatchV1 = await workBatchReplayContext(network, requiredBlockHeight, blockHash);
   const workMailBatchV1 = await workMailBatchReplayContext(network, requiredBlockHeight, blockHash);
   const v7ActivationHeight = Number(
@@ -72466,6 +72630,7 @@ async function completeWorkAmoV5BlockProjection(
     records: protocolEnvelope.records,
     workAmoV6: v6ReplayInputs.workAmoV6,
     expandedLiquidity,
+    expandedLiquidityV2,
     workAmoV8: v7ReplayInputs.workAmoV8,
     workBatchV1,
     workMailBatchV1,
@@ -72746,6 +72911,7 @@ async function completeWorkAmoV5BlockProjection(
     replayDescriptorCommitment,
     replayRecords,
     ...(replay.expandedLiquidity ? { expandedLiquidity: replay.expandedLiquidity } : {}),
+    ...(replay.expandedLiquidityV2 ? { expandedLiquidityV2: replay.expandedLiquidityV2 } : {}),
     ...(workBatchV1 ? { workBatchV1: replay.workBatchV1 } : {}),
     ...(workMailBatchV1 ? { workMailBatchV1: replay.workMailBatchV1 } : {}),
     ...(v6ReplayInputs.workAmoV6
@@ -72811,7 +72977,7 @@ function cachedWorkAmoV5BlockProjection(
     .trim()
     .toLowerCase();
   return cachedInternalVerifierState(
-    `work-amo-v5-block:${network}:h${requiredBlockHeight}:${previousBlockHash}:${blockHash}:batch:${WORK_BATCH_CONFIGURATION.pins?.txid ?? "disabled"}:mail-batch:${WORK_MAIL_BATCH_CONFIGURATION.pins?.txid ?? "disabled"}`,
+    `work-amo-v5-block:${network}:h${requiredBlockHeight}:${previousBlockHash}:${blockHash}:batch:${WORK_BATCH_CONFIGURATION.pins?.txid ?? "disabled"}:mail-batch:${WORK_MAIL_BATCH_CONFIGURATION.pins?.txid ?? "disabled"}:tier-2500000:${configuredExpandedLiquidityV2Declaration()?.txid ?? "disabled"}`,
     () =>
       completeWorkAmoV5BlockProjection(
         context,
@@ -76938,7 +77104,9 @@ async function pendingWorkVerifierStageTransactionInvalidReason(
         metadata: {
           // Pending observations never authorize a fresh write. The exact fee and signed
           // shape still apply while a transient evidence failure leaves the seller's hold visible.
-          expandedLiquidity: { listingWritesEnabled: expandedCheckpoint?.beforeBoundary !== true },
+          expandedLiquidity: { listingWritesEnabled: expandedCheckpoint?.expandedLiquidity?.beforeBoundary !== true },
+          expandedLiquidityV2: { listingWritesEnabled: expandedCheckpoint?.expandedLiquidityV2?.undeclared === false &&
+            expandedCheckpoint.expandedLiquidityV2.beforeBoundary !== true },
           activation: {
             activationHeight: WORK_AMO_V8_ACTIVATION_HEIGHT,
           },
@@ -77025,6 +77193,16 @@ function pendingWorkVerifierStageStableDecisionItem(
     stable.closedAt = mempoolCreatedAt;
   } else {
     stable.createdAt = mempoolCreatedAt;
+  }
+  // Every row of a larger listing copies it. A waiting row states what its own
+  // transaction pays, as the confirmed one will: only List pays liquidity fees.
+  const tier = workAmoLiquidityTier(workListingFaceProofs(stable));
+  if (tier && stable.kind === "token-listing") {
+    stable.amountSats = TOKEN_MIN_MUTATION_PRICE_SATS + tier.totalFeeSats;
+    stable.marketplaceMutationFeeSats = stable.amountSats;
+  } else if (tier && ["token-listing-sealed", "token-listing-closed"].includes(stable.kind)) {
+    stable.amountSats = TOKEN_MIN_MUTATION_PRICE_SATS;
+    delete stable.marketplaceMutationFeeSats;
   }
   return stable;
 }
@@ -77193,10 +77371,11 @@ async function pendingWorkVerifierStageDecisions(
     ? await workBatchReplayContext(network, tipHeight, baseState.blockHash) : null;
   const workMailBatchV1 = transactionRecords.some(record => record.parsedMessages.some(parsed => parsed.kind === "mail-batch"))
     ? await workMailBatchReplayContext(network, tipHeight, baseState.blockHash) : null;
-  const hasExpandedList = transactionRecords.some(record => record.parsedMessages.some(parsed =>
-    parsed.kind === "list" && parsed.saleAuthorization?.unitFaceProofs === 250000));
-  const expandedCheckpoint = hasExpandedList
-    ? await pendingExpandedLiquidityCheckpoint(network, { height: tipHeight, blockHash: baseState.blockHash }) : null;
+  const expandedFaces = transactionRecords.flatMap(record => record.parsedMessages.filter(parsed => parsed.kind === "list")
+    .map(parsed => parsed.saleAuthorization?.unitFaceProofs).filter(face => face > 25_000));
+  const expandedCheckpoint = expandedFaces.length > 0
+    ? await pendingExpandedLiquidityCheckpoint(network, { height: tipHeight, blockHash: baseState.blockHash }, expandedFaces, true)
+    : null;
   const decisions = [];
   const historicalListings =
     pendingWorkVerifierStageHistoricalListingScopeMap(historicalScopes);
@@ -77220,7 +77399,7 @@ async function pendingWorkVerifierStageDecisions(
             expandedCheckpoint,
           );
     const expandedListing = !transactionInvalidReason && record.parsedMessages.some(parsed =>
-      parsed.kind === "list" && parsed.saleAuthorization?.unitFaceProofs === 250000)
+      parsed.kind === "list" && parsed.saleAuthorization?.unitFaceProofs > 25_000)
       ? stagedExpandedLiquidityHold(priorState, record, network, expandedCheckpoint) : null;
     const nextState = transactionInvalidReason
       ? priorState

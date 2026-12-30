@@ -760,7 +760,7 @@ Drafts, archive, and favorite state can stay serverless at first.
 Drafts:
 
 - Store one draft per wallet address and network at first.
-- Save recipient, CC recipient, subject, proofs, fee rate, message body, attachment, reply parent txid, and update time.
+- Save recipient, CC recipient, subject, proofs, WORK amount, fee rate, message body, attachment, reply parent txid, and update time.
 - Keep drafts in `localStorage`; they are not written on-chain.
 - Clear the draft after successful broadcast or explicit discard.
 - Key drafts by `network + address`.
@@ -798,6 +798,7 @@ Contacts:
 
 - Store contacts locally in `localStorage`.
 - A contact can be a ProofOfWork address or a confirmed `user@proofofwork.me` ID resolved to its receive address.
+- An address typed in capital letters is kept in small letters. Two stored entries of one address in both spellings become one when the list is read: the newer one stays, and keeps the older one's name if it has none of its own.
 - Pending IDs should not be saved as routable contacts.
 - Confirmed registry rows can expose an `Add Contact` action next to `View TX`.
 - Compose should offer saved contacts as suggestions.
@@ -833,6 +834,10 @@ WORK attachment admission:
   Mail uses one `mailbatch1` attachment and one 546-proof registry payment for its full
   ordered recipient vector. An unavailable or active-but-unready Mail batch gate never
   falls back to legacy fees; verified inactive status permits legacy attachments.
+- A WORK amount the sender typed stays in the letter and in its saved draft,
+  also one that cannot be read or cannot be sent right now. Its field stays
+  visible and Send stays closed until the amount can go out or the sender sets
+  it to 0 or empties it. The composer never drops it by itself.
 - A positive WORK attachment fails closed while wallet authority or protocol
   admission is loading, unavailable, stale, paused, or inconsistent. The Send
   control stays disabled and the composer renders a visible status explaining

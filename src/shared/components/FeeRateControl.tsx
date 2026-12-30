@@ -1,7 +1,41 @@
-import { ReactNode } from "react";
-import { FEE_RATE_STEP } from "../feeRate";
+import { ReactNode, useState } from "react";
+import { FEE_RATE_RULE, feeRateFromText, typedFeeRate, usableFeeRate } from "../feeRate";
 
 export const FEE_RATE_PRESETS = [0.1, 0.5, 1, 2] as const;
+
+type FeeRateInputProps = {
+  feeRate: number;
+  setFeeRate: (value: number) => void;
+  disabled?: boolean;
+  inputValue?: string;
+  setInputValue?: (value: string) => void;
+};
+
+export function FeeRateInput({ feeRate, setFeeRate, disabled, inputValue, setInputValue }: FeeRateInputProps) {
+  // "1." and "" stay on screen as typed for as long as they stand for the chosen rate.
+  const [typed, setTyped] = useState<string>();
+  const text = inputValue ??
+    (typed !== undefined && feeRateFromText(typed) === feeRate ? typed : String(feeRate));
+  return (
+    <input
+      autoComplete="off"
+      disabled={disabled}
+      inputMode="decimal"
+      onChange={(event) => {
+        const next = typedFeeRate(event.currentTarget);
+        if (setInputValue) return setInputValue(next);
+        setTyped(next);
+        setFeeRate(feeRateFromText(next));
+      }}
+      ref={(field) => {
+        // A form with a rate nobody can use is not sent. Forms that keep the text say why themselves.
+        if (inputValue === undefined) field?.setCustomValidity(usableFeeRate(feeRate) ? "" : FEE_RATE_RULE);
+      }}
+      type="text"
+      value={text}
+    />
+  );
+}
 
 export function FeeRateControl({
   feeRate,
@@ -12,29 +46,22 @@ export function FeeRateControl({
   disabled = false,
   inputValue,
   setInputValue,
-}: {
-  feeRate: number;
-  setFeeRate: (value: number) => void;
+}: FeeRateInputProps & {
   sidecar?: ReactNode;
   label?: string;
   presetsLabel?: string;
-  disabled?: boolean;
-  inputValue?: string;
-  setInputValue?: (value: string) => void;
 }) {
   return (
     <div className="fee-control">
       <div className={sidecar ? "fee-control-grid" : undefined}>
         <label>
           {label}
-          <input
-            min={0.1}
+          <FeeRateInput
             disabled={disabled}
-            inputMode="decimal"
-            onChange={(event) => setInputValue ? setInputValue(event.target.value) : setFeeRate(Number(event.target.value))}
-            step={FEE_RATE_STEP}
-            type={inputValue === undefined ? "number" : "text"}
-            value={inputValue ?? feeRate}
+            feeRate={feeRate}
+            inputValue={inputValue}
+            setFeeRate={setFeeRate}
+            setInputValue={setInputValue}
           />
         </label>
         {sidecar}

@@ -79,7 +79,16 @@ async function install(page, options = {}) {
           json: { error: "Snapshot expired", details: { code: "AMO_BROWSE_VERSION_EXPIRED" } } }); }
         if (state.pageFailure) return route.fulfill({ status: 503, json: { error: "Page unavailable" } });
       }
-      try { return route.fulfill({ json: await respond(url) }); }
+      if (options.twoBookApi && url.searchParams.get("unitFaceProofs") === "2500000") {
+        return route.fulfill({ status: 400, json: { ok: false, error: "Invalid AMO browse scope, filter, sort or page size.",
+          details: { code: "AMO_BROWSE_REQUEST_INVALID" } } });
+      }
+      try {
+        const json = await respond(url);
+        if (!options.twoBookApi) return route.fulfill({ json });
+        const { 2500000: _newest, ...workFaceCounts } = json.book.workFaceCounts;
+        return route.fulfill({ json: { ...json, book: { ...json.book, workFaceCounts } } });
+      }
       catch (error) { return route.fulfill({ status: error.statusCode ?? 500, json: { error: error.message, details: error.details } }); }
     }
     if (url.pathname === "/api/v1/prices/btc-usd") {
@@ -206,6 +215,113 @@ for (const route of ["/?marketplace=1", "/?folder=marketplace"]) {
   });
 }
 
+function oneListingPerBook(state) {
+  const [small, ...rest] = state.source.token.listings;
+  const books = [[25000, small], ...[250000, 2500000].map((face, index) => {
+    const listingId = txid(90010 + index);
+    return [face, { ...small, listingId, txid: listingId, priceSats: face, amountSubatoms: `749030366${"0".repeat(index + 1)}`,
+      amount: `0.${`749030366${"0".repeat(index + 1)}`.padStart(16, "0")}`, sealTxid: rest[index].listingId,
+      saleAuthorization: { ...small.saleAuthorization, unitFaceProofs: face, anchorTxid: listingId } }];
+  })];
+  state.source.token.listings = books.map(([, listing]) => listing);
+  return Object.fromEntries(books.map(([face, listing]) => [face, listing.listingId]));
+}
+
+for (const [route, width, theme] of [["/?marketplace=1", 320, "light"], ["/?folder=marketplace", 360, "dark"],
+  ["/?marketplace=1", 430, "dark"], ["/?folder=marketplace", 1366, "light"]]) {
+  test(`WORK 2,500,000-proof tab opens only its own book and stays contained ${route} ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await page.emulateMedia({ colorScheme: theme });
+    const state = await install(page);
+    const ids = oneListingPerBook(state);
+    await page.goto(`${route}&asset=${WORK}`, { waitUntil: "domcontentloaded" });
+    const book = page.locator("#credit-market-book");
+    const tabs = book.getByRole("tablist", { name: "WORK AMO unit size" }).getByRole("tab");
+    const rows = book.locator(".token-market-grid .token-market-row");
+    await expect(rows).toHaveCount(1);
+    await expect(tabs).toHaveText(["25,000 proofs1", "250,000 proofs1", "2,500,000 proofs1"]);
+    const admission = page.locator(".work-amo-quote-control");
+    for (const [index, face] of [[2, "2500000"], [1, "250000"], [0, "25000"], [2, "2500000"]]) {
+      await tabs.nth(index).click();
+      await expect(tabs.nth(index)).toHaveAttribute("aria-selected", "true");
+      await expect(rows).toHaveCount(1);
+      await expect(rows.getByRole("link", { name: "Listing TX", exact: true })).toHaveAttribute("href", new RegExp(ids[face] + "$", "u"));
+      expect(pageReads(state).at(-1).searchParams.get("unitFaceProofs")).toBe(face);
+      await expect(admission).toContainText(`${Number(face).toLocaleString("en-US")}-proof listing admission`);
+      // The browse copy closes write flags on purpose; it is not evidence that a book is closed.
+      await expect(admission).not.toContainText("Temporarily unavailable");
+      if (face !== "25000") await expect(admission).toContainText("Checked when a listing is signed");
+    }
+    const layout = await tabs.evaluateAll(elements => elements.map(tab => {
+      const { left, right, height } = tab.getBoundingClientRect();
+      return { left, right, height, clipped: [tab, ...tab.children].some(node => node.scrollWidth > node.clientWidth + 1 && node.clientWidth > 0) };
+    }));
+    for (const tab of layout) {
+      expect(tab.left).toBeGreaterThanOrEqual(0);
+      expect(tab.right).toBeLessThanOrEqual(width);
+      expect(tab.height).toBeGreaterThanOrEqual(44);
+      expect(tab.clipped).toBe(false);
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+    expect(strictListingReads(state)).toHaveLength(0);
+  });
+}
+
+for (const [route, width] of [["/?marketplace=1", 320], ["/?folder=marketplace", 1366]]) {
+  test(`WORK books keep working against an API that counts only two of them ${route} ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    const state = await install(page, { twoBookApi: true });
+    const ids = oneListingPerBook(state);
+    await page.goto(`${route}&asset=${WORK}`, { waitUntil: "domcontentloaded" });
+    await expect(verification(page)).toHaveAttribute("data-state", "last-verified");
+    const book = page.locator("#credit-market-book");
+    const tabs = book.getByRole("tablist", { name: "WORK AMO unit size" }).getByRole("tab");
+    const rows = book.locator(".token-market-grid .token-market-row");
+    const shows = async face => {
+      await expect(rows).toHaveCount(1);
+      await expect(rows.getByRole("link", { name: "Listing TX", exact: true })).toHaveAttribute("href", new RegExp(ids[face] + "$", "u"));
+    };
+    await shows(25000);
+    await expect(tabs).toHaveText(["25,000 proofs1", "250,000 proofs1", "2,500,000 proofsNot available yet"]);
+    await expect(tabs.nth(2)).toBeDisabled();
+    await tabs.nth(1).click();
+    await shows(250000);
+    // Arrow keys pass over the book this API does not know.
+    await tabs.nth(1).press("ArrowRight");
+    await expect(tabs.nth(0)).toBeFocused();
+    await shows(25000);
+    expect(pageReads(state).map(url => url.searchParams.get("unitFaceProofs"))).not.toContain("2500000");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+  });
+}
+
+for (const route of ["/?marketplace=1", "/?folder=marketplace"]) {
+  test(`an API rolled back to two WORK books returns an open third tab to the first book ${route}`, async ({ page }) => {
+    const options = {};
+    const state = await install(page, options);
+    const ids = oneListingPerBook(state);
+    await page.goto(`${route}&asset=${WORK}`, { waitUntil: "domcontentloaded" });
+    const surface = page.locator(route.includes("folder=") ? ".marketplace-workspace" : ".marketplace-app");
+    const tabs = surface.getByRole("tablist", { name: "WORK AMO unit size" }).getByRole("tab");
+    const listing = surface.locator(".token-market-grid .token-market-row").getByRole("link", { name: "Listing TX", exact: true });
+    const serve = async (twoBookApi, snapshotId) => {
+      options.twoBookApi = twoBookApi;
+      state.source.snapshotId = snapshotId;
+      await surface.getByRole("button", { name: "Refresh", exact: true }).first().click();
+    };
+    await tabs.nth(2).click();
+    await expect(listing).toHaveAttribute("href", new RegExp(ids[2500000] + "$", "u"));
+    const reads = pageReads(state).length;
+    await serve(true, "amo-browse-rolled-back");
+    await expect(tabs.nth(2)).toBeDisabled();
+    await expect(tabs.nth(0)).toHaveAttribute("aria-selected", "true");
+    await expect(listing).toHaveAttribute("href", new RegExp(ids[25000] + "$", "u"));
+    expect(pageReads(state).slice(reads).map(url => url.searchParams.get("unitFaceProofs"))).not.toContain("2500000");
+    await serve(false, "amo-browse-forward-again");
+    await expect(tabs.nth(2)).toBeEnabled();
+  });
+}
+
 test("AMO cold startup retries warming without waiting for the normal minute cycle", async ({ page }) => {
   const state = await install(page, { warm: true });
   await page.goto("/?marketplace=1", { waitUntil: "domcontentloaded" });
@@ -271,6 +387,35 @@ for (const route of ["/?marketplace=1", "/?folder=marketplace"]) {
 }
 
 
+function sellBonds(state, terms = {}) {
+  const ticker = "POWB", asset = BROWSE_ASSETS.powb;
+  state.source.token.tokens.push({ ...state.source.token.tokens[0], ticker, tokenId: asset, txid: asset,
+    decimals: 0, unitScale: "1", precisionModel: undefined, amountStorageModel: undefined,
+    confirmedSupply: "1000", confirmedSupplySubatoms: undefined, maxSupplySubatoms: undefined,
+    mintAmount: 1, mintAmountSubatoms: undefined, mintPriceSats: 1 });
+  state.source.token.listings = state.source.token.listings.map(listing => ({ ...listing,
+    ticker, tokenId: asset, amount: 1, amountAtoms: "1", amountSubatoms: undefined, decimals: 0,
+    unitScale: "1", precisionModel: undefined, amountStorageModel: undefined, priceSats: 2,
+    saleAuthorization: { ...listing.saleAuthorization, version: "pwt-sale-v3", ticker, tokenId: asset, ...terms },
+  }));
+}
+
+test("A credit listing that ends within a day is closed to buyers", async ({ page }) => {
+  await page.addInitScript(() => {
+    const buyer = "bc1q6s0w2tn2wh6pew9rjvkdmrem3stls7x0lgg7cq";
+    window.bondWalletCalls = [];
+    window.unisat = { getAccounts: async () => [buyer], requestAccounts: async () => [buyer], getNetwork: async () => "livenet",
+      on() {}, removeListener() {}, signPsbt: async () => { window.bondWalletCalls.push("signPsbt"); throw new Error("Unexpected signature"); } };
+  });
+  const state = await install(page);
+  sellBonds(state, { expiresAt: new Date(Date.now() + 23 * 60 * 60 * 1000).toISOString() });
+  await page.goto(`/?folder=marketplace&asset=${BROWSE_ASSETS.powb}`, { waitUntil: "domcontentloaded" });
+  await page.locator(".token-market-row").first().getByRole("button", { name: "Buy", exact: true }).click();
+  await expect(page.locator(".app-status-row").first()).toContainText(/This listing ends .+\. Buying stops a day before that/u);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(await page.evaluate(() => window.bondWalletCalls)).toEqual([]);
+});
+
 for (const [ticker, asset, route] of [["WORK", WORK, "/?marketplace=1"], ["POWB", BROWSE_ASSETS.powb, "/?folder=marketplace"]]) {
   test(`AMO ${ticker} retains rows but withholds references until the matching snapshot page arrives`, async ({ page }) => {
     const state = await install(page);
@@ -288,17 +433,7 @@ for (const [ticker, asset, route] of [["WORK", WORK, "/?marketplace=1"], ["POWB"
           listingNetworkValueAfterQ8: "698129253763347407892080965", unitAmountSubatoms: "752009741",
           unitFaceProofs: 25000, unitMinimumPriceSats: "25000", unitPriceSats: "25000" },
       }));
-    } else {
-      state.source.token.tokens.push({ ...state.source.token.tokens[0], ticker, tokenId: asset, txid: asset,
-        decimals: 0, unitScale: "1", precisionModel: undefined, amountStorageModel: undefined,
-        confirmedSupply: "1000", confirmedSupplySubatoms: undefined, maxSupplySubatoms: undefined,
-        mintAmount: 1, mintAmountSubatoms: undefined, mintPriceSats: 1 });
-      state.source.token.listings = state.source.token.listings.map(listing => ({ ...listing,
-        ticker, tokenId: asset, amount: 1, amountAtoms: "1", amountSubatoms: undefined, decimals: 0,
-        unitScale: "1", precisionModel: undefined, amountStorageModel: undefined, priceSats: 2,
-        saleAuthorization: { ...listing.saleAuthorization, version: "pwt-sale-v3", ticker, tokenId: asset },
-      }));
-    }
+    } else sellBonds(state);
     await page.goto(`${route}&asset=${asset}`, { waitUntil: "domcontentloaded" });
     const surface = page.locator(route.includes("folder=") ? ".marketplace-workspace" : ".marketplace-app");
     const book = page.locator(".token-market-card").filter({ has: page.getByRole("heading", {

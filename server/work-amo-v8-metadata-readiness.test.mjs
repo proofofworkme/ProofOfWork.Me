@@ -3,6 +3,19 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
+import {
+  expandedLiquidityReadiness, normalizeExpandedLiquidityPins,
+} from "./work-amo-expanded-liquidity.mjs";
+import {
+  EXPANDED_LIQUIDITY_V2_MODEL, expandedLiquidityV2DeclarationRecord, expandedLiquidityV2FirstHeight,
+  expandedLiquidityV2ForReplay, expandedLiquidityV2Readiness, normalizeExpandedLiquidityV2Pins,
+  verifyExpandedLiquidityV2Declaration,
+} from "./work-amo-expanded-liquidity-v2.mjs";
+import { WORK_AMO_V5_DECLARATION_AUTHORITY_SCRIPT_PUBKEY } from "./work-amo-v5.mjs";
+import { WORK_AMO_V8_ALLOWED_FACE_PROOFS } from "./work-amo-v8.mjs";
+import {
+  WORK_AMO_LIQUIDITY_TIERS, WORK_AMO_LISTING_REGISTRY_SCRIPT, workAmoLiquidityTier,
+} from "../src/shared/protocol/workAmoExpandedLiquidity.mjs";
 
 const apiSource = readFileSync(
   process.env.POW_METADATA_TEST_API_SOURCE ?? new URL("./proof-api.mjs", import.meta.url),
@@ -124,7 +137,7 @@ function readiness(overrides = {}) {
 
 function harness(options = {}) {
   const state = { now: NOW, ...options };
-  const calls = { reads: [], probes: 0, identities: 0, keys: 0, snapshots: 0, discovery: [], errors: [], logs: [] };
+  const calls = { reads: [], probes: 0, identities: 0, keys: 0, snapshots: 0, discovery: [], errors: [], logs: [], tiers: 0 };
   const stableReadiness = readiness();
   // Only I/O and protocol-module boundaries are fixtures. The tested metadata,
   // final sweep, probe keys, pending membership/expiry and single-flight are real.
@@ -153,8 +166,17 @@ function harness(options = {}) {
       return { checked: true, declaration: state.noDeclaration ? null : DECLARATION };
     },
     canonicalWorkMarketOracleNetworkValueQ8: () => "123",
-    expandedLiquidityMetadata: async () => ({ listingWritesEnabled: false }),
-    workAmoV8Estimates: () => ({}),
+    WORK_AMO_LIQUIDITY_TIERS,
+    WORK_AMO_V8_ALLOWED_FACE_PROOFS,
+    expandedLiquidityMetadata: async (_network, _height, _hash, _ready, faces) => {
+      calls.tiers += 1;
+      calls.faces = faces;
+      return Object.fromEntries(WORK_AMO_LIQUIDITY_TIERS.map(({ statusKey, unitFaceProofs }) =>
+        [statusKey, faces?.includes(unitFaceProofs) === false ? undefined
+          : { listingWritesEnabled: state.openTiers?.includes(statusKey) === true, read: true }]));
+    },
+    workAmoV8Estimates: (_networkValue, faces = WORK_AMO_V8_ALLOWED_FACE_PROOFS) =>
+      Object.fromEntries(faces.map((face) => [face, { unitFaceProofs: face }])),
     workAmoV8PersistentDeclarationEvidence: () => null,
     workAmoV8StatusFromEvidence: ({ evidence, indexedThroughBlock, precisionMigrationReady }) => ({
       activation: {},
@@ -661,4 +683,323 @@ test("a forced gate read repeats its whole sweep once after an epoch refusal, an
   assert.equal(moved.calls.reads.length, 2);
   assert.equal(moved.diagnostic(movedResult).sweep, "tip-or-worker-changed-during-read");
   assert.equal(moved.diagnostic(movedResult).attempts, 2);
+});
+
+test("each larger estimate is released by its own gate and no other", async () => {
+  const keys = WORK_AMO_LIQUIDITY_TIERS.map(({ statusKey }) => statusKey);
+  for (const openTiers of [[], ...keys.map((key) => [key]), keys]) {
+    const result = await harness({ openTiers }).run();
+    for (const { statusKey, unitFaceProofs } of WORK_AMO_LIQUIDITY_TIERS) {
+      const open = openTiers.includes(statusKey);
+      assert.equal(result[statusKey].listingWritesEnabled, open, `${openTiers}: ${statusKey}`);
+      assert.equal(Object.hasOwn(result.estimates, unitFaceProofs), open, `${openTiers}: ${unitFaceProofs}`);
+    }
+    assert.ok(result.estimates[25_000]);
+  }
+});
+
+test("a status read without the larger sizes is never handed to a caller that needs them", { timeout: 2000 }, async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const openTiers = WORK_AMO_LIQUIDITY_TIERS.map(({ statusKey }) => statusKey);
+  const h = harness({ openTiers, onRead: async (entry, _state, stable) => {
+    if (entry.number > 4) await gate;
+    return stable;
+  } });
+  const calls = [false, true, false, true].map((includeExpandedLiquidity) => h.run({ includeExpandedLiquidity }));
+  for (let turn = 0; turn < 200 && h.calls.reads.length < 6; turn += 1) await new Promise(setImmediate);
+  assert.equal(h.flights(), 2, "one shared read for each kind of caller");
+  release();
+  const [without, needs, withoutToo, needsToo] = await Promise.all(calls);
+  assert.equal(h.calls.tiers, 1);
+  assert.equal(h.flights(), 0);
+  for (const result of [needs, needsToo]) {
+    for (const key of openTiers) assert.equal(result[key].read, true, key);
+  }
+  for (const result of [without, withoutToo, await h.run({ force: true, includeExpandedLiquidity: false })]) {
+    assert.equal(result.ready, true);
+    assert.deepEqual(Object.keys(result.estimates), ["25000"]);
+    assert.equal(result.expandedLiquidity.reasonCode, "work-amo-expanded-liquidity-base-unavailable");
+    assert.equal(result.expandedLiquidityV2.reasonCode, "work-amo-expanded-liquidity-v2-base-unavailable");
+    for (const key of openTiers) assert.equal(result[key].listingWritesEnabled, false, key);
+  }
+});
+
+const pair = (value) => value.repeat(32);
+const TIP = { blockHash: pair("a1"), height: 1_000 };
+const tierPins = (normalize, txid) => normalize({
+  txid: pair(txid), blockHeight: 800, blockHash: pair(`${txid[0]}0`), blockTransactionIndex: 1, protocolVout: 1,
+  recordOrdinal: 0, registryPaymentVout: 0, firstEligibleBlockOffset: 144, firstEligibleTransactionIndex: 0,
+});
+const pins = tierPins(normalizeExpandedLiquidityPins, "11");
+const pinsV2 = tierPins(normalizeExpandedLiquidityV2Pins, "22");
+
+// The real readiness of both larger sizes, on fixture reads. The time limits
+// run out only when a test says so.
+function tierHarness(options = {}) {
+  const calls = [];
+  const timers = [];
+  const state = {
+    env: {
+      WORK_AMO_EXPANDED_LIQUIDITY_DECLARATION: JSON.stringify(pins), WORK_AMO_EXPANDED_LIQUIDITY_WRITES_ENABLED: "1",
+      WORK_AMO_TIER_2500000_DECLARATION: JSON.stringify(pinsV2), WORK_AMO_TIER_2500000_WRITES_ENABLED: "1",
+    },
+    ...options,
+  };
+  const context = vm.createContext({
+    EXPANDED_LIQUIDITY_V2_MODEL, HEALTH_CHECK_TIMEOUT_MS: 10_000, expandedLiquidityV2BoundaryInFlight: new Map(),
+    clearTimeout() {}, setTimeout: (callback, ms) => { timers.push({ callback, ms }); },
+    console: { error() {} }, errorSummary: (error) => error?.message ?? String(error),
+    exactCoreTipFromBlockchainInfo: (value) => value, process: state,
+    expandedLiquidityReadiness, expandedLiquidityV2Readiness,
+    normalizeExpandedLiquidityPins, normalizeExpandedLiquidityV2Pins, verifyExpandedLiquidityV2Declaration, workAmoLiquidityTier,
+    expandedLiquidityReplayContext: async () => state.first ? state.first() : pins,
+    bitcoinRpc: async (method, params) => {
+      calls.push(`${method}:${params.join()}`);
+      if (state.core?.[method]) return state.core[method](...params);
+      if (method === "getblockchaininfo") return TIP;
+      if (method === "getblock") return { ok: true, result: { hash: pinsV2.blockHash, height: 800, tx: ["", pinsV2.txid] } };
+      return { ok: true, result: { 800: pinsV2.blockHash, 944: pair("f1"), [TIP.height]: TIP.blockHash }[params[0]] };
+    },
+    fetchTransactionFromBitcoinRpc: async (txid, network, read) => {
+      calls.push(`transaction:${txid}`);
+      state.transactionRead = { network, ...read };
+      return state.transaction ? state.transaction() : declarationTransaction();
+    },
+    proofIndexCanonicalTransactionPositionsPayload: async (network, txids) => {
+      calls.push(`position:${network}:${txids}`);
+      return state.positions ? state.positions()
+        : [{ blockHash: pinsV2.blockHash, blockHeight: 800, blockIndex: 1, txid: pinsV2.txid }];
+    },
+    proofIndexWorkAmoBlockTransition: async (network, blockHeight, blockHash) => {
+      calls.push(`transition:${blockHeight}`);
+      if (state.transition) await state.transition(blockHeight, calls);
+      return { payload: { blockAtomic: true, blockHash, blockHeight, complete: true, expandedLiquidity: pins,
+        expandedLiquidityV2: pinsV2, feeOnce: true, invalidZero: true, network,
+        transitionChainCommitment: { model: "canonical-work-amo-raw-transition-chain-sha256-v1", sha256: pair("de") } } };
+    },
+    proofIndexWorkAmoExpandedLiquiditySchemaReady: async () => { calls.push("schema"); return state.schema?.() ?? true; },
+    proofIndexWorkAmoExpandedLiquidityV2SchemaReady: async () => { calls.push("schema-v2"); return state.schemaV2?.() ?? true; },
+  });
+  vm.runInContext([
+    "payloadWithFallbackAfterMs", "configuredExpandedLiquidityDeclaration", "configuredExpandedLiquidityV2Declaration",
+    "workAmoV8MetadataSingleFlight", "expandedLiquidityV2Boundary", "sharedExpandedLiquidityV2Boundary", "expandedLiquidityMetadata",
+  ].map(sourceFunction).join("\n\n"), context, { timeout: 1000 });
+  return {
+    boundary: (height = TIP.height, blockHash = TIP.blockHash) =>
+      context.expandedLiquidityV2Boundary("livenet", pinsV2, height, blockHash),
+    calls,
+    state,
+    status: () => context.expandedLiquidityMetadata("livenet", TIP.height, TIP.blockHash, true),
+    shared: (height, blockHash) => context.sharedExpandedLiquidityV2Boundary("livenet", pinsV2, height, blockHash),
+    admission: (...faces) => context.expandedLiquidityMetadata("livenet", TIP.height, TIP.blockHash, true, faces),
+    timers,
+    statusAtLimit: async () => {
+      const answer = context.expandedLiquidityMetadata("livenet", TIP.height, TIP.blockHash, true);
+      await new Promise(setImmediate);
+      assert.deepEqual(timers.slice(0, 2).map(({ ms }) => ms), [10_000, 10_000], "both limits run side by side");
+      for (const { callback } of timers) callback();
+      return answer;
+    },
+  };
+}
+
+function declarationTransaction() {
+  const record = Buffer.from(expandedLiquidityV2DeclarationRecord(pinsV2), "utf8");
+  return {
+    status: { block_hash: pinsV2.blockHash, confirmed: true },
+    txid: pinsV2.txid,
+    vin: [{ prevout: { scriptpubkey: WORK_AMO_V5_DECLARATION_AUTHORITY_SCRIPT_PUBKEY } }],
+    vout: [
+      { scriptpubkey: WORK_AMO_LISTING_REGISTRY_SCRIPT, value: 546 },
+      { scriptpubkey: Buffer.concat([Buffer.from([0x6a, 0x4d, record.length & 255, record.length >> 8]), record]).toString("hex"),
+        value: 0 },
+    ],
+  };
+}
+
+const down = () => { throw new Error("fixture is down"); };
+const hang = () => new Promise(() => {});
+
+test("a larger size that fails or hangs never changes the other size's answer", async () => {
+  const healthy = await tierHarness().status();
+  for (const key of ["expandedLiquidity", "expandedLiquidityV2"]) {
+    assert.equal(healthy[key].listingWritesEnabled, true, key);
+    assert.equal(healthy[key].reasonCode, "", key);
+  }
+  for (const [name, options, broken, reasonCode] of [
+    ["first schema down", { schema: down }, "expandedLiquidity", "work-amo-expanded-liquidity-readiness-unavailable"],
+    ["first schema hangs", { schema: hang }, "expandedLiquidity", "work-amo-expanded-liquidity-declaration-unavailable"],
+    ["first declaration hangs", { first: hang }, "expandedLiquidity", "work-amo-expanded-liquidity-declaration-unavailable"],
+    ["second schema down", { schemaV2: down }, "expandedLiquidityV2", "work-amo-expanded-liquidity-v2-readiness-unavailable"],
+    ["second schema hangs", { schemaV2: hang }, "expandedLiquidityV2", "work-amo-expanded-liquidity-v2-readiness-unavailable"],
+    ["second declaration hangs", { positions: hang }, "expandedLiquidityV2", "work-amo-expanded-liquidity-v2-readiness-unavailable"],
+    ["second declaration down", { positions: down }, "expandedLiquidityV2", "work-amo-expanded-liquidity-v2-declaration-unavailable"],
+  ]) {
+    const answer = await tierHarness(options).statusAtLimit();
+    const other = broken === "expandedLiquidity" ? "expandedLiquidityV2" : "expandedLiquidity";
+    assert.equal(answer[broken].listingWritesEnabled, false, name);
+    assert.equal(answer[broken].reasonCode, reasonCode, name);
+    assert.equal(JSON.stringify(answer[other]), JSON.stringify(healthy[other]), name);
+  }
+  const neither = await tierHarness({ schema: hang, schemaV2: hang }).statusAtLimit();
+  for (const key of ["expandedLiquidity", "expandedLiquidityV2"]) assert.equal(neither[key].listingWritesEnabled, false, key);
+});
+
+test("a hanging second size holds a status up for 2.5 seconds at most, and a slow first size costs it nothing", { timeout: 10_000 }, async () => {
+  for (const options of [{ schemaV2: hang }, { positions: hang }]) {
+    const h = tierHarness(options);
+    const answer = h.status();
+    await new Promise(setImmediate);
+    assert.deepEqual(h.timers.map(({ ms }) => ms), [10_000, 10_000, 2_500]);
+    h.timers[2].callback();
+    const { expandedLiquidity, expandedLiquidityV2 } = await answer;
+    assert.equal(expandedLiquidity.listingWritesEnabled, true);
+    assert.equal(expandedLiquidityV2.reasonCode, "work-amo-expanded-liquidity-v2-readiness-unavailable");
+    assert.equal(expandedLiquidityV2.listingWritesEnabled, false);
+  }
+  let release;
+  const h = tierHarness({ schema: () => new Promise((resolve) => { release = () => resolve(true); }) });
+  const answer = h.status();
+  await new Promise(setImmediate);
+  assert.deepEqual(h.timers.map(({ ms }) => ms), [10_000, 10_000], "the shorter limit starts only with the first answer");
+  release();
+  for (const status of Object.values(await answer)) assert.equal(status.listingWritesEnabled, true);
+});
+
+test("status reads of one tip share one read of the second declaration, and a List reads for itself", { timeout: 10_000 }, async () => {
+  const reads = [];
+  const h = tierHarness({ positions: () => new Promise((resolve, reject) => {
+    reads.push({ reject, resolve: () => resolve([{ blockHash: pinsV2.blockHash, blockHeight: 800, blockIndex: 1, txid: pinsV2.txid }]) });
+  }) });
+  const begun = async (count) => {
+    await new Promise(setImmediate);
+    assert.equal(reads.length, count);
+  };
+  const unproved = "work-amo-expanded-liquidity-v2-declaration-unavailable";
+  const together = [h.status(), h.status()];
+  await begun(1);
+  // While that read is stuck a List still goes out, and one whose own read fails is refused alone.
+  const lists = [h.admission(2_500_000), h.admission(2_500_000)];
+  await begun(3);
+  reads[1].resolve();
+  assert.equal((await lists[0]).expandedLiquidityV2.listingWritesEnabled, true);
+  reads[2].reject(new Error("fixture is down"));
+  assert.equal((await lists[1]).expandedLiquidityV2.reasonCode, unproved);
+  // A failed read answers everyone who shares it and is not kept.
+  reads[0].reject(new Error("fixture is down"));
+  for (const answer of await Promise.all(together)) assert.equal(answer.expandedLiquidityV2.reasonCode, unproved);
+  const again = h.status();
+  await begun(4);
+  reads[3].resolve();
+  assert.equal((await again).expandedLiquidityV2.listingWritesEnabled, true);
+  // Another tip is another question.
+  for (const tip of [[TIP.height, TIP.blockHash], [TIP.height, pair("99")], [TIP.height - 1, TIP.blockHash]]) h.shared(...tip);
+  await begun(7);
+});
+
+test("a broadcast reads, and waits for, only the size it lists", { timeout: 10_000 }, async () => {
+  const own = (call) => call === "schema-v2" || call.includes(pinsV2.txid) ? "second" : call === "schema" ? "first" : "";
+  for (const [face, key, options, size] of [
+    [250_000, "expandedLiquidity", { positions: hang, schemaV2: hang }, "first"],
+    [2_500_000, "expandedLiquidityV2", { first: hang, schema: hang }, "second"],
+  ]) {
+    const h = tierHarness(options);
+    const answer = await h.admission(face);
+    assert.deepEqual(Object.keys(answer).filter((name) => answer[name]), [key]);
+    assert.equal(answer[key].listingWritesEnabled, true);
+    assert.deepEqual([...new Set(h.calls.map(own).filter(Boolean))], [size]);
+    assert.deepEqual(h.timers.map(({ ms }) => ms), [10_000]);
+  }
+  assert.deepEqual({ ...await tierHarness().admission(500_000) }, { expandedLiquidity: undefined, expandedLiquidityV2: undefined });
+  assert.equal(Object.values(await tierHarness().admission(250_000, 2_500_000)).every((size) => size.listingWritesEnabled), true);
+
+  // The broadcast check passes its sizes on. A status that callers share answers for every size.
+  const h = harness({ openTiers: WORK_AMO_LIQUIDITY_TIERS.map(({ statusKey }) => statusKey) });
+  const forced = await h.run({ expandedFaces: [250_000], force: true });
+  assert.deepEqual([...h.calls.faces], [250_000]);
+  assert.equal(forced.expandedLiquidity.listingWritesEnabled, true);
+  assert.deepEqual([forced.expandedLiquidityV2.listingWritesEnabled, forced.expandedLiquidityV2.reasonCode],
+    [false, "work-amo-expanded-liquidity-v2-base-unavailable"]);
+  assert.deepEqual(Object.keys(forced.estimates), ["25000", "250000"]);
+  const shared = await h.run({ expandedFaces: [250_000] });
+  assert.equal(h.calls.faces, null);
+  assert.equal(shared.expandedLiquidityV2.listingWritesEnabled, true);
+});
+
+test("a tip read that failed for one size is read again for the other", async () => {
+  let failed = false;
+  const h = tierHarness({ transition: (blockHeight) => {
+    if (blockHeight !== TIP.height || failed) return;
+    failed = true;
+    down();
+  }, positions: async () => {
+    for (let turn = 0; turn < 200 && !failed; turn += 1) await new Promise(setImmediate);
+    return [{ blockHash: pinsV2.blockHash, blockHeight: 800, blockIndex: 1, txid: pinsV2.txid }];
+  } });
+  const answer = await h.status();
+  assert.equal(answer.expandedLiquidity.reasonCode, "work-amo-expanded-liquidity-readiness-unavailable");
+  assert.equal(answer.expandedLiquidityV2.listingWritesEnabled, true);
+  assert.equal(h.calls.filter((call) => call === `transition:${TIP.height}`).length, 2);
+});
+
+test("the second larger size reads nothing until its declaration is set", async () => {
+  for (const setting of [undefined, "", " ", "{", "{}"]) {
+    const h = tierHarness();
+    h.state.env.WORK_AMO_TIER_2500000_DECLARATION = setting;
+    const { expandedLiquidity, expandedLiquidityV2 } = await h.status();
+    assert.equal(expandedLiquidity.listingWritesEnabled, true);
+    assert.equal(expandedLiquidityV2.listingWritesEnabled, false);
+    assert.equal(expandedLiquidityV2.reasonCode, "work-amo-expanded-liquidity-v2-declaration-unavailable");
+    assert.deepEqual(h.calls.filter((call) => call.includes(pinsV2.txid) || call === "schema-v2"), []);
+  }
+  const switched = tierHarness();
+  switched.state.env.WORK_AMO_TIER_2500000_WRITES_ENABLED = "true";
+  const paused = await switched.status();
+  assert.equal(paused.expandedLiquidityV2.reasonCode, "work-amo-expanded-liquidity-v2-writes-paused");
+  assert.equal(paused.expandedLiquidity.listingWritesEnabled, true);
+});
+
+test("the second declaration is proved from the index and Core, ending at the block being decided", async () => {
+  const h = tierHarness();
+  assert.equal(JSON.stringify(await h.boundary()), JSON.stringify(pinsV2));
+  assert.deepEqual(h.calls, [
+    `position:livenet:${pinsV2.txid}`, `transaction:${pinsV2.txid}`,
+    `getblock:${pinsV2.blockHash},1`, "getblockhash:800", `getblockhash:${TIP.height}`,
+  ]);
+  assert.deepEqual({ ...h.state.transactionRead }, {
+    bypassCache: true, cacheResult: false, includeRawHex: true, network: "livenet", requireCanonicalPrevouts: true,
+  });
+
+  // Evidence that was read but does not prove the declaration.
+  for (const options of [
+    { positions: () => [] }, { positions: () => null },
+    { positions: () => [{ blockHash: pinsV2.blockHash, blockHeight: 800, blockIndex: 2, txid: pinsV2.txid }] },
+    { transaction: () => null },
+    { transaction: () => ({ ...declarationTransaction(), vin: [{ prevout: { scriptpubkey: "51" } }] }) },
+    { core: { getblockhash: () => ({ ok: true, result: pair("99") }) } },
+    { core: { getblock: () => ({ ok: true, result: null }) } },
+  ]) assert.equal(await tierHarness(options).boundary(), null);
+  assert.equal(await h.boundary(TIP.height, pair("99")), null, "the chain moved while it was read");
+});
+
+test("a failed read of the second declaration stops the block, says so and keeps its cause", async () => {
+  const readFailed = "work-amo-expanded-liquidity-v2-declaration-read-failed: ";
+  const cause = new Error("Bitcoin Core RPC timed out");
+  const failed = async () => ({ error: cause, ok: false });
+  const replay = (h) => expandedLiquidityV2ForReplay({
+    blockHeight: expandedLiquidityV2FirstHeight(pinsV2), configured: pinsV2, previousBlockHash: "",
+    priorTransition: { payload: {} }, readBoundary: () => h.boundary(944, pair("f1")),
+  });
+  assert.equal(JSON.stringify(await replay(tierHarness())), JSON.stringify(pinsV2));
+  for (const method of ["getblock", "getblockhash"]) {
+    await assert.rejects(replay(tierHarness({ core: { [method]: failed } })), (error) =>
+      error.message === `${readFailed}Bitcoin Core ${method}: ${cause.message}` && error.cause.cause === cause, method);
+  }
+  await assert.rejects(replay(tierHarness({ core: { getblock: async () => null } })),
+    { message: `${readFailed}Bitcoin Core getblock: not configured` });
+  for (const read of ["positions", "transaction"]) {
+    await assert.rejects(replay(tierHarness({ [read]: down })), { message: `${readFailed}fixture is down` }, read);
+  }
+  await assert.rejects(replay(tierHarness({ positions: () => [] })), /declaration-unverified/u);
 });

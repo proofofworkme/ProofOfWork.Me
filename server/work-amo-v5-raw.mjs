@@ -1,8 +1,9 @@
 import {
   WORK_AMO_EXPANDED_FACE_PROOFS, WORK_AMO_LIQUIDITY_FEE_SATS, WORK_AMO_LIQUIDITY_FEE_ADDRESS,
-  workAmoExpandedListFeeOutput,
+  WORK_AMO_TIER_2500000_FACE_PROOFS, workAmoExpandedListFeeOutput, workAmoTierListFeeOutputs,
 } from "../src/shared/protocol/workAmoExpandedLiquidity.mjs";
 import { expandedLiquidityPositionEligible, normalizeExpandedLiquidityPins } from "./work-amo-expanded-liquidity.mjs";
+import { expandedLiquidityV2PositionEligible, normalizeExpandedLiquidityV2Pins } from "./work-amo-expanded-liquidity-v2.mjs";
 import { createHash } from "node:crypto";
 import * as bitcoin from "bitcoinjs-lib";
 import { verifyCodeTransaction } from "../src/shared/protocol/codeRepository.mjs";
@@ -3742,11 +3743,16 @@ function evaluateWorkPwt(record, context, parsed) {
             parsed.saleAuthorization,
           );
     const authorization = staticValidation.authorization;
+    const tier2500000 = v7Authorization &&
+      authorization?.unitFaceProofs === WORK_AMO_TIER_2500000_FACE_PROOFS;
     const anchor = staticValidation.valid
       ? claimExactOutput(record, claimed, authorization.anchorVout)
       : null;
     if (
       !staticValidation.valid ||
+      // Until its first eligible position this face was simply not listable.
+      // Keep that exact outcome, so blocks sealed before it replay unchanged.
+      (tier2500000 && !expandedLiquidityV2PositionEligible(context.expandedLiquidityV2, record.position)) ||
       authorization.sellerAddress !== senderAddress ||
       authorization.anchorTxid ||
       authorization.anchorSignature ||
@@ -3785,6 +3791,23 @@ function evaluateWorkPwt(record, context, parsed) {
       stateDelta.economicOutputs.push({ address: WORK_AMO_LIQUIDITY_FEE_ADDRESS, vout: liquidityFeeVout,
         attributedSats: liquidity, outputSats: liquidity, role: "pwt-liquidity-fee" });
     }
+    let liquidityFees = null;
+    if (tier2500000) {
+      liquidityFees = workAmoTierListFeeOutputs(rawOutputs(record), {
+        unitFaceProofs: authorization.unitFaceProofs,
+        registryVout: registry.payment.registryPaymentVout, anchorVout: authorization.anchorVout,
+      });
+      if (!liquidityFees?.every(fee => claimExactOutput(record, claimed, fee.vout))) {
+        return invalidOutcome("work-amo-expanded-liquidity-v2-fee-invalid", parsed, "token-listing");
+      }
+      for (const { address, sats, vout } of liquidityFees) {
+        const liquidity = String(sats);
+        stateDelta.baseContributions.push({ field: "tokenMarketplaceFeeSats", value: liquidity });
+        stateDelta.creditFixedSats = (BigInt(stateDelta.creditFixedSats) + BigInt(liquidity)).toString();
+        stateDelta.economicOutputs.push({ address, vout, attributedSats: liquidity, outputSats: liquidity,
+          role: "pwt-liquidity-fee" });
+      }
+    }
     const hypothetical = applyEconomicDelta(
       context.economicState,
       stateDelta,
@@ -3793,6 +3816,7 @@ function evaluateWorkPwt(record, context, parsed) {
     const derivedTerms = v7Authorization
       ? deriveWorkAmoV8FrozenTerms(authorization, {
           expandedLiquidity: context.expandedLiquidity,
+          expandedLiquidityV2: context.expandedLiquidityV2,
           activationHeight:
             context.workAmoV8.activationHeight,
           listingBondContributionQ8:
@@ -3856,6 +3880,7 @@ function evaluateWorkPwt(record, context, parsed) {
     setWorkListing(workState, record.txid, listing);
     output = {
       ...(liquidityFeeVout !== null ? { liquidityFeeVout, liquidityFeeSats: WORK_AMO_LIQUIDITY_FEE_SATS } : {}),
+      ...(liquidityFees ? { liquidityFees } : {}),
       frozenTerms: derivedTerms.frozenTerms,
       listing,
       workAmoPricing: derivedTerms,
@@ -5542,6 +5567,7 @@ function replayWorkAmoV5RawBlockInternal({
   workAmoV6 = null,
   workAmoV8 = null,
   expandedLiquidity = null,
+  expandedLiquidityV2 = null,
   workBatchV1 = null,
   workMailBatchV1 = null,
   inceptionHMinusOneWitness = null,
@@ -5560,6 +5586,13 @@ function replayWorkAmoV5RawBlockInternal({
   const expandedContext = expandedPins && expandedLiquidityPositionEligible(expandedLiquidity, {
     blockHeight: expectedBlockHeight, blockHash: requiredBlockHash, blockTransactionIndex: Number.MAX_SAFE_INTEGER,
   }) ? expandedPins : null;
+  // Sealing a block without a declaration it was given would end the tier for good.
+  const expandedV2Context = expandedLiquidityV2 && normalizeExpandedLiquidityV2Pins(expandedLiquidityV2);
+  if (expandedLiquidityV2 && !expandedLiquidityV2PositionEligible(expandedLiquidityV2, {
+    blockHeight: expectedBlockHeight, blockHash: requiredBlockHash, blockTransactionIndex: Number.MAX_SAFE_INTEGER,
+  })) {
+    throw new TypeError("work-amo-expanded-liquidity-v2-context-invalid");
+  }
   const requiredPreviousBlockHash =
     normalizedTxid(expectedPreviousBlockHash);
   const requiredBlockHeight = exactSafeInteger(expectedBlockHeight, {
@@ -5793,6 +5826,7 @@ function replayWorkAmoV5RawBlockInternal({
       ? { workAmoV8: v7Replay.commitment }
       : {}),
     ...(expandedContext ? { expandedLiquidity: expandedContext } : {}),
+    ...(expandedV2Context ? { expandedLiquidityV2: expandedV2Context } : {}),
     ...(batchReplay.commitment
       ? { workBatchV1: batchReplay.commitment }
       : {}),
@@ -5826,6 +5860,7 @@ function replayWorkAmoV5RawBlockInternal({
           workAmoV6: v6Replay.evaluation,
           workAmoV8: v7Replay.evaluation,
           expandedLiquidity: expandedContext,
+          expandedLiquidityV2: expandedV2Context,
           workBatchV1: batchReplay.evaluation,
           workMailBatchV1: mailBatchReplay.evaluation,
           workAggregateRegistryGroupsByTxid,
@@ -6167,6 +6202,7 @@ function replayWorkAmoV5RawBlockInternal({
       ? { workAmoV8: v7Replay.commitment }
       : {}),
     ...(expandedContext ? { expandedLiquidity: expandedContext } : {}),
+    ...(expandedV2Context ? { expandedLiquidityV2: expandedV2Context } : {}),
     ...(batchReplay.commitment
       ? { workBatchV1: batchReplay.commitment }
       : {}),
@@ -6398,7 +6434,9 @@ export function projectWorkAmoV5RawEvents(
       );
       // The verified fee output is recorded on the opening event, not in
       // canonical listing state. Keep it on the row so later blocks carry it.
-      const openingFee = Number.isSafeInteger(projection.liquidityFeeVout)
+      const openingFee = Array.isArray(projection.liquidityFees)
+        ? { liquidityFees: structuredClone(projection.liquidityFees) }
+        : Number.isSafeInteger(projection.liquidityFeeVout)
         ? {
             liquidityFeeSats: projection.liquidityFeeSats,
             liquidityFeeVout: projection.liquidityFeeVout,

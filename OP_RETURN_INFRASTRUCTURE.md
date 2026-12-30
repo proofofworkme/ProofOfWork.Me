@@ -353,6 +353,96 @@ restored service health, released source provenance or release synchronization.
 
 
 
+## 2,500,000-proof AMO tier: built, not installed — 2026-12-30
+
+The owner asked for a third WORK AMO size and approved building it on a local
+branch. A 2,500,000-proof List pays 546 sats to the WORK registry, 54,600 to
+`15uuUe7ZUgHKxEKp2KSXTkSGJr6yoGNvhs` and 5,460 to
+`1GrrXUmBftWhGCF7XfVUQENY8Js6vUiueR`, and locks the 546-sat ticket. Its Seal
+pays 546 sats to the registry. The
+[standing rules](#second-added-face-2500000-proofs) hold the design, the order
+of the release and the rollback limits.
+
+Nothing in this record is live. No runtime, setting, database check,
+declaration, page or switch has changed on the node or the UI host, and nothing
+is signed. Each of those steps needs its own owner approval.
+
+What the branch proves without the node:
+
+- **Blocks sealed before the tier replay to the same bytes.** The previous
+  engine and this one gave identical results on 3,300 random blocks with the
+  tier closed, including refused Lists at the new face, unknown faces and 1,798
+  Mail records that share a List's transaction. Three fixed cases are pinned to
+  the previous engine's commitments in `scripts/check-work-amo-v5.mjs`.
+- **The fee rule holds for every payment shape tried.** On 2,100 random blocks
+  with the tier open, the engine agreed with a second statement of the rule
+  written without its code: 3,376 Lists accepted, 7,329 refused, and every
+  block's marketplace fee total exact.
+- **Confirmed rows of the live sizes are unchanged.** From their blocks, the
+  previous indexer and this one wrote the same rows, in every table, for the
+  same List, Seal, Buy and Delist of a 25,000- and a 250,000-proof listing on
+  PostgreSQL 16. With the tier open only the sealed block evidence differs. The
+  amounts of waiting 250,000-proof List and Seal rows change on purpose, as the
+  standing rules say.
+- **The database step is safe to repeat.** On PostgreSQL 16 a database with the
+  one-face check, one with the two-face check, a fresh one and a second
+  application all end with the same three-face text. The previous runtime
+  refuses that text, so the check is widened only after the API, the worker and
+  the summary builder run the new code.
+- **The page, the API and the engine agree on real transactions.** For each of
+  the three sizes, the List, Seal, Buy and Delist the page builds were signed
+  with a test key, passed the API's broadcast check and replayed as valid. Ten
+  changed fee pairs, such as one amount short by a single sat, one missing or
+  the two exchanged, were refused by both.
+- **One listing runs through the real programs.**
+  `scripts/check-work-amo-tier-lifecycle.test.mjs` starts the real API and
+  indexer on a private PostgreSQL 16 and takes Lists of all three sizes from
+  their blocks to the Log, the book and the value totals. The 2,500,000 List is
+  stored once at 60,606 sats, its terms and fees stay the same through Seal, Buy
+  and Delist, and the 25,000 and 250,000 rows are byte for byte what they are
+  without it. With the two-size database check still in place, the first
+  2,500,000 row stops the indexer at its block and leaves nothing behind: that is
+  why the check is widened before the tier opens.
+
+The owner proved control of `15uuUe7ZUgHKxEKp2KSXTkSGJr6yoGNvhs` with a signed
+message on 2026-12-30. Two separate verifiers accepted it, and the same key owns
+the script a 2,500,000 List pays. The address had no on-chain history on
+2026-12-29, and a confirmed declaration fixes it for good.
+
+The liquidity site belongs to the same UI release. It was built from this source
+as its own site and opened in desktop Chrome on a local computer, with nothing
+published. It showed all three buy-back addresses with their fills, and the next
+listing of both older books, in a window 1,366 pixels wide and in one 390 pixels
+wide. The older books and the addresses used the live API's answers; the third
+book was an empty stand-in. No phone was used.
+
+The same UI release also carries smaller fixes. Every form that pays an address
+or writes one into a record turns one typed in capital letters into small
+letters; the rule is in [the README](README.md#shared-product-interface). An ID
+is bought only for the wallet that pays. A bond with WORK attached can be created
+on its own page. A letter and its draft keep a typed WORK amount until it goes
+out or the sender sets it to 0. A sale price is a whole number of at least 1
+proof. A miner fee field reads a decimal comma as a point, and a fee nobody can
+use is refused before anything is signed. A listing with an end closes to buyers
+a day before it. The Liquidity page skips a closed listing, and one reserved for
+another buyer. None of them changes how the API or the indexer read a record.
+
+Not proven by any test here, to be checked before or during the release:
+
+- whether each supported wallet extension signs a List with both liquidity
+  payments and shows their addresses. The tests signed with a test key;
+- the node itself. The tools ran against a pretend machine and a PostgreSQL 16
+  copy of the tables, never against systemd, the live composed runtime or the
+  production database. How long the API needs for its first answer there, how
+  long the check change holds the table and when the first summary is published
+  afterwards are therefore unknown;
+- whether someone has already confirmed a 2,500,000-proof List. It stays refused
+  either way;
+- a reorganization that removes the declaration's own block after its pins are
+  set. The runbook waits for six confirmations before it derives them;
+- the site in the hands of a person with a funded wallet. The first real List is
+  watched until its block is indexed.
+
 ## 250,000-proof AMO UI tooling successor — 2026-11-27
 
 Completed-cycle tooling verification authenticates the exact sealed revision 345
@@ -5459,7 +5549,9 @@ other path and starts neither the marketplace browse poller nor the DNS
 warm-up loop. Its drop-in directory holds a symlink to every drop-in of
 `proofofwork-api.service.d/`, so both processes share one environment, and
 `deploy/proofofwork-api-summary-build-role.conf` installed last as
-`zzzzzzzzzzzz-summary-build-role.conf`. The node's shared drop-ins include
+`zzzzzzzzzzzz-summary-build-role.conf`. The one drop-in that is not linked is
+the later `zzzzzzzzz-work-amo-tier-2500000.conf`: neither route this process
+serves reads its two settings. The node's shared drop-ins include
 names beginning with up to eight `z`, so the earlier `zz-` name would not have
 sorted last there. The two processes must never share a cache folder; the
 build process uses `/data/proofofwork-api-summary-build-cache`. A shared
@@ -7193,6 +7285,98 @@ declaration before that block. Controllers and the runbook are in
 The replay procedure below is retained as history and as the only repair for
 an already sealed boundary.
 
+#### Second added face: 2,500,000 proofs
+
+The 2,500,000-proof face has its own additive declaration, beside the live
+250,000-proof one and never in place of it. The record, pins, stored
+`expandedLiquidity` key and settings of the 250,000-proof face do not change.
+`WORK_AMO_LIQUIDITY_TIERS` in
+`src/shared/protocol/workAmoExpandedLiquidity.mjs` is the one table of larger
+faces: the face, its exact List fees in order, and the key its evidence is
+stored under. The engine, API, indexer, reader, pages and local signer look a
+face up there. A face above 25,000 without an entry is refused.
+
+`server/work-amo-expanded-liquidity-v2.mjs` generates, pins and verifies the
+record, model `work-amo-expanded-liquidity-v2`. It names two List payments:
+54,600 sats to `15uuUe7ZUgHKxEKp2KSXTkSGJr6yoGNvhs` and 5,460 sats to
+`1GrrXUmBftWhGCF7XfVUQENY8Js6vUiueR`. The unsigned text for a 144-block delay
+is [declarations/work-amo-expanded-liquidity-v2.txt](declarations/work-amo-expanded-liquidity-v2.txt).
+Its 1,606 UTF-8 bytes use LF separators and have no trailing newline. Its
+SHA-256 is `0752736e9094ec12615cce240f202e117aa529aa22a79e5c511bab3b8b5446c4`.
+The transaction has the same shape as the last declaration: input zero from the
+authority script, one output of at least 546 sats to the declaration registry
+and one canonical OP_RETURN with the exact record. A delay below two blocks has
+no valid record, because the pins need the confirmed transaction and must be
+set before the first eligible block is sealed.
+
+What differs from the first added face:
+
+- **Evidence.** Sealed blocks carry the pins under `expandedLiquidityV2`. The
+  key is absent, not null, before the first eligible block, so earlier blocks
+  keep their exact bytes. A valid opening records `liquidityFees`, an ordered
+  list of address, amount and output. 250,000-proof rows keep
+  `liquidityFeeSats` and `liquidityFeeVout`. One List adds 60,606 sats of
+  marketplace fees, once, after its own terms are derived.
+- **Settings.** `WORK_AMO_TIER_2500000_DECLARATION` holds the pins and
+  `WORK_AMO_TIER_2500000_WRITES_ENABLED=1` opens List. The names avoid the
+  prefix `WORK_AMO_EXPANDED_LIQUIDITY_`, because the 250,000-proof settings tool
+  refuses to run beside a foreign setting that has it. Keep both tiers' settings
+  files for good: a replay that crosses a first eligible block reads that
+  declaration again.
+- **A failed boundary read stops the indexer.** At the first eligible block the
+  pinned declaration has to be read and verified. If it is not, the block is not
+  sealed and the worker retries, with an error that contains
+  `work-amo-expanded-liquidity-v2-`. Malformed pins stop it at the next block.
+  Clearing the pins lets indexing go on without the tier. In the same case the
+  250,000-proof tier skips itself, silently and for good.
+- **A slow read stays in its own book.** A List broadcast asks for the state of
+  its own size only. A status answer waits at most 2.5 seconds longer for this
+  declaration than for the first one and then reports this List as closed.
+  Waiting Lists are read with this declaration only when one of them has this
+  size, for one second at most. Status and waiting-List reads that run at the
+  same time share one lookup per tip. A List broadcast, the worker's waiting pass
+  and block replay read for themselves; the first two wait ten seconds at most.
+- **Waiting rows.** While they wait, the List row of a larger face states its
+  full fees and its Seal row 546 sats, as they do once confirmed. This also
+  corrects 250,000-proof rows, which had it the other way round until they
+  confirmed.
+- **Early Lists.** Before the first eligible position a 2,500,000-proof List is
+  refused with the code the engine has always used for an unknown face,
+  `work-amo-v5-raw-list-authorization-invalid`. A new code would change the
+  commitments of blocks that are already sealed.
+- **Database check.** `work_amo_v8_terms_values` names three faces. The runtime
+  accepts the one-, two- and three-face texts; the new List switch needs the
+  three-face one. The previous runtime accepts only the first two and treats a
+  wider check as an unready schema, which closes every governed WORK write and
+  stops the worker. The API, the worker and the summary builder must all run the
+  new code before the check is widened, and the check must be widened before the
+  first eligible block: from then on a valid List can come from any wallet,
+  whatever the switch says.
+- **Rollback.** Before the check is widened, restore the previous runtime. After
+  that and before the first eligible block, clear the pins, take the site
+  release back if it is published, restore the two-face check, then the runtime.
+  From the first eligible block on, only a forward repair works: one block
+  sealed by older code drops the tier for good.
+- **Live check.** `scripts/check-amo-liquidity-live.mjs`, which
+  `npm run check:release-sync` also runs, checks every book. A declaration
+  transaction id says that a face's List must be open, and none says that it
+  must be closed: `POW_AMO_EXPECTED_DECLARATION_TXID` for 250,000 proofs and
+  `POW_AMO_EXPECTED_DECLARATION_V2_TXID` for this face. Every listing in this
+  book needs its exact fees and a verified declaration that has started, also
+  while the switch is off. `scripts/check-liquidity-surface-live.mjs` reads all
+  three books as the liquidity site does. It first compares the served page with
+  the checkout it runs from: its fixed words, and the source of its books and
+  addresses. It refuses the page if they differ.
+
+The order is: runtime with the declaration unset, summary builder restart,
+three-face check, declaration, pins, UI during the delay, then the List switch.
+The UI step includes a reinstall of the Publish renderer, which runs its own
+copy of `src/app/seoMetadata.mjs`. Everything a UI release needs before its
+publication, from the rotation of the previous one to the upload, comes before
+the declaration is signed. From its build until the release check has passed,
+nothing may be merged to `main`. Controllers and the runbook are in
+[deploy/amo-tier-2500000/README.md](deploy/amo-tier-2500000/README.md).
+
 #### Replaying the sealed expanded-liquidity boundary
 
 On November 23, the independent production Core and index reads placed the
@@ -7379,7 +7563,7 @@ with accepted node overlays preserved. From that checkout:
    reader agree on the fresh canonical generation. Install the compatible
    query-health monitor before publishing and verify its exact 51-object
    storage inventory after publication. Use the existing
-   read-only book and admission checks for both faces and run
+   read-only book and admission checks for every face and run
    `npm run check:release-sync` after the authorized release.
 
 The source manifest binds the clean checkout commit and tree, replay tools,
@@ -7986,9 +8170,9 @@ terms, validates Q16 spendability, applies the listing's distinct registry
 contribution, then applies the transaction miner fee once after all records in
 that transaction. The original V8 declaration admits exactly 25,000 proofs.
 The [expanded WORK liquidity rules](MARKETPLACE.md#expanded-work-liquidity)
-require separate declaration and replay evidence for 250,000 proofs. Only V8
-seal, buy, and delist actions may reference a V8 listing, and seal or buy never
-reprice it.
+require separate declaration and replay evidence for 250,000 proofs and for
+2,500,000 proofs. Only V8 seal, buy, and delist actions may reference a V8
+listing, and seal or buy never reprice it.
 
 The precision migration is idempotent and defaults to read-only. Before apply,
 it must prove:
@@ -10794,7 +10978,7 @@ The credit endpoint:
   confirmed at height `960600`/index `2369` and active from height `960601`.
   Canonical current WORK uses sixteen decimals and exact integer Q16 subatoms;
   new transfers use `pwt1:send3`, and new governed listings use only
-  `pwt-sale-v8` with the original 25,000-proof face until the separate expanded-liquidity declaration admits a second face. Gate one opened on 2026-08-01
+  `pwt-sale-v8` with the original 25,000-proof face until a separate expanded-liquidity declaration admits a larger one. Gate one opened on 2026-08-01
   only after migration, replay, relic-cutover, constraints, pending parity,
   API/worker/index/ledger parity, and exact-tip readiness agreed. Only
   `WORK_AMO_V8_WRITES_ENABLED=1` is enabled; every legacy governed WORK gate
@@ -11049,7 +11233,7 @@ equivalent is display-only. After the V8 Q16 declaration activates, only the
 exact `unitAmountSubatoms` frozen under `pwt-sale-v8`. New V6 listings are
 invalid and every pre-V8 active or sealing WORK listing is a non-actionable
 relic with its reservation released; it cannot be sealed, bought, or delisted
-through a legacy path. A separately activated expanded-liquidity declaration extends new V8 listings to a second face. Non-WORK listings remain V1. The surrounding
+through a legacy path. Separately activated expanded-liquidity declarations extend new V8 listings to larger faces. Non-WORK listings remain V1. The surrounding
 `list5`/`seal5`/`buy5`/`delist5` messages and sale-ticket UTXO contract remain
 compatible.
 

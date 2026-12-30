@@ -246,7 +246,7 @@ for (const width of [390, 1440]) {
     await page.getByRole("button", { name: "Reply, 2 replies", exact: true }).click();
     const reply = page.getByRole("dialog", { name: "Replying to Boost" });
     await expect(reply).toBeVisible();
-    await expect(reply.getByRole("textbox")).toHaveAttribute("maxlength", "140");
+    await expect(reply.getByPlaceholder("Reply with a proof-backed thought")).toHaveAttribute("maxlength", "140");
     await page.keyboard.press("Escape");
     const layout = await page.evaluate(() => ({ width: document.documentElement.scrollWidth, overflow: [...document.querySelectorAll("body *")].filter(element => element.getBoundingClientRect().right > window.innerWidth + 1).map(element => ({ tag: element.tagName, class: element.className, right: element.getBoundingClientRect().right })).slice(0, 16) }));
     expect(layout.width, JSON.stringify(layout.overflow)).toBeLessThanOrEqual(width + 1);

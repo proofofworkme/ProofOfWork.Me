@@ -1,5 +1,14 @@
 import { expandedLiquidityForReplay, expandedLiquidityPositionEligible, normalizeExpandedLiquidityPins } from "../server/work-amo-expanded-liquidity.mjs";
-import { WORK_AMO_LIQUIDITY_FEE_SATS } from "../src/shared/protocol/workAmoExpandedLiquidity.mjs";
+import {
+  WORK_AMO_LIQUIDITY_FEE_ADDRESS, WORK_AMO_LIQUIDITY_FEE_SATS, WORK_AMO_LIQUIDITY_TIERS, WORK_AMO_LISTING_REGISTRY_SCRIPT,
+  workAmoLiquidityTier, workAmoPaidListFees,
+} from "../src/shared/protocol/workAmoExpandedLiquidity.mjs";
+import {
+  expandedLiquidityV2ForReplay, expandedLiquidityV2PositionEligible, normalizeExpandedLiquidityV2Pins,
+} from "../server/work-amo-expanded-liquidity-v2.mjs";
+import {
+  WORK_PRECISION_V2_STATIC_CONSTRAINT_DEFINITIONS, workAmoExpandedLiquiditySchemaReady, workAmoExpandedLiquidityV2SchemaReady,
+} from "../server/work-precision-v2-schema.mjs";
 import * as actualWorkAmoV5 from "../server/work-amo-v5.mjs";
 import { WORK_Q16_PENDING_EVENT_PROTOCOLS } from "../server/work-q16-pending-projection.mjs";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -144,6 +153,8 @@ import {
 import {
   tokenListingCanProjectCloseActivity,
   workListingFaceProofs,
+  workListingLiquidityFees,
+  workListingLiquidityFeeSats,
   workListingLiquidityPayment,
 } from "../server/token-listing-lifecycle.mjs";
 import {
@@ -241,6 +252,7 @@ import {
 import {
   WORK_AMO_V8_AUTH_VERSION,
   WORK_AMO_V8_BLOCK_SEQUENCER_MODEL,
+  WORK_AMO_V8_FROZEN_TERM_FIELDS,
   WORK_AMO_V8_GLOBAL_PRECISION_MODEL,
   WORK_AMO_V8_MODELS,
   WORK_AMO_V8_TOKEN_STATE_PREIMAGE_MODEL,
@@ -1459,8 +1471,13 @@ function isolatedFunction(path, name, globals = {}) {
     MARKETPLACE_MUTATION_KINDS,
     TOKEN_MARKETPLACE_MUTATION_KINDS,
     WORK_AMO_EXPANDED_FACE_PROOFS: 250_000,
+    WORK_AMO_LIQUIDITY_TIERS,
     WORK_AMO_V5_MIN_REGISTRY_PAYMENT_SATS: 546,
+    workAmoLiquidityTier,
+    workAmoPaidListFees,
     workListingFaceProofs,
+    workListingLiquidityFees,
+    workListingLiquidityFeeSats,
     workListingLiquidityPayment,
     addIntegerTexts,
     bondUnitsBigInt: scopedBondUnitsBigInt,
@@ -63410,6 +63427,57 @@ check("AMO V5 legacy bootstrap carry requires one exact canonical evidence row",
   );
 });
 
+check("each larger List book reads its own readiness from the installed terms check", async () => {
+  let definition;
+  const ready = async (pool) => {
+    const globals = { workAmoExpandedLiquiditySchemaReady, workAmoExpandedLiquidityV2SchemaReady,
+      workAmoV8TermsCheckDefinition: isolatedFunction(READER_PATH, "workAmoV8TermsCheckDefinition", { proofIndexPool: () => pool }) };
+    return Promise.all(["proofIndexWorkAmoExpandedLiquiditySchemaReady", "proofIndexWorkAmoExpandedLiquidityV2SchemaReady"]
+      .map((name) => isolatedFunction(READER_PATH, name, globals)()));
+  };
+  const database = { query: async () => ({ rows: definition ? [{ definition }] : [] }) };
+  const oneFace = WORK_PRECISION_V2_STATIC_CONSTRAINT_DEFINITIONS.v8Values;
+  const faces = (list) => oneFace.replace("unit_face_proofs = 25000", `unit_face_proofs = ANY (ARRAY[${list}])`);
+  for (const [installed, expected] of [[undefined, [false, false]], [oneFace, [false, false]],
+    [faces("25000, 250000"), [true, false]], [faces("25000, 250000, 2500000"), [true, true]]]) {
+    definition = installed;
+    assert.deepEqual(await ready(database), expected);
+  }
+  assert.deepEqual(await ready(null), [false, false], "no database means not ready");
+});
+
+check("the value delta query proves each larger List fee by its own output", async () => {
+  let query = "";
+  await isolatedFunction(READER_PATH, "proofIndexConfirmedValueEventsAfterBlock", {
+    ID_MUTATION_PRICE_SATS: 546,
+    ID_REGISTRATION_PRICE_SATS: 1_000,
+    ID_REGISTRY_ADDRESSES: {},
+    WORK_AMO_LIQUIDITY_FEE_ADDRESS,
+    WORK_AMO_LISTING_REGISTRY_SCRIPT,
+    WORK_TOKEN_ID,
+    proofIndexConfirmedValueEventDeltaFromRows: () => null,
+    proofIndexPool: () => ({ query: async (sql) => {
+      query = sql;
+      return { rows: [] };
+    } }),
+  })("livenet", 0);
+  const proof = /THEN COALESCE\((CASE unit_face_proofs [\s\S]+? END), false\)\s+ELSE true END\) AS liquidity_verified/u.exec(query)?.[1];
+  assert.ok(proof, "a missing fee field must read as not verified");
+  const branches = proof.split("WHEN ").slice(1);
+  assert.deepEqual(branches.map((branch) => Number(/^'(\d+)'::jsonb THEN/u.exec(branch)?.[1])),
+    WORK_AMO_LIQUIDITY_TIERS.map((tier) => tier.unitFaceProofs));
+  assert.doesNotMatch(proof, /ELSE/u, "a face without an entry must not have a branch");
+  for (const [index, { fees }] of WORK_AMO_LIQUIDITY_TIERS.entries()) {
+    assert.match(branches[index], new RegExp(`liquidity_fees->${fees.length} IS NULL[\\s\\S]+liquidity\\.vout <> 2[\\s\\S]+\\) = ${fees.length}\\)`, "u"));
+    for (const { address, sats, scriptPubKeyHex } of fees) {
+      for (const evidence of [`= '${address}'`, `= '${sats}'::jsonb`, `liquidity.scriptpubkey = '${scriptPubKeyHex}'`,
+        `liquidity.value_sats = ${sats})`]) assert.ok(branches[index].includes(evidence), evidence);
+    }
+  }
+  assert.match(query, /'unitFaceProofs' > '25000'::jsonb,\s+false\s+\) AS expanded_list/u, "an unknown larger face needs proof too");
+  assert.match(query, /THEN 6006 WHEN '2500000'::jsonb THEN 60606 END/u);
+});
+
 check("grouped proof-index deltas use one verified marketplace payment per transaction", () => {
   const normalizeDeltaRows = isolatedFunction(
     READER_PATH,
@@ -63489,6 +63557,15 @@ check("grouped proof-index deltas use one verified marketplace payment per trans
   assert.equal(normalizeDeltaRows([{ ...expandedOpening, payment_verified: false },
     { ...baseRow, payment_verified: true, registry_address: registryAddress, total_sats: "546" },
   ], "livenet"), null);
+  const tierOpening = { ...expandedOpening, expected_min_sats: "60606", total_sats: "60606" };
+  const tierDelta = normalizeDeltaRows([tierOpening, tierOpening], "livenet");
+  assert.equal(tierDelta.events.length, 1);
+  assert.equal(growthDeltaForProofIndexEvents(tierDelta.events).tokenMarketplaceFeeSats, 60_606);
+  for (const unproven of [{}, { expected_min_sats: null, total_sats: null }]) {
+    assert.equal(normalizeDeltaRows([{ ...tierOpening, ...unproven, payment_verified: false },
+      { ...baseRow, payment_verified: true, registry_address: registryAddress, total_sats: "546" },
+    ], "livenet"), null);
+  }
   const delta = growthDeltaForProofIndexEvents(payload.events);
   assert.equal(delta.tokenMarketplaceFeeSats, 546);
   assert.equal(delta.marketplaceMutationFeeSats, 546);
@@ -72127,7 +72204,9 @@ check("AMO V5 raw replay executes ID, generic-token, and WORK buys atomically", 
     "completeWorkAmoV5BlockProjection",
     {
       configuredExpandedLiquidityDeclaration: () => null,
+      configuredExpandedLiquidityV2Declaration: () => undefined,
       expandedLiquidityForReplay,
+      expandedLiquidityV2ForReplay,
       WORK_AMO_V5_ACTIVATION_HEIGHT,
       WORK_AMO_V5_BLOCK_SEQUENCER_MODEL,
       WORK_AMO_V5_RAW_BLOCK_DESCRIPTOR_MODEL,
@@ -72200,6 +72279,7 @@ check("AMO V5 raw replay executes ID, generic-token, and WORK buys atomically", 
     blockHeight,
   );
   const transition = projection.transition;
+  assert.equal(Object.hasOwn(transition, "expandedLiquidityV2"), false, "an undeclared tier must leave no key in the sealed block");
   assert.equal(transition.protocolRecordCount, 3);
   assert.equal(transition.rawProtocolCandidateCount, 3);
   assert.equal(transition.transactionCount, 3);
@@ -75146,6 +75226,7 @@ check("the first V6 listing crosses replay binding into atomic persistence witho
   );
 
   const previousBlockHash = "e".repeat(64);
+  let verifierListing = canonicalVerifierListing;
   const canonicalRecoveryItemsForTx = isolatedFunction(
     BACKFILL_PATH,
     "canonicalRecoveryItemsForTx",
@@ -75171,11 +75252,13 @@ check("the first V6 listing crosses replay binding into atomic persistence witho
         "invalidProtocolItem",
       ),
       rawProtocolItemMatchesCanonical: rawMatchesCanonical,
-      rawProtocolItemsForTx: () => [structuredClone(preparedItem)],
+      rawProtocolItemsForTx: () => [structuredClone({
+        ...preparedItem, saleAuthorization: verifierListing.saleAuthorization,
+      })],
       readJson: async () => ({
         blockHash: position.blockHash,
         indexedThroughBlock: position.blockHeight,
-        items: [structuredClone(canonicalVerifierListing)],
+        items: [structuredClone(verifierListing)],
         network: "livenet",
         previousBlockHash,
         source: "canonical-block-scan-db-core-credit-verifier",
@@ -75196,7 +75279,7 @@ check("the first V6 listing crosses replay binding into atomic persistence witho
       tokenProtocolIntegrityInvalidItem: (item) => item,
     },
   );
-  const recovered = await canonicalRecoveryItemsForTx(
+  const recoverListing = () => canonicalRecoveryItemsForTx(
     {
       _powBlockHash: position.blockHash,
       _powBlockIndex: position.blockTransactionIndex,
@@ -75206,6 +75289,7 @@ check("the first V6 listing crosses replay binding into atomic persistence witho
     },
     [{ prefix: "pwt1:", text: "pwt1:list5:first-v6-listing" }],
   );
+  const recovered = await recoverListing();
   assert.equal(recovered.length, 1);
   assert.equal(recovered[0].item.kind, "token-listing");
   assert.equal(recovered[0].item.amountAtoms, "10");
@@ -75218,7 +75302,7 @@ check("the first V6 listing crosses replay binding into atomic persistence witho
     "The consumed raw placeholder must not reappear as an invalid sibling",
   );
 
-  const materializeV6Listing = isolatedFunction(
+  const materializerWith = (validators) => isolatedFunction(
     BACKFILL_PATH,
     "workAmoV6ReplayListingMaterialization",
     {
@@ -75249,13 +75333,16 @@ check("the first V6 listing crosses replay binding into atomic persistence witho
         isolatedCanonicalPayloadCommitment,
       workAmoV6FrozenTermsMatch,
       workAmoV8FrozenTermsMatch,
+      ...validators,
     },
   );
+  let materializeV6Listing = materializerWith({});
   const bind = isolatedFunction(
     BACKFILL_PATH,
     "bindPreparedTransactionsToWorkAmoV5Replay",
     {
       expandedLiquidityPositionEligible,
+      expandedLiquidityV2PositionEligible,
       invalidProtocolItem: (item, reason) => {
         const kind = String(item?.kind ?? "event").toLowerCase();
         return {
@@ -75277,7 +75364,7 @@ check("the first V6 listing crosses replay binding into atomic persistence witho
       workAmoV5ReplayProjectionFromOutput: (output) =>
         output?.projection ?? {},
       workAmoV6ReplayListingMaterialization:
-        materializeV6Listing,
+        (input) => materializeV6Listing(input),
     },
   );
   const canonicalListing = {
@@ -75299,6 +75386,7 @@ check("the first V6 listing crosses replay binding into atomic persistence witho
     listingField = "listing",
     sourceAuthorization = saleAuthorization,
     sourceSellerAddress = sellerAddress,
+    tierDeclaration = undefined,
   } = {}) => {
     const item = {
       amount: "0",
@@ -75353,7 +75441,8 @@ check("the first V6 listing crosses replay binding into atomic persistence witho
       [{ items: [item], txid: actionTxid }],
       {
         // The verified transition normalizer retains canonical evidence inside payload.
-        payload: { expandedLiquidity: expandedDeclaration },
+        payload: { expandedLiquidity: expandedDeclaration,
+          ...(tierDeclaration ? { expandedLiquidityV2: tierDeclaration } : {}) },
         replayRecords: [{
           outcome: {
             kind: workAmoV5ConsensusEventKind("pwt1", true),
@@ -75407,10 +75496,11 @@ check("the first V6 listing crosses replay binding into atomic persistence witho
     listingPosition: position, listingBondContributionQ8: "600600000000",
     networkValueBeforeQ8: v8FrozenTerms.listingNetworkValueBeforeQ8, spendableAmountSubatoms: "210000000000000000000000",
   }).frozenTerms;
-  const expandedListing = { ...v8CanonicalListing, saleAuthorization: expandedAuthorization,
-    amount: formatWorkSubatoms(expandedTerms.unitAmountSubatoms), amountAtoms: expandedTerms.unitAmountSubatoms,
-    amountSubatoms: expandedTerms.unitAmountSubatoms, frozenTerms: expandedTerms,
-    priceSats: expandedTerms.unitPriceSats, workAmoV8FrozenTerms: expandedTerms };
+  const v8ListingWith = (authorization, terms) => ({ ...v8CanonicalListing, saleAuthorization: authorization,
+    amount: formatWorkSubatoms(terms.unitAmountSubatoms), amountAtoms: terms.unitAmountSubatoms,
+    amountSubatoms: terms.unitAmountSubatoms, frozenTerms: terms,
+    priceSats: terms.unitPriceSats, workAmoV8FrozenTerms: terms });
+  const expandedListing = v8ListingWith(expandedAuthorization, expandedTerms);
   const expandedInput = { listing: expandedListing, sourceAuthorization: expandedAuthorization,
     expandedDeclaration, openingFee: { liquidityFeeVout: 3, liquidityFeeSats: 5460 } };
   const expandedBound = bindLifecycleItem(expandedInput);
@@ -75418,6 +75508,151 @@ check("the first V6 listing crosses replay binding into atomic persistence witho
   assert.equal(expandedBound.amountSats, 6006);
   assert.equal(expandedBound.expandedLiquidityDeclaration.txid, expandedDeclaration.txid);
   assert.throws(() => bindLifecycleItem({ ...expandedInput, expandedDeclaration: null }), /position-bound declaration/);
+
+  // The 2,500,000 book: two fees and a declaration of its own.
+  const tierPins = { txid: "cc".repeat(32), blockHash: "dd".repeat(32), blockHeight: position.blockHeight - 2,
+    blockTransactionIndex: 3, protocolVout: 1, recordOrdinal: 0, registryPaymentVout: 0, firstEligibleBlockOffset: 2,
+    firstEligibleTransactionIndex: position.blockTransactionIndex };
+  const tierDeclaration = normalizeExpandedLiquidityV2Pins(tierPins);
+  const laterDeclaration = normalizeExpandedLiquidityV2Pins({ ...tierPins, firstEligibleBlockOffset: 3 });
+  const tierAuthorization = { ...v8Authorization, unitFaceProofs: 2_500_000 };
+  const tierTerms = deriveWorkAmoV8FrozenTerms(tierAuthorization, {
+    activationHeight: position.blockHeight - 1, expandedLiquidityV2: tierDeclaration,
+    listingPosition: position, listingBondContributionQ8: "6060600000000",
+    networkValueBeforeQ8: v8FrozenTerms.listingNetworkValueBeforeQ8, spendableAmountSubatoms: "210000000000000000000000",
+  }).frozenTerms;
+  const tierListing = v8ListingWith(tierAuthorization, tierTerms);
+  const tierFees = [{ address: "15uuUe7ZUgHKxEKp2KSXTkSGJr6yoGNvhs", sats: 54_600, vout: 3 },
+    { address: "1GrrXUmBftWhGCF7XfVUQENY8Js6vUiueR", sats: 5_460, vout: 4 }];
+  const swappedFees = [tierFees[1], tierFees[0]];
+  const tierInput = { listing: tierListing, sourceAuthorization: tierAuthorization, expandedDeclaration, tierDeclaration,
+    openingFee: { liquidityFees: tierFees } };
+  const tierBound = bindLifecycleItem(tierInput);
+  assert.equal(tierBound.amountSats, 60_606);
+  assert.equal(tierBound.marketplaceMutationFeeSats, 60_606);
+  assert.deepEqual(tierBound.liquidityFees, tierFees);
+  assert.equal(tierBound.expandedLiquidityV2Declaration, tierDeclaration);
+  for (const field of ["liquidityFeeSats", "liquidityFeeVout", "expandedLiquidityDeclaration"]) {
+    assert.equal(Object.hasOwn(tierBound, field), false, `a 2,500,000 row must not carry ${field}`);
+  }
+  assert.equal(Object.hasOwn(expandedBound, "expandedLiquidityV2Declaration"), false);
+  assert.equal(Object.hasOwn(expandedBound, "liquidityFees"), false);
+  assert.equal(bindLifecycleItem({ ...expandedInput, tierDeclaration }).expandedLiquidityDeclaration, expandedDeclaration);
+  for (const [label, input] of [
+    ["no declaration", { ...tierInput, tierDeclaration: undefined }],
+    ["the 250,000 declaration", { ...tierInput, tierDeclaration: expandedDeclaration }],
+    ["a first eligible block after it", { ...tierInput, tierDeclaration: laterDeclaration }],
+    ["250,000 under the other declaration", { ...expandedInput, expandedDeclaration: tierDeclaration, tierDeclaration }],
+  ]) assert.throws(() => bindLifecycleItem(input), /position-bound declaration/u, label);
+  const unknownAuthorization = { ...v8Authorization, unitFaceProofs: 25_000_000 };
+  const unknownListing = v8ListingWith(unknownAuthorization, { ...tierTerms, unitFaceProofs: 25_000_000,
+    unitPriceSats: "25000000" });
+  for (const [label, input] of [
+    ["no fees", { ...tierInput, openingFee: null }],
+    ["swapped fees", { ...tierInput, openingFee: { liquidityFees: swappedFees } }],
+    ["one fee", { ...tierInput, openingFee: { liquidityFees: tierFees.slice(0, 1) } }],
+    ["a short fee", { ...tierInput, openingFee: { liquidityFees: [{ ...tierFees[0], sats: 54_599 }, tierFees[1]] } }],
+    ["a fee at the sale ticket", { ...tierInput, openingFee: { liquidityFees: [tierFees[0], { ...tierFees[1], vout: 2 }] } }],
+    ["one output for both fees", { ...tierInput, openingFee: { liquidityFees: [tierFees[0], { ...tierFees[1], vout: 3 }] } }],
+    ["the 250,000 fee", { ...tierInput, openingFee: expandedInput.openingFee }],
+    ["the 250,000 fee beside its own", { ...tierInput, openingFee: { ...expandedInput.openingFee, liquidityFees: tierFees } }],
+    ["250,000 with the other fees", { ...expandedInput, openingFee: { liquidityFees: tierFees } }],
+    ["a larger face without a rule", { ...tierInput, listing: unknownListing, sourceAuthorization: unknownAuthorization }],
+  ]) assert.throws(() => bindLifecycleItem(input), /replay listing materialization is invalid/u, label);
+  // A face accepted by the validators before it has a fee rule must still stop here.
+  materializeV6Listing = materializerWith({
+    validateWorkAmoV8FrozenTerms: (terms) => ({ frozenTerms: terms, valid: true }),
+    validateWorkAmoV8StaticAuthorization: (authorization) => ({ authorization, valid: true }),
+    workAmoV8FrozenTermsMatch: () => true,
+  });
+  assert.equal(bindLifecycleItem(tierInput).amountSats, 60_606);
+  assert.throws(() => bindLifecycleItem({ ...tierInput, listing: unknownListing, sourceAuthorization: unknownAuthorization }),
+    /replay listing materialization is invalid/u);
+  materializeV6Listing = materializerWith({});
+
+  for (const [row, openingSats] of [
+    [v8CanonicalListing, 546],
+    [{ ...expandedListing, liquidityFeeSats: 5_460, liquidityFeeVout: 3 }, 6_006],
+    [{ ...tierListing, liquidityFees: tierFees }, 60_606],
+  ]) {
+    for (const [kind, amountSats] of [["token-listing", openingSats], ["token-listing-sealed", 546],
+      ["token-listing-closed", 546], ["token-sale", row.priceSats]]) {
+      verifierListing = { ...row, kind };
+      const [{ item }] = await recoverListing();
+      assert.equal(item.kind, kind);
+      assert.equal(item.amountSats, amountSats, `${kind} at ${row.priceSats}`);
+      assert.equal(item.marketplaceMutationFeeSats, kind === "token-listing" && openingSats > 546 ? openingSats : undefined);
+    }
+  }
+  for (const [row, refusal] of [
+    [expandedListing, /missing its verified liquidity fee output/u],
+    [tierListing, /missing its verified liquidity fee output/u],
+    [{ ...tierListing, liquidityFeeSats: 5_460, liquidityFeeVout: 3 }, /missing its verified liquidity fee output/u],
+    [{ ...tierListing, liquidityFees: swappedFees }, /missing its verified liquidity fee output/u],
+    [{ ...unknownListing, liquidityFees: tierFees }, /lacks a verified liquidity fee/u],
+  ]) {
+    verifierListing = row;
+    await assert.rejects(recoverListing(), refusal);
+  }
+
+  const storedFaces = [];
+  const canonicalProtocolPosition = isolatedFunction(BACKFILL_PATH, "canonicalProtocolPosition", { WORK_AMO_V5_ACTIVATION_HEIGHT });
+  const termsGuardGlobals = {
+    NETWORK: "livenet",
+    WORK_AMO_LIQUIDITY_FEE_SATS,
+    WORK_AMO_V8_ACTIVATION_LATCH_META_KEY: "latch",
+    WORK_AMO_V8_AUTH_VERSION,
+    WORK_PRECISION_V2_MIGRATION_META_KEY: "migration",
+    WORK_TOKEN_ID,
+    canonicalProtocolPosition,
+    exactWorkAmoV8ActivationLatch: () => true,
+    expandedLiquidityPositionEligible,
+    expandedLiquidityV2PositionEligible,
+    isHexTxid: isHexTxidFixture,
+    normalizedLowerText: normalizedLowerTextFixture,
+    objectValue,
+    workAmoV8FrozenTermsFromItem: isolatedFunction(BACKFILL_PATH, "workAmoV8FrozenTermsFromItem", {
+      Object,
+      WORK_AMO_V8_FROZEN_TERM_FIELDS,
+      canonicalProtocolPosition,
+      normalizedLowerText: normalizedLowerTextFixture,
+      objectValue,
+      validateWorkAmoV8FrozenTerms,
+    }),
+    workAmoV8MigrationMarkerBinds: () => true,
+  };
+  const storeFrozenTerms = async (item, globals = {}) => {
+    await isolatedFunction(BACKFILL_PATH, "upsertWorkAmoV8ListingProjection", { ...termsGuardGlobals, ...globals })({
+      query: async (sql, params) => {
+        if (/INSERT INTO proof_indexer\.work_amo_v8_listing_terms/u.test(sql)) storedFaces.push(params[5]);
+        return { rowCount: 1, rows: [{}] };
+      },
+    }, { ...item, confirmed: true }, "confirmed");
+  };
+  const ordinaryBound = bindLifecycleItem({ listing: v8CanonicalListing, sourceAuthorization: v8Authorization });
+  for (const item of [ordinaryBound, expandedBound, tierBound]) await storeFrozenTerms(item);
+  assert.deepEqual(storedFaces, [25_000, 250_000, 2_500_000]);
+  const tierOutput = tierBound.workAmoV5ReplayOutput;
+  for (const [label, item] of [
+    ["no replay binding", { ...tierBound, _workAmoV5ReplayBound: false }],
+    ["a refused List", { ...tierBound, workAmoV5ReplayOutcome: { ...tierBound.workAmoV5ReplayOutcome, valid: false } }],
+    ["no fees", { ...tierBound, workAmoV5ReplayOutput: { ...tierOutput, liquidityFees: undefined } }],
+    ["swapped fees", { ...tierBound, workAmoV5ReplayOutput: { ...tierOutput, liquidityFees: swappedFees } }],
+    ["the 250,000 fee", { ...tierBound, workAmoV5ReplayOutput: expandedBound.workAmoV5ReplayOutput }],
+    ["no declaration", { ...tierBound, expandedLiquidityV2Declaration: undefined }],
+    ["the 250,000 declaration", { ...tierBound, expandedLiquidityV2Declaration: expandedDeclaration }],
+    ["its declaration in the 250,000 field", { ...tierBound, expandedLiquidityV2Declaration: undefined,
+      expandedLiquidityDeclaration: tierDeclaration }],
+    ["a first eligible block after it", { ...tierBound, expandedLiquidityV2Declaration: laterDeclaration }],
+    ["250,000 under the other declaration", { ...expandedBound, expandedLiquidityDeclaration: tierDeclaration,
+      expandedLiquidityV2Declaration: tierDeclaration }],
+  ]) {
+    await assert.rejects(storeFrozenTerms(item), /canonical List replay and declaration evidence/u, label);
+  }
+  await assert.rejects(storeFrozenTerms(tierBound, {
+    workAmoV8FrozenTermsFromItem: () => ({ ...tierTerms, unitFaceProofs: 25_000_000 }),
+  }), /canonical List replay and declaration evidence/u, "a larger face without a rule");
+  assert.equal(storedFaces.length, 3, "a refused opening must not reach the terms table");
   const boundV8Item = bindLifecycleItem({
     listing: v8CanonicalListing,
     sourceAuthorization: v8Authorization,
@@ -82955,11 +83190,17 @@ check("token state activity preserves every event-specific canonical tuple", () 
     },
     "token-index",
   );
-  for (const face of [25_000, 250_000]) {
-    const expanded = face === 250_000;
+  const liquidityFees = [{ address: "15uuUe7ZUgHKxEKp2KSXTkSGJr6yoGNvhs", sats: 54_600, vout: 3 },
+    { address: "1GrrXUmBftWhGCF7XfVUQENY8Js6vUiueR", sats: 5_460, vout: 4 }];
+  for (const [face, fees, openingSats, feeTags, unproven] of [
+    [25_000, {}, 546, [], []],
+    [250_000, { liquidityFeeSats: 5_460, liquidityFeeVout: 3 }, 6_006, ["5,460 liquidity fee proofs"],
+      [{ liquidityFeeVout: 2 }, { liquidityFeeSats: undefined }]],
+    [2_500_000, { liquidityFees }, 60_606, ["54,600 liquidity fee proofs", "5,460 liquidity fee proofs"],
+      [{ liquidityFees: undefined }, { liquidityFees: [liquidityFees[0], { ...liquidityFees[1], vout: 2 }] }]],
+  ]) {
     const authorization = { version: "pwt-sale-v8", unitFaceProofs: face };
     const terms = { tokenId: WORK_TOKEN_ID, ticker: "WORK", saleAuthorization: authorization, priceSats: face };
-    const fees = expanded ? { liquidityFeeSats: 5_460, liquidityFeeVout: 3 } : {};
     const current = { ...listing, ...terms, ...fees, saleTicketValueSats: 546 };
     const currentSale = { ...sale, ...terms, listingId: listing.listingId, paidSats: face + 2 * 546 };
     const projected = tokenActivityItemsFromState({ listings: [current], sales: [currentSale] }, "token-index");
@@ -82967,23 +83208,29 @@ check("token state activity preserves every event-specific canonical tuple", () 
     const sealing = projected.find(item => item.kind === "token-listing-sealed");
     const settlement = projected.find(item => item.kind === "token-sale");
     assert.equal(opening.unitFaceProofs, face);
-    assert.equal(opening.amountSats, expanded ? 6006 : 546);
+    assert.equal(opening.amountSats, openingSats);
     assert.equal(opening.marketplaceMutationFeeSats, opening.amountSats);
     assert.equal(opening.liquidityFeeSats, fees.liquidityFeeSats);
+    assert.equal(JSON.stringify(opening.liquidityFees), JSON.stringify(fees.liquidityFees));
     assert.equal(sealing.unitFaceProofs, face);
     assert.equal(sealing.marketplaceMutationFeeSats, 546);
     assert.equal(sealing.liquidityFeeSats, undefined);
+    assert.equal(sealing.liquidityFees, undefined);
     assert.equal(settlement.salePaymentSats, face);
-    const log = normalizeHistoryEventItem({ ...opening, ...terms, valid: true, status: "confirmed" }, "livenet");
+    const log = normalizeHistoryEventItem({ ...opening, ...terms, tags: [], valid: true, status: "confirmed" }, "livenet");
     assert.equal(log.unitFaceProofs, face);
     assert.ok(log.tags.includes(`${face.toLocaleString("en-US")}-proof tier`));
-    assert.equal(log.tags.includes("5,460 liquidity fee proofs"), expanded);
+    for (const { tags } of [opening, log]) {
+      assert.deepEqual([...tags].filter((tag) => tag.endsWith("liquidity fee proofs")), feeTags);
+    }
     assert.equal(settlement.unitFaceProofs, face);
     assert.equal(settlement.liquidityFeeSats, undefined);
-    if (expanded) {
-      assert.equal(settlement.amountSats, face);
-      assert.throws(() => workListingLiquidityPayment({ ...current, liquidityFeeVout: 2 }), /verified liquidity fee/);
-      assert.throws(() => workListingLiquidityPayment({ ...current, liquidityFeeSats: undefined }), /verified liquidity fee/);
+    assert.equal(settlement.liquidityFees, undefined);
+    if (unproven.length > 0) assert.equal(settlement.amountSats, face);
+    for (const missing of unproven) {
+      assert.throws(() => workListingLiquidityPayment({ ...current, ...missing }), /verified liquidity fee/);
+      assert.throws(() => normalizeHistoryEventItem({ ...opening, ...terms, ...missing, valid: true, status: "confirmed" },
+        "livenet"), /verified liquidity fee/);
     }
   }
   const byKind = new Map(activity.map((item) => [item.kind, item]));
@@ -84436,7 +84683,11 @@ check("canonical listing and close parsers reject relational position mismatches
     transaction_status: "confirmed",
   };
 
+  const liquidityFees = [{ address: WORK_AMO_LIQUIDITY_FEE_ADDRESS, sats: 5_460, vout: 4 }];
+  assert.equal(tokenListingFromEventPayload({ ...payload, liquidityFees }, canonicalRow).liquidityFees, liquidityFees);
+
   const listing = tokenListingFromEventPayload(payload, canonicalRow);
+  assert.equal(Object.hasOwn(listing, "liquidityFees"), false);
   assert.deepEqual(
     {
       blockHash: listing.blockHash,
@@ -85407,6 +85658,10 @@ check("post-V5 seal positions come only from canonical relational seal rows", as
   );
   assert.equal(canonicalSealedWork.sealConfirmed, true);
   assert.equal(canonicalSealedWork.sealTxid, sealTxid);
+  const liquidityFees = [{ address: WORK_AMO_LIQUIDITY_FEE_ADDRESS, sats: 5_460, vout: 4 }];
+  assert.equal(tokenListingFromCreditListingRow({ ...canonicalSealedWorkRow, listing_event_payload: { liquidityFees } },
+    "livenet").liquidityFees, liquidityFees, "a sealed listing keeps the fees its List event recorded");
+  assert.equal(Object.hasOwn(canonicalSealedWork, "liquidityFees"), false);
 
   const historicalSealAuthorization = {
     ...canonicalSealAuthorization,

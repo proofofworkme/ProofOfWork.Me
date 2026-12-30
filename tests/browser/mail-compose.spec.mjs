@@ -1065,6 +1065,7 @@ function workFloor(mode) {
             tipVerified: true,
           },
           ...(mode === "expanded" ? { expandedLiquidity: { listingWritesEnabled: true } } : {}),
+          ...(mode === "expanded-v2" ? { expandedLiquidityV2: { listingWritesEnabled: true } } : {}),
           legacyWriteEmbargo: true,
           listingWritesEnabled: !paused,
           pinsConfigured: true,
@@ -1469,6 +1470,13 @@ async function openConnectedWallet(page) {
   }
   await expect(page.locator(".topbar-wallet-button")).toContainText("1BPVvi1G");
   await expect(page.locator(".token-wallet-workspace")).toBeVisible();
+}
+
+// The wallet page reads write admission only when it is asked to.
+async function openWalletList(page) {
+  const form = page.locator("#wallet-list");
+  await form.getByRole("button", { name: "Check WORK readiness", exact: true }).click();
+  return form;
 }
 
 async function openConnectedInboxReply(page) {
@@ -2363,12 +2371,14 @@ test("wallet keeps remaining WORK and a second listing available while the first
   await installWallet(page);
   await installApiFixtures(page, { pendingV8Listing: true });
   await openConnectedWallet(page);
-  const form = page.locator("#wallet-list");
+  const form = await openWalletList(page);
   await expect(form.getByText("75,000.0000000000000000 WORK", { exact: true })).toBeVisible();
   await expect(form.getByRole("button", { name: "Create 25,000 proofs AMO intent" })).toBeEnabled();
-  await form.getByRole("button", { name: "250,000 proofs", exact: true }).click();
-  await expect(form.getByRole("button", { name: "Create 250,000 proofs AMO intent" })).toBeDisabled();
-  await expect(form.getByText(/waiting for verified declaration/)).toBeVisible();
+  for (const face of ["250,000", "2,500,000"]) {
+    await form.getByRole("button", { name: `${face} proofs`, exact: true }).click();
+    await expect(form.getByRole("button", { name: `Create ${face} proofs AMO intent` })).toBeDisabled();
+    await expect(form.getByText(`New ${face}-proof listings are waiting for verified declaration, index and live admission.`)).toBeVisible();
+  }
   await form.getByRole("button", { name: "25,000 proofs", exact: true }).click();
   await expect(form.getByRole("button", { name: "Create 25,000 proofs AMO intent" })).toBeEnabled();
   await expect(page.getByText(/Additional WORK spending stays paused/)).toHaveCount(0);
@@ -2380,7 +2390,7 @@ test("Computer Wallet preserves remaining WORK with a pending V8 listing", async
   await installMarketPublicKey(page);
   await installApiFixtures(page, { pendingV8Listing: true, mode: "expanded", walletBalanceSubatoms: "10000000000000000000000" });
   await openBatchWalletSurface(page, "computer");
-  const form = page.locator("#wallet-list");
+  const form = await openWalletList(page);
   await expect(form.getByText("975,000.0000000000000000 WORK", { exact: true })).toBeVisible();
   await expect(form.getByRole("button", { name: "Create 25,000 proofs AMO intent" })).toBeEnabled();
   await form.getByRole("button", { name: "250,000 proofs", exact: true }).click();
@@ -2398,12 +2408,107 @@ test("Computer Wallet preserves remaining WORK with a pending V8 listing", async
   expect(await page.evaluate(() => window.__mailComposeFixture.signCalls)).toBe(0);
 });
 
+for (const [mode, open, closed] of [["expanded", "250,000", "2,500,000"], ["expanded-v2", "2,500,000", "250,000"]]) {
+  test(`wallet opens the ${open}-proof List while the ${closed}-proof List stays closed`, async ({ page }) => {
+    await installWallet(page);
+    await installApiFixtures(page, { mode, walletBalanceSubatoms: "30000000000000000000000" });
+    await openConnectedWallet(page);
+    const form = await openWalletList(page);
+    await form.getByRole("button", { name: `${open} proofs`, exact: true }).click();
+    await expect(form.getByRole("button", { name: `Create ${open} proofs AMO intent` })).toBeEnabled();
+    await expect(form.getByText(/waiting for verified declaration/)).toHaveCount(0);
+    await form.getByRole("button", { name: `${closed} proofs`, exact: true }).click();
+    await expect(form.getByRole("button", { name: `Create ${closed} proofs AMO intent` })).toBeDisabled();
+    await expect(form.getByText(`New ${closed}-proof listings are waiting for verified declaration, index and live admission.`)).toBeVisible();
+  });
+}
+
+test("the 2,500,000-proof List shows both liquidity fees and hands the wallet exactly what was reviewed", async ({ page }) => {
+  await installWallet(page);
+  await installMarketPublicKey(page);
+  await installApiFixtures(page, { mode: "expanded-v2", walletBalanceSubatoms: "30000000000000000000000" });
+  await openConnectedWallet(page);
+  const form = await openWalletList(page);
+  const total = form.locator(".id-launch-stats > div").filter({ hasText: "Total before miner fee" });
+  await expect(form.getByRole("button", { name: "Create 25,000 proofs AMO intent" })).toBeEnabled();
+  await expect(form.getByText(/Liquidity fee/)).toHaveCount(0);
+  await expect(total).toHaveCount(0);
+  await form.getByRole("button", { name: "2,500,000 proofs", exact: true }).click();
+  const fees = [
+    ["Liquidity fee for the 2,500,000-proof book", "15uuUe7ZUgHKxEKp2KSXTkSGJr6yoGNvhs", 54_600],
+    ["Liquidity fee for the 250,000-proof book", "1GrrXUmBftWhGCF7XfVUQENY8Js6vUiueR", 5_460],
+  ];
+  for (const [label, address, proofs] of fees) {
+    const row = form.locator(".id-launch-stats > div").filter({ hasText: label });
+    await expect(row).toContainText(`${proofs.toLocaleString("en-US")} proofs`);
+    await expect(row).toContainText(address);
+  }
+  await expect(total).toContainText("61,152 proofs");
+  await form.getByRole("button", { name: "Create 2,500,000 proofs AMO intent" }).click();
+  const review = page.getByRole("dialog", { name: "Review marketplace listing intent" });
+  await expect(review).toBeVisible();
+  for (const [label, address, proofs] of fees) {
+    const payment = review.getByRole("listitem").filter({ hasText: label });
+    await expect(payment).toHaveCount(1);
+    await expect(payment).toContainText(address);
+    await expect(payment).toContainText(`${proofs} proofs`);
+  }
+  await expect(review.getByText(/Confirmed registry, liquidity and miner fees are not refunded\./)).toBeVisible();
+  expect(await page.evaluate(() => window.__mailComposeFixture.signCalls)).toBe(0);
+  await review.getByRole("button", { name: "Continue to wallet" }).click();
+  await expect.poll(() => page.evaluate(() => window.__mailComposeFixture.signCalls)).toBe(1);
+  const signed = await page.evaluate(() => window.__mailComposeFixture.psbtHexes[0]);
+  const outputs = bitcoin.Psbt.fromHex(signed, { network: bitcoin.networks.bitcoin }).txOutputs;
+  expect(outputs.slice(0, 5).map(({ address, value }) => [address, Number(value)])).toEqual([
+    [WORK_REGISTRY, 546], [undefined, 0], [SENDER, 546], ...fees.map(([, address, proofs]) => [address, proofs]),
+  ]);
+  expect(outputs).toHaveLength(6);
+  expect(outputs[5].address).toBe(SENDER);
+  const [payload] = opReturnPayloads(signed);
+  expect(JSON.parse(Buffer.from(payload.split(":").at(-1), "base64url").toString("utf8")).unitFaceProofs).toBe(2_500_000);
+});
+
+for (const width of [320, 360, 430]) {
+  test(`the List form keeps three proof faces, both liquidity fees and the review contained at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await installWallet(page);
+    await installMarketPublicKey(page);
+    await installApiFixtures(page, { mode: "expanded-v2", walletBalanceSubatoms: "30000000000000000000000" });
+    await openConnectedWallet(page);
+    const form = await openWalletList(page);
+    const faces = form.locator(".work-amo-face-selector button");
+    await expect(faces).toHaveText(["25,000 proofs", "250,000 proofs", "2,500,000 proofs"]);
+    await faces.last().click();
+    const submit = form.getByRole("button", { name: "Create 2,500,000 proofs AMO intent" });
+    await expect(submit).toBeEnabled();
+    const layout = await form.evaluate(element => {
+      const box = node => node.getBoundingClientRect();
+      const buttons = [...element.querySelectorAll(".work-amo-face-selector button, form > button.primary")];
+      const outside = [...element.querySelectorAll(".work-amo-face-selector button, form > button.primary, form > button.primary span, .id-launch-stats > div, .id-launch-stats :is(strong, code)")]
+        .filter(node => box(node).left < box(node.parentElement).left - 1 || box(node).right > box(node.parentElement).right + 1);
+      return { buttons: buttons.length, small: buttons.filter(node => box(node).height < 44 || box(node).width < 44).length,
+        clipped: buttons.filter(node => node.scrollWidth > node.clientWidth + 1).map(node => node.textContent),
+        outside: outside.map(node => node.textContent), overflow: document.documentElement.scrollWidth - innerWidth };
+    });
+    expect(layout).toEqual({ buttons: 4, small: 0, clipped: [], outside: [], overflow: 0 });
+    await submit.click();
+    const review = page.getByRole("dialog", { name: "Review marketplace listing intent" });
+    const fee = review.getByRole("listitem").filter({ hasText: "15uuUe7ZUgHKxEKp2KSXTkSGJr6yoGNvhs" });
+    await fee.scrollIntoViewIfNeeded();
+    await expect(fee).toBeInViewport();
+    expect(await review.evaluate(element => element.scrollWidth <= element.clientWidth + 2)).toBe(true);
+    await review.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(review).toHaveCount(0);
+    expect(await page.evaluate(() => window.__mailComposeFixture.signCalls)).toBe(0);
+  });
+}
+
 for (const rate of ["0.35", "0.45", "0.12345678"]) {
   test(`AMO listing submits custom fee ${rate} and shares it with seal controls`, async ({ page }) => {
     await installWallet(page);
     await installApiFixtures(page, { pendingV8Listing: true });
     await openConnectedWallet(page);
-    const form = page.locator("#wallet-list");
+    const form = await openWalletList(page);
     const fee = form.locator("form").getByLabel("Fee proofs/vB");
     await fee.fill(rate);
     expect(await fee.evaluate(el => el.checkValidity())).toBe(true);
@@ -2422,6 +2527,67 @@ for (const rate of ["0.35", "0.45", "0.12345678"]) {
   });
 }
 
+
+test("A miner fee with a decimal comma keeps its value, typed or pasted", async ({ page }) => {
+  await serveNameForSale(page, false);
+  await openConnected(page, "/?marketplace=1");
+  await page.getByLabel("AMO asset tabs").getByRole("button", { name: /^IDs/u }).click();
+  await page.getByRole("button", { name: "Select Listing", exact: true }).click();
+  const fee = page.locator("form.id-action-form").getByLabel("Fee proofs/vB", { exact: true });
+  for (const [typed, shown] of [["0,15", "0.15"], [",5", ".5"], ["1.", "1."], ["1,5", "1.5"]]) {
+    await fee.fill("");
+    await fee.pressSequentially(typed);
+    await expect(fee).toHaveValue(shown);
+    expect(await fee.evaluate(field => field.checkValidity())).toBe(true);
+  }
+  await expect(fee).toHaveAttribute("inputmode", "decimal");
+  // Inside a number the cursor stays where it was.
+  await fee.fill("15");
+  await fee.press("ArrowLeft");
+  await fee.pressSequentially(",2");
+  await expect(fee).toHaveValue("1.25");
+  // What is not a plain number stays as typed and is refused. It never becomes another number.
+  for (const [unusable, shown] of [["1.500,5", "1.500.5"], ["1e3", "1e3"], ["1 5", "1 5"], ["-1", "-1"], ["0,05", "0.05"], ["", ""]]) {
+    await fee.fill(unusable);
+    await expect(fee).toHaveValue(shown);
+    expect(await fee.evaluate(field => field.validationMessage)).toBe("Choose a miner fee of at least 0.1 proofs/vB with up to 8 decimal places.");
+  }
+  await fee.focus();
+  await page.evaluate(() => document.execCommand("insertText", false, "1,5"));
+  await expect(fee).toHaveValue("1.5");
+  await page.getByRole("button", { name: "Buy Listing On-Chain", exact: true }).click();
+  await expect(page.getByRole("dialog")).toContainText("selected rate 1.5 proofs/vB");
+});
+
+test("The ID page opens its advanced options when their miner fee cannot be used", async ({ page }) => {
+  const form = await openActionRegistration(page);
+  const review = page.getByRole("dialog"), options = form.locator("details.id-advanced");
+  await review.getByRole("button", { name: "Back to task" }).click();
+  await options.locator("summary").click();
+  const fee = options.getByLabel("Fee proofs/vB", { exact: true });
+  await fee.fill("2 sat/vB");
+  await options.locator("summary").click();
+  await expect(fee).toBeHidden();
+  await form.locator("button[type=submit]").click();
+  await expect(fee).toBeVisible();
+  await expect(fee).toBeFocused();
+  await expect(review).toHaveCount(0);
+  await fee.fill("2");
+  await form.locator("button[type=submit]").click();
+  await expect(review).toContainText("selected rate 2 proofs/vB");
+  expect(await page.evaluate(() => window.__mailComposeFixture.signCalls)).toBe(0);
+});
+
+test("The split fee of the wallet's funding lanes takes a decimal comma", async ({ page }) => {
+  await installWallet(page); await installApiFixtures(page);
+  await openConnected(page, "/?folder=wallet");
+  await page.getByText("Transfer funding lanes", { exact: true }).click();
+  const fee = page.getByLabel("Split fee proofs/vB", { exact: true });
+  await fee.fill("");
+  await fee.pressSequentially("0,5");
+  await expect(fee).toHaveValue("0.5");
+  await expect(page.getByLabel("Transfer split fee presets", { exact: true }).getByRole("button", { name: "0.5 proofs/vB", exact: true })).toHaveAttribute("aria-pressed", "true");
+});
 
 for (const route of ["/?marketplace=1", "/?folder=marketplace"]) {
   test(`DNS AMO loads independently and never reports an unverified empty registry: ${route}`, async ({ page }) => {
@@ -2462,17 +2628,17 @@ for (const route of ["/?marketplace=1", "/?folder=marketplace"]) {
   });
 }
 
-async function openActionRegistration(page, dns = false) {
+async function openActionRegistration(page, dns = false, receiver = RECIPIENT) {
   await installWallet(page); await installApiFixtures(page);
   await page.route("**/api/v1/ids/*", route => route.fulfill({ contentType: "application/json", body: JSON.stringify(registryState()) }));
   await page.route("**/api/v1/dns**", route => route.fulfill({ contentType: "application/json", body: JSON.stringify(registryState()) }));
   await page.goto(dns ? '/?dns-launch=1' : '/?id-launch=1');
   const connect = page.getByRole('button', { name: /Connect (UniSat|wallet)/ }).first();
   if (await connect.isVisible({ timeout: 1000 }).catch(() => false)) await connect.click();
-  await expect(page.locator('.topbar-wallet-button')).toContainText('1BPVvi1G');
+  await expect(page.locator('.topbar-wallet-button')).toContainText('1BPVvi1G', { timeout: 40_000 });
   const form = page.locator(dns ? '#dns-register' : '#id-register');
   await form.getByPlaceholder(dns ? 'alice' : 'user', { exact: true }).fill('reviewfixture');
-  await form.getByLabel(dns ? 'Resolves to' : 'Receive address', { exact: true }).fill(RECIPIENT);
+  await form.getByLabel(dns ? 'Resolves to' : 'Receive address', { exact: true }).fill(receiver);
   await form.locator('button[type=submit]').click();
   return form;
 }
@@ -2918,14 +3084,18 @@ test('Action review rechecks confirmed funding before requesting a signature', a
   expect(await page.evaluate(() => window.__mailComposeFixture.signCalls)).toBe(0);
 });
 
-test('Action review retains exact whole bond quantity beyond Number precision', async ({ page }) => {
+async function openWalletWithBonds(page, amount) {
   await installWallet(page); await installApiFixtures(page);
-  const amount = '9007199254740993';
   const token = { ...workTokenDefinition(), ticker: 'POWB', tokenId: POWB_TOKEN_ID, txid: POWB_TOKEN_ID, decimals: 0, uncapped: true, maxSupply: null, mintAmount: '1', registryAddress: RECIPIENT };
   const state = { ...authoritativeWorkState(), tokens: [token], holders: [{ address: SENDER, ticker: 'POWB', tokenId: POWB_TOKEN_ID, balance: amount, pendingDelta: '0' }], hasMore: false, collectionHasMore: { tokens: false }, totalCounts: { tokens: 1 } };
   await page.route('**/api/v1/token?**', route => route.fulfill({ contentType: 'application/json', body: JSON.stringify(state) }));
   await page.route('**/api/v1/token-summary?**', route => route.fulfill({ contentType: 'application/json', body: JSON.stringify(state) }));
   await openConnectedWallet(page);
+}
+
+test('Action review retains exact whole bond quantity beyond Number precision', async ({ page }) => {
+  const amount = '9007199254740993';
+  await openWalletWithBonds(page, amount);
   const form = page.locator('#wallet-send');
   await form.getByRole('combobox', { name: 'Credit', exact: true }).selectOption(POWB_TOKEN_ID);
   await form.getByLabel('Amount', { exact: true }).fill(amount);
@@ -2936,6 +3106,15 @@ test('Action review retains exact whole bond quantity beyond Number precision', 
   await dialog.getByRole('button', { name: 'Continue to wallet' }).click();
   await expect(page.locator('.status-text')).toContainText('User rejected signing');
   await expect(form.getByLabel('Amount', { exact: true })).toHaveValue(amount);
+});
+
+test("A credit listing takes only a whole price of at least 1 proof", async ({ page }) => {
+  await openWalletWithBonds(page, "5");
+  await page.locator("#wallet-send").getByRole("combobox", { name: "Credit", exact: true }).selectOption(POWB_TOKEN_ID);
+  const form = page.locator("#wallet-list");
+  await form.getByLabel("Amount", { exact: true }).fill("5");
+  await expectWholePrices(form.getByLabel("Hard price proofs", { exact: true }),
+    form.getByRole("button", { name: "Create POWB hard-price listing", exact: true }));
 });
 
 test('Action review checks funding again after signing and prevents an obsolete broadcast', async ({ page }) => {
@@ -3028,7 +3207,7 @@ for(const viewport of [{width:320,height:180},{width:768,height:512}]) {
   test(`Marketplace review: WORK intent is estimated and keyboard reachable at ${viewport.width}×${viewport.height}`,async({page})=>{
     await page.setViewportSize(viewport); await installWallet(page); await installMarketPublicKey(page); await installApiFixtures(page,{pendingV8Listing:true});
     await openConnectedWallet(page);
-    await page.locator('#wallet-list').getByRole('button',{name:'Create 25,000 proofs AMO intent'}).click();
+    await (await openWalletList(page)).getByRole('button',{name:'Create 25,000 proofs AMO intent'}).click();
     const review=page.getByRole('dialog'); await expect(review).toContainText('Derived and frozen only at confirmation');
     await expect(review).toContainText('25000 proofs'); await expect(review).toContainText('Seller-controlled ticket locked');
     expect(await page.evaluate(()=>window.__mailComposeFixture.signCalls)).toBe(0);
@@ -3106,6 +3285,24 @@ test('Marketplace review: delisting returns the ticket and rechecks exact fundin
   expect(await page.evaluate(()=>window.__mailComposeFixture.signCalls)).toBe(0);
 });
 
+const FEE_RULE = "Choose a miner fee of at least 0.1 proofs/vB with up to 8 decimal places.";
+
+test("Marketplace review: a purchase waits for a miner fee that can be read", async ({ page }) => {
+  await openMarketWorkTicket(page, { market: true, sealed: true, seller: RECIPIENT });
+  const fee = page.locator(".fee-control").getByLabel("Fee proofs/vB", { exact: true }).first();
+  const buy = page.getByRole("button", { name: "Buy", exact: true });
+  for (const typed of ["", "1 5"]) {
+    await fee.fill(typed);
+    await buy.click();
+    await expect(page.locator(".status-text")).toContainText(FEE_RULE);
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+  }
+  await fee.fill("1,5");
+  await buy.click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  expect(await page.evaluate(() => window.__mailComposeFixture.signCalls)).toBe(0);
+});
+
 for(const computer of [false,true]) test(`Marketplace review: ${computer?'Computer AMO':'standalone AMO'} purchase separates buyer funding and frozen ticket terms`,async({page})=>{
   await openMarketWorkTicket(page,{computer,market:true,sealed:true,seller:RECIPIENT});
   await page.getByRole('button',{name:'Buy',exact:true}).click();
@@ -3117,6 +3314,26 @@ for(const computer of [false,true]) test(`Marketplace review: ${computer?'Comput
   expect(await page.evaluate(()=>window.__mailComposeFixture.signCalls)).toBe(0);
   await review.getByRole('button',{name:'Back to task'}).click();
   await expect(page.getByRole('button',{name:'Buy',exact:true})).toBeEnabled();
+});
+
+test('Marketplace review: a live quote says that the 2,500,000-proof book is still closed', async ({page}) => {
+  await openMarketWorkTicket(page, {market:true,sealed:true,seller:RECIPIENT});
+  const book = page.locator('#credit-market-book');
+  const tabs = book.getByRole('tablist',{name:'WORK AMO unit size'}).getByRole('tab');
+  const admission = page.locator('.work-amo-quote-control');
+  const waiting = book.getByText('New 2,500,000-proof listings are waiting for verified declaration, index and live admission.');
+  await page.getByRole('button',{name:'Market',exact:true}).click();
+  await tabs.nth(2).click();
+  await expect(admission).toContainText('2,500,000-proof listing admission');
+  await expect(admission).toContainText('Checked when a listing is signed');
+  await expect(waiting).toHaveCount(0);
+  await tabs.first().click();
+  await page.getByRole('button',{name:'Buy',exact:true}).click();
+  await page.getByRole('dialog').getByRole('button',{name:'Back to task'}).click();
+  await expect(admission).toContainText('Ready');
+  await tabs.nth(2).click();
+  await expect(admission).toContainText('Temporarily unavailable');
+  await expect(waiting).toBeVisible();
 });
 
 test('Marketplace review: a browsed ticket still requires fresh unspent evidence before purchase', async ({page}) => {
@@ -3153,7 +3370,7 @@ test('Marketplace review: unknown WORK intent broadcast retains recovery after r
   await page.evaluate(()=>{window.unisat.signPsbt=async hex=>{window.__mailComposeFixture.signCalls++;return window.fixtureFinalizeMarket(hex);};});
   let calls=0;
   await page.route('**/api/v1/broadcast/tx*',route=>{calls++;return route.fulfill({status:400,contentType:'application/json',body:'{"error":"fixture unavailable"}'});});
-  const create=page.locator('#wallet-list').getByRole('button',{name:'Create 25,000 proofs AMO intent'});
+  const create=(await openWalletList(page)).getByRole('button',{name:'Create 25,000 proofs AMO intent'});
   await create.click();await page.getByRole('dialog').getByRole('button',{name:'Continue to wallet'}).click();
   await expect(page.getByRole('region',{name:'Transaction recovery'})).toContainText('Broadcast outcome unknown');
   await create.click();await expect(page.locator('.status-text')).toContainText('earlier transaction');expect(calls).toBe(1);
@@ -3219,5 +3436,934 @@ for (const mailBatchMode of ["ready", "paused", "unavailable"]) {
       await page.getByLabel("Message").fill("ordinary mail");
       await expect(page.locator(".mail-send-button")).toBeDisabled();
     }
+  });
+}
+
+// Many QR codes hold an address in capital letters. Records name an address by its exact text, so every
+// form has to show and sign the small letters that wallets and the chain use.
+const SMALL_LETTERS = batchFixtureAddresses(2);
+const CAPITALS = SMALL_LETTERS.map(address => address.toUpperCase());
+
+async function fillCapitals(field, index = 0) {
+  await field.fill(CAPITALS[index]);
+  await expect(field).toHaveValue(SMALL_LETTERS[index]);
+}
+
+async function expectSignedInSmallLetters(page, addresses = SMALL_LETTERS.slice(0, 1)) {
+  await expect.poll(() => page.evaluate(() => window.__mailComposeFixture.signCalls)).toBe(1);
+  const records = opReturnPayloads(await page.evaluate(() => window.__mailComposeFixture.psbtHexes[0]))
+    .flatMap(record => [record, ...record.split(":").map(part => Buffer.from(part, "base64url").toString("utf8"))]).join("\n");
+  for (const address of addresses) expect(records).toContain(address);
+  for (const address of CAPITALS) expect(records).not.toContain(address);
+}
+
+async function serveRegistry(page, state) {
+  await installWallet(page);
+  await installMarketPublicKey(page);
+  await installApiFixtures(page, { marketRegistryState: state });
+  for (const path of ["**/api/v1/registry*", "**/api/v1/ids/*", "**/api/v1/dns*", "**/api/v1/dns/**"]) {
+    await page.route(path, route => route.fulfill({ json: state }));
+  }
+}
+
+async function openConnected(page, route) {
+  await page.goto(route);
+  // The fixture wallet connects by itself. A cold development server can take a while to serve the app.
+  await expect(page.locator(".topbar-wallet-button")).toContainText("1BPVvi1G", { timeout: 40_000 });
+}
+
+function openComputerApp(page, name) {
+  return page.getByRole("navigation", { name: "Computer apps", exact: true }).getByRole("button", { name, exact: true }).click();
+}
+
+const ownedRecord = { id: "ownedfixture", ownerAddress: SENDER, receiveAddress: SENDER, confirmed: true,
+  network: "livenet", txid: HASH, amountSats: 1000, createdAt: NOW };
+const ownedRegistry = { ...registryState(), network: "livenet", source: "fixture", indexedAt: NOW,
+  registryAddress: "bc1qfwytlzyr3ym3enz2eutwtjsf9kkf6uqkjydk3e", records: [ownedRecord], record: ownedRecord,
+  stats: { total: 1, confirmed: 1, pendingRecords: 0, pendingChanges: 0 }, coverage: { complete: true },
+  indexedThroughBlock: LISTING_CHECKPOINT_HEIGHT, indexedThroughBlockHash: HASH, checkpointHash: HASH };
+
+const WHOLE_PRICE = "A price is a whole number of proofs, at least 1. Write 12345, not 12.345.";
+
+async function expectWholePrices(price, list) {
+  await expect(list).toBeEnabled();
+  await expect(price).toHaveAttribute("inputmode", "numeric");
+  for (const typed of ["12.345", "12,5", "0.5", "0", ""]) {
+    await price.press("ControlOrMeta+a");
+    await price.press("Delete");
+    await price.pressSequentially(typed);
+    await expect(price).toHaveValue(typed);
+    await expect(price).toHaveAccessibleDescription(WHOLE_PRICE);
+    await expect(list).toBeDisabled();
+    await expect(list).toHaveAccessibleDescription(WHOLE_PRICE);
+  }
+  await price.fill("12345");
+  await expect(list).toBeEnabled();
+  await expect(list).toHaveAccessibleDescription("");
+}
+
+async function selectLockedListing(page, dns, locks) {
+  const listingId = "5".repeat(64);
+  const saleAuthorization = { version: dns ? "pwdns-sale-v1" : "pwid-sale-v4", network: "livenet", id: "ownedfixture",
+    sellerAddress: RECIPIENT, sellerPublicKey: MARKET_PUBLIC_KEY, priceSats: 12345, nonce: "fixture",
+    ...locks, anchorType: "sale-ticket-v1", anchorValueSats: 546, anchorVout: 2,
+    anchorSigHashType: 131, anchorScriptPubKey: Buffer.from(bitcoin.address.toOutputScript(RECIPIENT)).toString("hex"),
+    anchorSignature: V8_ANCHOR_SIGNATURE, anchorTxid: listingId };
+  await serveRegistry(page, { ...ownedRegistry, listings: [{ id: "ownedfixture", network: "livenet", confirmed: true, createdAt: NOW,
+    listingId, txid: listingId, listingVersion: "list5", amountSats: 546, priceSats: 12345, sellerAddress: RECIPIENT,
+    ...locks, sealTxid: V8_SEAL_TXID, saleAuthorization }] });
+  await openConnected(page, "/?marketplace=1");
+  await page.getByLabel("AMO asset tabs").getByRole("button", { name: dns ? /^DNS/u : /^IDs/u }).click();
+  await page.getByRole("button", { name: "Select Listing", exact: true }).click();
+}
+
+for (const dns of [false, true]) {
+  test(`Address in capitals: ${dns ? ".pow" : "ID"} registration signs small letters`, async ({ page }) => {
+    const form = await openActionRegistration(page, dns, CAPITALS[0]);
+    await expect(form.getByLabel(dns ? "Resolves to" : "Receive address", { exact: true })).toHaveValue(SMALL_LETTERS[0]);
+    const review = page.getByRole("dialog");
+    await expect(review).toContainText(SMALL_LETTERS[0]);
+    await review.getByRole("button", { name: "Continue to wallet" }).click();
+    await expectSignedInSmallLetters(page);
+  });
+
+  test(`Address in capitals: ${dns ? ".pow" : "ID"} listing locks small letters`, async ({ page }) => {
+    await serveRegistry(page, ownedRegistry);
+    await openConnected(page, "/?marketplace=1");
+    await page.getByLabel("AMO asset tabs").getByRole("button", { name: dns ? /^DNS/u : /^IDs/u }).click();
+    await page.getByLabel("Seller price proofs", { exact: true }).fill("12345");
+    await fillCapitals(page.getByLabel("Specific buyer optional", { exact: true }));
+    await fillCapitals(page.getByLabel("Locked receive address optional", { exact: true }), 1);
+    await page.getByRole("button", { name: "Publish On-Chain", exact: true }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Continue to wallet" }).click();
+    await expectSignedInSmallLetters(page, SMALL_LETTERS);
+  });
+
+  test(`${dns ? "A .pow" : "An ID"} listing takes only a whole price of at least 1 proof`, async ({ page }) => {
+    await serveRegistry(page, ownedRegistry);
+    await openConnected(page, "/?marketplace=1");
+    const openTab = names => page.getByLabel("AMO asset tabs").getByRole("button", { name: names ? /^DNS/u : /^IDs/u }).click();
+    await openTab(dns);
+    const price = page.getByLabel("Seller price proofs", { exact: true });
+    const publish = page.getByRole("button", { name: "Publish On-Chain", exact: true });
+    await expectWholePrices(price, publish);
+    // The other tab lists at its own price, and shows that one.
+    await price.fill("12.345");
+    await openTab(!dns);
+    await expect(price).toHaveValue("1000");
+    await openTab(dns);
+    await price.fill("12345");
+    await publish.click();
+    await expect(page.getByRole("dialog")).toContainText("12345 proofs");
+  });
+
+  test(`Address in capitals: ${dns ? ".pow" : "ID"} purchase keeps the address its listing locked`, async ({ page }) => {
+    // The purchase record has to repeat a locked address exactly.
+    await selectLockedListing(page, dns, { receiveAddress: CAPITALS[0] });
+    const receiver = page.getByLabel("New receive optional", { exact: true });
+    const buy = page.getByRole("button", { name: "Buy Listing On-Chain", exact: true });
+    await expect(receiver).toHaveValue(CAPITALS[0]);
+    if (dns) await fillCapitals(page.getByLabel("New owner", { exact: true }));
+    await expect(buy).toBeEnabled();
+    await fillCapitals(receiver, 1);
+    await expect(buy).toBeDisabled();
+    await receiver.fill(CAPITALS[0]);
+    await expect(receiver).toHaveValue(CAPITALS[0]);
+    await expect(buy).toBeEnabled();
+  });
+
+  test(`${dns ? "A .pow" : "An ID"} listing reserved for another buyer says so`, async ({ page }) => {
+    const other = SMALL_LETTERS[1], reason = `This listing is reserved for ${other}.`;
+    await selectLockedListing(page, dns, { buyerAddress: other });
+    const buy = page.getByRole("button", { name: "Buy Listing On-Chain", exact: true });
+    const reserved = page.getByText(/^This listing is reserved for/u);
+    await expect(reserved).toHaveText(reason);
+    await expect(buy).toBeDisabled();
+    await expect(buy).toHaveAccessibleDescription(reason);
+    // The full address wraps on a phone. It does not run out of the form.
+    for (const width of [390, 320]) {
+      await page.setViewportSize({ width, height: 640 });
+      expect(await reserved.evaluate(note => note.getBoundingClientRect().right <= note.closest("form").getBoundingClientRect().right)).toBe(true);
+    }
+    // A .pow name can be bought for the reserved buyer. An ID goes to the wallet that pays.
+    if (dns) await page.getByLabel("New owner", { exact: true }).fill(other);
+    else await selectLockedListing(page, dns, { buyerAddress: SENDER });
+    await expect(reserved).toHaveCount(0);
+    await expect(buy).toBeEnabled();
+  });
+}
+
+// A sealed listing of someone else or an unsealed one of the wallet's own, with the transaction that holds its sale ticket.
+async function serveNameForSale(page, dns, terms = {}, own = false) {
+  const sellerPublicKey = own ? MARKET_PUBLIC_KEY : "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+  const sellerAddress = own ? SENDER : bitcoin.payments.p2pkh({ pubkey: Buffer.from(sellerPublicKey, "hex") }).address;
+  const sellerScript = bitcoin.address.toOutputScript(sellerAddress);
+  const listing = new bitcoin.Transaction();
+  listing.addInput(Buffer.alloc(32, 7), 0);
+  listing.addOutput(bitcoin.address.toOutputScript(WORK_REGISTRY), 546n);
+  listing.addOutput(bitcoin.payments.embed({ data: [Buffer.from("fixture listing")] }).output, 0n);
+  listing.addOutput(sellerScript, 546n);
+  const listingId = listing.getId(), sold = { ...ownedRecord, ownerAddress: sellerAddress, receiveAddress: sellerAddress };
+  const saleAuthorization = { version: dns ? "pwdns-sale-v1" : "pwid-sale-v4", network: "livenet", id: "ownedfixture", sellerAddress,
+    sellerPublicKey, priceSats: 12345, nonce: "fixture", ...terms, anchorType: "sale-ticket-v1", anchorValueSats: 546, anchorVout: 2,
+    anchorSigHashType: 131, anchorScriptPubKey: Buffer.from(sellerScript).toString("hex"), ...(own ? {} : { anchorTxid: listingId,
+      anchorSignature: Buffer.from(bitcoin.script.signature.encode(Buffer.alloc(64, 1), 131)).toString("hex") }) };
+  await serveRegistry(page, { ...ownedRegistry, records: [sold], record: sold, listings: [{ id: "ownedfixture", network: "livenet",
+    confirmed: true, createdAt: NOW, listingId, txid: listingId, listingVersion: "list5", amountSats: 546, priceSats: 12345,
+    sellerAddress, ...terms, ...(own ? {} : { sealTxid: V8_SEAL_TXID }), saleAuthorization }] });
+  await page.route(`**/api/v1/tx/${listingId}/hex*`, route => route.fulfill({ json: { hex: listing.toHex() } }));
+  await page.route(`**/api/v1/tx/${listingId}/outspend/2*`, route => route.fulfill({ json: { spent: false } }));
+  return listingId;
+}
+
+for (const computer of [false, true]) {
+  test(`An ID is bought for the wallet that pays: ${computer ? "Computer" : "standalone AMO"}`, async ({ page }) => {
+    const listingId = await serveNameForSale(page, false);
+    await openConnected(page, computer ? "/?folder=marketplace" : "/?marketplace=1");
+    const tabs = page.getByLabel("AMO asset tabs");
+    await tabs.getByRole("button", { name: /^DNS/u }).click();
+    await expect(page.getByLabel("New owner", { exact: true })).toBeEditable();
+    await tabs.getByRole("button", { name: /^IDs/u }).click();
+    await page.getByRole("button", { name: "Select Listing", exact: true }).click();
+    const owner = page.getByLabel("New owner", { exact: true });
+    await expect(owner).toHaveValue(SENDER);
+    await expect(owner).not.toBeEditable();
+    await expect(owner).toHaveAccessibleDescription("The wallet that pays becomes the owner. To give the ID to someone else, transfer it afterwards.");
+    await page.getByRole("button", { name: "Buy Listing On-Chain", exact: true }).click();
+    const review = page.getByRole("dialog");
+    await expect(review.locator("dt").filter({ hasText: /^New owner$/u }).locator("..")).toContainText(SENDER);
+    await review.getByRole("button", { name: "Continue to wallet" }).click();
+    await expect.poll(() => page.evaluate(() => window.__mailComposeFixture.signCalls)).toBe(1);
+    expect(opReturnPayloads(await page.evaluate(() => window.__mailComposeFixture.psbtHexes[0])))
+      .toEqual([`pwid1:buy5:${listingId}:${SENDER}`]);
+  });
+}
+
+const HOUR = 60 * 60 * 1000;
+const hoursFromNow = hours => new Date(Date.now() + hours * HOUR).toISOString();
+
+for (const dns of [false, true]) {
+  const name = dns ? "A .pow" : "An ID";
+  const openBook = async page => {
+    await openConnected(page, "/?marketplace=1");
+    await page.getByLabel("AMO asset tabs").getByRole("button", { name: dns ? /^DNS/u : /^IDs/u }).click();
+  };
+
+  for (const [when, hours, reason] of [["that has ended", -24, /^This listing has ended\.$/u], ["that ends within a day", 23, /^This listing ends .+\. Buying stops a day before that\.$/u]]) {
+    test(`${name} listing ${when} is closed to buyers`, async ({ page }) => {
+      await serveNameForSale(page, dns, { expiresAt: hoursFromNow(hours) });
+      await openBook(page);
+      const closed = page.getByRole("button", { name: "Closed", exact: true });
+      await expect(closed).toBeDisabled();
+      await expect(closed).toHaveAccessibleDescription(reason);
+      await expect(page.getByRole("button", { name: "Select Listing", exact: true })).toHaveCount(0);
+    });
+  }
+
+  test(`${name} listing in its last day can be delisted, and not sealed`, async ({ page }) => {
+    await serveNameForSale(page, dns, { expiresAt: hoursFromNow(23) }, true);
+    await openBook(page);
+    const row = page.locator(".marketplace-listing-list .id-record"), review = page.getByRole("dialog");
+    await row.getByRole("button", { name: "Seal", exact: true }).click();
+    await expect(page.locator(".marketplace-action-status")).toContainText("Buying stops a day before that");
+    await expect(review).toHaveCount(0);
+    await row.getByRole("button", { name: "Delist", exact: true }).click();
+    await expect(review).toContainText("Ticket value returned to seller");
+    expect(await page.evaluate(() => window.__mailComposeFixture.signCalls)).toBe(0);
+  });
+
+  test(`${name} listing is sealed and delisted only with a miner fee that can be read`, async ({ page }) => {
+    await serveNameForSale(page, dns, {}, true);
+    await openBook(page);
+    const row = page.locator(".marketplace-listing-list .id-record"), review = page.getByRole("dialog");
+    const fee = page.locator(".marketplace-listings-card").getByLabel("Fee proofs/vB", { exact: true });
+    for (const action of ["Seal", "Delist"]) {
+      const button = row.getByRole("button", { name: action, exact: true });
+      await fee.fill("1 5");
+      await button.click();
+      await expect(page.locator(".marketplace-action-status")).toContainText(FEE_RULE);
+      await expect(review).toHaveCount(0);
+      await fee.fill("1,5");
+      await button.click();
+      await expect(review).toBeVisible();
+      await review.getByRole("button", { name: "Back to task" }).click();
+    }
+    expect(await page.evaluate(() => window.__mailComposeFixture.signCalls)).toBe(0);
+  });
+
+  test(`${name} listing that closes during the seal's review is not sealed`, async ({ page }) => {
+    await page.clock.install();
+    await serveNameForSale(page, dns, { expiresAt: hoursFromNow(24.1) }, true);
+    await openBook(page);
+    const row = page.locator(".marketplace-listing-list .id-record"), review = page.getByRole("dialog");
+    await row.getByRole("button", { name: "Seal", exact: true }).click();
+    await expect(review).toContainText("Review seller seal authorization");
+    await page.clock.setSystemTime(Date.now() + HOUR);
+    await review.getByRole("button", { name: "Continue to wallet" }).click();
+    await expect(page.locator(".marketplace-action-status")).toContainText("Buying stops a day before that");
+    await expect(row.getByRole("button", { name: "Delist", exact: true })).toBeEnabled();
+    expect(await page.evaluate(() => window.__mailComposeFixture.signCalls)).toBe(0);
+  });
+
+  test(`${name} listing's end is shown before a purchase is signed`, async ({ page }) => {
+    const expiresAt = hoursFromNow(72), listingId = await serveNameForSale(page, dns, { expiresAt });
+    await openBook(page);
+    await page.getByRole("button", { name: "Select Listing", exact: true }).click();
+    await page.getByRole("button", { name: "Buy Listing On-Chain", exact: true }).click();
+    const review = page.getByRole("dialog");
+    const end = await page.evaluate(value => new Date(value).toLocaleString(), expiresAt);
+    await expect(review.locator("dt").filter({ hasText: /^Listing end$/u }).locator("..")).toContainText(`${end}. Choose a miner fee that confirms by then.`);
+    await review.getByRole("button", { name: "Continue to wallet" }).click();
+    await expect.poll(() => page.evaluate(() => window.__mailComposeFixture.signCalls)).toBe(1);
+    expect(opReturnPayloads(await page.evaluate(() => window.__mailComposeFixture.psbtHexes[0])))
+      .toEqual([`${dns ? "pwdns1" : "pwid1"}:buy5:${listingId}:${SENDER}`]);
+  });
+
+  test(`${name} listing that closes during the review is not signed`, async ({ page }) => {
+    await page.clock.install();
+    await serveNameForSale(page, dns, { expiresAt: hoursFromNow(24.1) });
+    await openBook(page);
+    await page.getByRole("button", { name: "Select Listing", exact: true }).click();
+    const buy = page.getByRole("button", { name: "Buy Listing On-Chain", exact: true });
+    await buy.click();
+    const review = page.getByRole("dialog");
+    await expect(review).toBeVisible();
+    await page.clock.setSystemTime(Date.now() + HOUR);
+    await review.getByRole("button", { name: "Continue to wallet" }).click();
+    await expect(page.locator(".marketplace-action-status")).toContainText("Buying stops a day before that");
+    await expect(buy).toBeDisabled();
+    await expect(buy).toHaveAccessibleDescription(/^This listing ends /u);
+    expect(await page.evaluate(() => window.__mailComposeFixture.signCalls)).toBe(0);
+  });
+}
+
+for (const transfer of [false, true]) {
+  test(`Address in capitals: ID ${transfer ? "transfer" : "receiver update"} signs small letters`, async ({ page }) => {
+    await serveRegistry(page, ownedRegistry);
+    await openConnected(page, "/?folder=ids");
+    if (transfer) {
+      await fillCapitals(page.getByLabel("New owner address or ID", { exact: true }));
+      await fillCapitals(page.getByLabel("New receive address or ID optional", { exact: true }), 1);
+    } else await fillCapitals(page.getByLabel("New receive address or ID", { exact: true }));
+    await page.getByRole("button", { name: transfer ? "Transfer ID" : "Update Receiver", exact: true }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Continue to wallet" }).click();
+    await expectSignedInSmallLetters(page, SMALL_LETTERS.slice(0, transfer ? 2 : 1));
+  });
+}
+
+test("Address in capitals: a credit send and the recipients of a batch use small letters", async ({ page }) => {
+  await installWallet(page); await installApiFixtures(page);
+  await page.route("**/api/v1/work-batch-status**", route => route.fulfill({ json: batchStatusFixture() }));
+  await openConnectedWallet(page);
+  await page.getByText("Send WORK to many", { exact: true }).click();
+  const batch = page.locator(".work-batch-panel").getByRole("textbox", { name: "Recipients", exact: true });
+  await batch.fill(CAPITALS.join("\n"));
+  await expect(batch).toHaveValue(SMALL_LETTERS.join("\n"));
+  const form = page.locator("#wallet-send");
+  await form.getByRole("button", { name: "Check WORK readiness", exact: true }).click();
+  await form.getByLabel("Amount", { exact: true }).fill("1");
+  await fillCapitals(form.getByLabel("Recipient address", { exact: true }));
+  await form.getByRole("button", { name: "Transfer credit", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Continue to wallet" }).click();
+  await expectSignedInSmallLetters(page);
+});
+
+test("Address in capitals: a WORK listing reserves its lot for small letters", async ({ page }) => {
+  await installWallet(page); await installMarketPublicKey(page); await installApiFixtures(page, { pendingV8Listing: true });
+  await openConnectedWallet(page);
+  const form = await openWalletList(page);
+  await fillCapitals(form.getByLabel("Buyer lock optional", { exact: true }));
+  await form.getByRole("button", { name: "Create 25,000 proofs AMO intent" }).click();
+  const review = page.getByRole("dialog");
+  await expect(review).toContainText(SMALL_LETTERS[0]);
+  await review.getByRole("button", { name: "Continue to wallet" }).click();
+  await expectSignedInSmallLetters(page);
+});
+
+for (const byId of [false, true]) {
+  test(`Address in capitals: a bond with WORK pays small letters to ${byId ? "an ID that receives in capitals" : "a typed address"}`, async ({ page }) => {
+    await serveRegistry(page, { ...ownedRegistry, records: [{ ...ownedRecord, receiveAddress: CAPITALS[0] }],
+      record: { ...ownedRecord, receiveAddress: CAPITALS[0] } });
+    await openConnected(page, "/?folder=wallet");
+    await page.locator("#wallet-send").getByRole("button", { name: "Check WORK readiness", exact: true }).click();
+    await openComputerApp(page, "Inception");
+    const form = page.locator("#bond-create");
+    await form.getByLabel("Proofs", { exact: true }).fill("546");
+    if (byId) await form.getByLabel("Recipient", { exact: true }).fill("ownedfixture@proofofwork.me");
+    else await fillCapitals(form.getByLabel("Recipient", { exact: true }));
+    await form.getByLabel(/^Attach WORK/u).fill("0.0000000000000001");
+    await form.locator("button[type=submit]").click();
+    await expectSignedInSmallLetters(page);
+  });
+}
+
+test("Address in capitals: an ID transfer to an ID that stores capitals signs small letters", async ({ page }) => {
+  const stored = { ...ownedRecord, id: "capitalsfixture", ownerAddress: CAPITALS[0], receiveAddress: CAPITALS[1] };
+  await serveRegistry(page, { ...ownedRegistry, records: [ownedRecord, stored] });
+  await openConnected(page, "/?folder=ids");
+  await page.getByLabel("New owner address or ID", { exact: true }).fill("capitalsfixture@proofofwork.me");
+  await page.getByRole("button", { name: "Transfer ID", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Continue to wallet" }).click();
+  await expectSignedInSmallLetters(page, SMALL_LETTERS);
+});
+
+test("Address in capitals: a new credit names its registry in small letters", async ({ page }) => {
+  await installWallet(page); await installApiFixtures(page);
+  await openConnected(page, "/?token=1");
+  const form = page.locator("#credit-create");
+  await form.getByLabel("Ticker", { exact: true }).fill("FIXTURE");
+  await form.getByLabel("Max supply", { exact: true }).fill("1000");
+  await form.getByLabel("Mint amount", { exact: true }).fill("10");
+  await form.getByLabel("Mint price proofs", { exact: true }).fill("1000");
+  const registry = form.getByLabel(/^Credit registry/u);
+  await fillCapitals(registry);
+  await form.locator("button[type=submit]").click();
+  await expectSignedInSmallLetters(page);
+});
+
+test("Address in capitals: Mail, Contacts and Desktop use small letters", async ({ page }) => {
+  await installWallet(page);
+  const { requests } = await installApiFixtures(page);
+  await openConnectedCompose(page);
+  await fillCapitals(page.getByRole("combobox", { name: "To", exact: true }));
+  await fillCapitals(page.getByRole("combobox", { name: "CC", exact: true }), 1);
+  await openComputerApp(page, "Contacts");
+  await fillCapitals(page.getByLabel("Address or ID", { exact: true }));
+  await page.goto("/?desktop=1");
+  await fillCapitals(page.getByPlaceholder("address or user@proofofwork.me"));
+  await page.getByRole("button", { name: "Open", exact: true }).click();
+  await expect.poll(() => requests.some(request => request.includes(`/address/${SMALL_LETTERS[0]}/mail`))).toBe(true);
+});
+
+test("Address in capitals: the cursor stays behind an address pasted into a list", async ({ page }) => {
+  await installWallet(page); await installApiFixtures(page);
+  await openConnectedCompose(page);
+  const to = page.getByRole("combobox", { name: "To", exact: true });
+  await to.fill("alice@proofofwork.me, , bob@proofofwork.me");
+  await to.evaluate(field => field.setSelectionRange(22, 22));
+  await page.keyboard.insertText(CAPITALS[0]);
+  await page.keyboard.insertText("!");
+  await expect(to).toHaveValue(`alice@proofofwork.me, ${SMALL_LETTERS[0]}!, bob@proofofwork.me`);
+});
+
+async function openSavedContacts(page, saved) {
+  await installWallet(page); await installApiFixtures(page);
+  await page.addInitScript(rows => {
+    if (!localStorage.getItem("proofofwork.contacts.v1")) localStorage.setItem("proofofwork.contacts.v1", JSON.stringify(
+      rows.map(([address, name, updatedAt]) => ({ address, createdAt: updatedAt, name, network: "livenet", source: "manual", updatedAt }))));
+  }, saved);
+  await page.goto("/?folder=contacts");
+  return page.locator(".contact-record");
+}
+
+test("Address in capitals: a contact saved earlier in capitals gets the new name", async ({ page }) => {
+  const contacts = await openSavedContacts(page, [[SMALL_LETTERS[0], "Second name", "2026-10-02T00:00:00Z"], [CAPITALS[0], "First name", "2026-10-01T00:00:00Z"]]);
+  await expect(contacts).toHaveCount(1);
+  await expect(contacts).toContainText("Second name");
+  await page.getByLabel("Name optional", { exact: true }).fill("New name");
+  await fillCapitals(page.getByLabel("Address or ID", { exact: true }));
+  await page.getByRole("button", { name: "Save Contact", exact: true }).click();
+  await expect(contacts).toContainText("New name");
+  await expect(contacts).toHaveCount(1);
+  await expect(contacts).toContainText(SMALL_LETTERS[0]);
+});
+
+test("Address in capitals: a contact saved twice keeps the name somebody gave it", async ({ page }) => {
+  const unnamed = address => `${address.slice(0, 8)}...${address.slice(-8)}`;
+  const contacts = await openSavedContacts(page, [
+    [CAPITALS[0], "Alice", "2026-10-01T00:00:00Z"], [SMALL_LETTERS[0], unnamed(SMALL_LETTERS[0]), "2026-10-02T00:00:00Z"],
+    [SMALL_LETTERS[1], "Bob", "2026-10-01T00:00:00Z"], [CAPITALS[1], unnamed(CAPITALS[1]), "2026-10-02T00:00:00Z"],
+  ]);
+  await expect(contacts).toHaveCount(2);
+  await expect(contacts.filter({ hasText: SMALL_LETTERS[0] })).toContainText("Alice");
+  await expect(contacts.filter({ hasText: SMALL_LETTERS[1] })).toContainText("Bob");
+});
+
+test("Address in capitals: a contact of an ID that stores capitals is saved in small letters, once", async ({ page }) => {
+  const id = (name, address) => ({ ...ownedRecord, id: name, ownerAddress: address, receiveAddress: address });
+  await serveRegistry(page, { ...ownedRegistry, records: [ownedRecord, id("savedearlier", CAPITALS[0]), id("savednow", CAPITALS[1])] });
+  const date = "2026-10-01T12:00:00.000Z";
+  await page.addInitScript(contact => localStorage.setItem("proofofwork.contacts.v1", JSON.stringify([contact])), { address: CAPITALS[0],
+    createdAt: date, name: "Capitals", network: "livenet", powId: "savedearlier", source: "registry", updatedAt: date });
+  const storage = () => page.evaluate(() => JSON.parse(localStorage.getItem("proofofwork.contacts.v1")));
+  await page.goto("/?folder=contacts");
+  const contacts = page.locator(".contact-record");
+  await expect(contacts).toContainText(SMALL_LETTERS[0].slice(0, 8));
+  await openComputerApp(page, "IDs");
+  const record = page.locator(".id-record").filter({ hasText: "savednow" }).first();
+  await record.getByRole("button", { name: "Add Contact", exact: true }).click();
+  await expect(record.getByRole("button", { name: "Saved", exact: true })).toBeVisible();
+  const saved = await storage();
+  expect(saved.find(contact => contact.powId === "savedearlier").updatedAt).toBe(date);
+  expect(saved.find(contact => contact.powId === "savednow").address).toBe(SMALL_LETTERS[1]);
+  // Another visit finds nothing to change.
+  await openComputerApp(page, "Contacts");
+  await expect(contacts).toHaveCount(2);
+  await openComputerApp(page, "IDs");
+  await expect(record.getByRole("button", { name: "Saved", exact: true })).toBeVisible();
+  expect(await storage()).toEqual(saved);
+});
+
+test("Address in capitals: lookups show small letters", async ({ page }) => {
+  await installWallet(page); await installApiFixtures(page);
+  await page.goto("/?log=1");
+  await fillCapitals(page.getByPlaceholder("address, user@proofofwork.me, or txid"));
+  await page.goto("/?search-app=1");
+  await fillCapitals(page.getByLabel("Search the Computer", { exact: true }));
+  await page.goto("/?boost=1");
+  await fillCapitals(page.getByLabel("Profile", { exact: true }));
+  await page.goto("/?folder=inbox");
+  await page.getByRole("button", { name: /^Notifications/u }).first().click();
+  const inspect = page.getByText("Inspect an address or ID", { exact: true });
+  const field = page.getByLabel("Address or confirmed ProofOfWork ID", { exact: true });
+  await expect(inspect).toBeVisible();
+  if (!await field.isVisible()) await inspect.click();
+  await fillCapitals(field);
+});
+
+const bondForm = page => page.locator("#bond-create");
+const bondWork = page => bondForm(page).getByLabel(/^Attach WORK/u);
+const bondStatus = page => bondForm(page).locator("#bond-work-status");
+const createBond = page => bondForm(page).getByRole("button", { name: "Create bond", exact: true });
+async function openBondWithWork(page, route, amount, options) {
+  await installWallet(page);
+  const fixture = await installApiFixtures(page, options);
+  await openConnected(page, route);
+  await bondForm(page).getByLabel("Proofs", { exact: true }).fill("546");
+  await expect(createBond(page)).toBeEnabled();
+  await expect(bondStatus(page)).toHaveCount(0);
+  expect(fixture.requests.filter(request => request.includes("/api/v1/work-floor"))).toEqual([]);
+  await bondWork(page).fill(amount);
+  return fixture;
+}
+
+async function expectSignedBond(page, memo, subatoms) {
+  await createBond(page).click();
+  await expect.poll(() => page.evaluate(() => window.__mailComposeFixture.signCalls)).toBe(1);
+  const records = opReturnPayloads(await page.evaluate(() => window.__mailComposeFixture.psbtHexes[0]));
+  expect(records).toContain(`pwm1:m:${memo}`);
+  expect(records.filter(record => record.startsWith("pwt1:"))).toEqual(subatoms ? [`pwt1:send3:${WORK_TOKEN_ID}:${subatoms}:${SENDER}`] : []);
+}
+
+// The page repeats its reads by itself, and once more when its window gets the focus back.
+async function breakReads(page, matches) {
+  const reads = { mode: "good" };
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  await page.route("**/api/v1/**", async route => {
+    if (reads.mode === "good" || !matches(new URL(route.request().url()))) return route.fallback();
+    if (reads.mode === "held") { reads.waiting = true; await held; }
+    return route.fulfill({ status: 503, json: { error: "The canonical ProofOfWork index is catching up." } });
+  });
+  reads.release = release;
+  reads.again = async mode => {
+    reads.mode = mode;
+    await page.waitForTimeout(1_100);
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  };
+  return reads;
+}
+const breakWalletReads = page => breakReads(page, url => url.pathname.startsWith("/api/v1/token") && url.searchParams.get("wallet") === "1");
+
+for (const [route, memo] of [["/?inception=1", "incb"], ["/?folder=inception", "incb"], ["/?infinity=1", "powb"]]) {
+  test(`Bond with WORK: ${route} loads the WORK state itself and signs the attachment`, async ({ page }) => {
+    const fixture = await openBondWithWork(page, route, "0.0000000000000001", { holdInitialFloor: true });
+    await expect(bondStatus(page)).toHaveText("Checking the current WORK transfer protocol before enabling Create bond.");
+    await expect(createBond(page)).toBeDisabled();
+    fixture.releaseInitialFloor();
+    await expect(createBond(page)).toBeEnabled();
+    await expect(bondStatus(page)).toHaveCount(0);
+    await expectSignedBond(page, memo, "1");
+  });
+}
+
+for (const [state, options, reason] of [
+  ["unreadable", { floorFailure: true }, "The WORK transfer state cannot be read right now. This page tries again by itself."],
+  ["paused", { mode: "paused" }, "WORK transfers are paused (work-amo-v8-writes-paused)"],
+]) {
+  test(`Bond with WORK: ${state} WORK transfers say why the bond is locked`, async ({ page }) => {
+    await openBondWithWork(page, "/?inception=1", "1", options);
+    await expect(bondStatus(page)).toContainText(reason);
+    await expect(createBond(page)).toBeDisabled();
+    await expect(createBond(page)).toHaveAccessibleDescription(new RegExp(reason.slice(0, 20), "u"));
+    await bondWork(page).fill("0");
+    await expect(createBond(page)).toBeEnabled();
+    await expect(bondStatus(page)).toHaveCount(0);
+  });
+}
+
+for (const [route, memo] of [["/?inception=1", "incb"], ["/?infinity=1", "powb"]]) {
+  test(`Bond with WORK: ${route} keeps the typed amount while the balance cannot be read`, async ({ page }) => {
+    await openBondWithWork(page, route, "5");
+    await expect(createBond(page)).toBeEnabled();
+    const reads = await breakWalletReads(page);
+    await reads.again("bad");
+    await expect(bondStatus(page)).toHaveText("Your spendable WORK cannot be read right now. This page tries again by itself.");
+    await expect(bondWork(page)).toHaveValue("5");
+    await expect(createBond(page)).toBeDisabled();
+    // The field stays under the cursor while its text passes through "0".
+    await bondWork(page).press("ControlOrMeta+a");
+    await bondWork(page).pressSequentially("0.5");
+    await expect(bondWork(page)).toHaveValue("0.5");
+    await expect(createBond(page)).toBeDisabled();
+    await bondWork(page).fill("0");
+    await expect(createBond(page)).toBeEnabled();
+    await reads.again("good");
+    await bondWork(page).fill("5");
+    await expect(createBond(page)).toBeEnabled();
+    await reads.again("bad");
+    await expect(createBond(page)).toBeDisabled();
+    await reads.again("good");
+    await expect(createBond(page)).toBeEnabled();
+    await expect(bondWork(page)).toHaveValue("5");
+    await expectSignedBond(page, memo, "50000000000000000");
+  });
+}
+
+test("Bond with WORK: a balance that is still loading says so", async ({ page }) => {
+  await installWallet(page);
+  const fixture = await installApiFixtures(page, { holdWalletBalanceReads: true });
+  await openConnected(page, "/?infinity=1");
+  await bondForm(page).getByLabel("Proofs", { exact: true }).fill("546");
+  await bondWork(page).fill("5");
+  await expect(bondStatus(page)).toHaveText("Checking verified spendable WORK before enabling Create bond.");
+  await expect(createBond(page)).toBeDisabled();
+  fixture.releaseWalletBalanceReads();
+  await expect(createBond(page)).toBeEnabled();
+});
+
+async function openBondWithWaitingBatch(page, answer) {
+  const batch = actionRecoveryReceipt("c".repeat(64), { key: "credit-transfer:batch", title: "Review WORK batch",
+    fields: [["Transfer mode", "WORK batch v1"], ["Credit", "WORK"], ["Exact quantity", "2 WORK"]] });
+  await page.addInitScript(([key, value]) => localStorage.setItem(key, value), [ACTION_RECOVERY_STORAGE_KEY, JSON.stringify([batch])]);
+  await installWallet(page);
+  await installApiFixtures(page);
+  await page.route(`**/api/v1/tx/${batch.txid}/status*`, route => route.fulfill({ json: { status: answer.status, confirmed: answer.status === "confirmed" } }));
+  await openConnected(page, "/?infinity=1");
+  await bondForm(page).getByLabel("Proofs", { exact: true }).fill("546");
+  await bondWork(page).fill("5");
+  await expect(bondStatus(page)).toHaveText("An earlier WORK batch is unknown or pending. Check Transaction recovery before spending more WORK. The full batch remains protected. Enter 0 for a bond without WORK.");
+  await expect(createBond(page)).toBeDisabled();
+}
+
+test("Bond with WORK: an earlier WORK batch that still waits is the named reason, until it is confirmed", async ({ page }) => {
+  const answer = { status: "pending" };
+  await openBondWithWaitingBatch(page, answer);
+  answer.status = "confirmed";
+  await revealActionRecovery(page);
+  await page.getByRole("button", { name: "Check transaction status" }).click();
+  await expect.poll(() => page.evaluate(key => JSON.parse(localStorage.getItem(key))[0].status, ACTION_RECOVERY_STORAGE_KEY)).toBe("confirmed");
+  // The next wallet read opens the form.
+  await expect.poll(async () => {
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    return bondStatus(page).count();
+  }, { intervals: [1_100] }).toBe(0);
+  await expectSignedBond(page, "powb", "50000000000000000");
+});
+
+test("Bond with WORK: an earlier WORK batch that still waits leaves a bond without WORK open", async ({ page }) => {
+  await openBondWithWaitingBatch(page, { status: "pending" });
+  await bondWork(page).fill("0");
+  await expectSignedBond(page, "powb");
+});
+
+test("Bond with WORK: the warning of a failed WORK state read ends when no WORK is attached", async ({ page }) => {
+  await openBondWithWork(page, "/?inception=1", "5");
+  await expect(createBond(page)).toBeEnabled();
+  const warning = page.getByText(/Exact-tip actions remain unavailable/u);
+  const reads = await breakReads(page, url => url.pathname === "/api/v1/work-floor");
+  await reads.again("bad");
+  await expect(warning.first()).toBeVisible();
+  await bondWork(page).fill("0");
+  await expect(warning).toHaveCount(0);
+  // A read that is still on its way when the amount goes must not bring the warning back.
+  reads.mode = "good";
+  await bondWork(page).fill("5");
+  await expect(createBond(page)).toBeEnabled();
+  await reads.again("held");
+  await expect.poll(() => reads.waiting).toBe(true);
+  await bondWork(page).fill("0");
+  const answer = page.waitForResponse(response => response.url().includes("/api/v1/work-floor") && response.status() === 503);
+  reads.release();
+  await answer;
+  await page.waitForTimeout(500);
+  await expect(warning).toHaveCount(0);
+});
+
+test("Bond with WORK: the warning of a failed WORK state read stays when an amount is typed again meanwhile", async ({ page }) => {
+  await openBondWithWork(page, "/?inception=1", "5");
+  await expect(createBond(page)).toBeEnabled();
+  const reads = await breakReads(page, url => url.pathname === "/api/v1/work-floor");
+  await reads.again("held");
+  await expect.poll(() => reads.waiting).toBe(true);
+  await bondWork(page).fill("");
+  await bondWork(page).fill("6");
+  // Only this read fails. No later one can show the warning in its place.
+  reads.mode = "good";
+  reads.release();
+  await expect(page.getByText(/Exact-tip actions remain unavailable/u).first()).toBeVisible();
+});
+
+// Only approved senders attach WORK to an Infinity Bond. This wallet is an ordinary one.
+const ORDINARY = SMALL_LETTERS[0];
+async function openInceptionAsOrdinaryWallet(page) {
+  await installWallet(page);
+  await page.addInitScript(address => {
+    window.unisat.getAccounts = window.unisat.requestAccounts = async () => window.__accounts ?? [address];
+  }, ORDINARY);
+  await installApiFixtures(page);
+  await page.route("**/api/v1/token**", route => {
+    const wallet = new URL(route.request().url());
+    if (wallet.searchParams.get("wallet") !== "1" || !wallet.href.includes(ORDINARY)) return route.fallback();
+    return route.fulfill({ json: JSON.parse(JSON.stringify(authoritativeWorkState()).replaceAll(SENDER, ORDINARY)) });
+  });
+  await page.goto("/?folder=inception");
+  await expect(page.locator(".topbar-wallet-button")).toContainText(ORDINARY.slice(0, 8), { timeout: 40_000 });
+  await bondForm(page).getByLabel("Proofs", { exact: true }).fill("546");
+  await bondWork(page).fill("5");
+  await expect(createBond(page)).toBeEnabled();
+}
+
+test("Bond with WORK: a wallet whose WORK is gone is told that it needs some", async ({ page }) => {
+  await openInceptionAsOrdinaryWallet(page);
+  let gone = true;
+  await page.route("**/api/v1/token**", route => {
+    if (!gone || new URL(route.request().url()).searchParams.get("wallet") !== "1") return route.fallback();
+    // The API lists no holder row for this wallet, only its transfers, and a receipt that says 0.
+    const state = JSON.parse(JSON.stringify(authoritativeWorkState()));
+    Object.assign(state.canonicalWorkCapacities[0], { address: ORDINARY, confirmedBalanceSubatoms: "0", transferableBalanceSubatoms: "0" });
+    const move = (txid, senderAddress, recipientAddress) => ({ txid, senderAddress, recipientAddress, amountSubatoms: "1000000000000000000",
+      amountStorageModel: WORK_STORAGE_MODEL, amountVersion: "send3", blockHeight: 960_000, blockIndex: 1, confirmed: true, createdAt: NOW,
+      network: "livenet", paidSats: 546, registryAddress: WORK_REGISTRY, ticker: "WORK", tokenId: WORK_TOKEN_ID });
+    return route.fulfill({ json: { ...state, holders: [], transfers: [move("a".repeat(64), SENDER, ORDINARY), move("b".repeat(64), ORDINARY, SENDER)] } });
+  });
+  const readAgain = async () => { await page.waitForTimeout(1_100); await page.evaluate(() => window.dispatchEvent(new Event("focus"))); };
+  await readAgain();
+  await expect(bondStatus(page)).toHaveText("A confirmed WORK balance is required to attach WORK to an Inception Bond.");
+  await expect(bondForm(page).locator("#bond-work-balance-note")).toContainText("0.0000000000000000 spendable WORK.");
+  await expect(createBond(page)).toBeDisabled();
+  await bondWork(page).fill("0");
+  await expect(createBond(page)).toBeEnabled();
+  await bondWork(page).fill("5");
+  gone = false;
+  await readAgain();
+  await expect(bondStatus(page)).toHaveCount(0);
+  await expect(createBond(page)).toBeEnabled();
+});
+
+test("Bond with WORK: sending a bond ends only the amount it carried", async ({ page }) => {
+  await openInceptionAsOrdinaryWallet(page);
+  const funding = new bitcoin.Transaction();
+  funding.addInput(Buffer.alloc(32, 7), 0);
+  funding.addOutput(bitcoin.address.toOutputScript(ORDINARY), 100_000n);
+  await page.route(`**/api/v1/address/${ORDINARY}/utxo*`, route => route.fulfill({ json: [{ txid: funding.getId(), vout: 0, value: 100_000,
+    status: { block_hash: HASH, block_height: 960_000, confirmed: true } }] }));
+  await page.route(`**/api/v1/tx/${funding.getId()}/hex*`, route => route.fulfill({ json: { hex: funding.toHex() } }));
+  await page.route("**/api/v1/broadcast/tx*", route => route.fulfill({ json: { source: "node",
+    txid: bitcoin.Transaction.fromHex(route.request().postDataJSON().txHex).getId() } }));
+  await page.exposeFunction("fixtureFinishBond", hex => {
+    const psbt = bitcoin.Psbt.fromHex(hex);
+    for (let index = 0; index < psbt.inputCount; index++) psbt.updateInput(index, { finalScriptWitness:
+      Buffer.concat([Buffer.from([2, 72]), Buffer.alloc(72, 1), Buffer.from([33]), Buffer.alloc(33, 2)]) });
+    return psbt.toHex();
+  });
+  await page.evaluate(() => { window.unisat.signPsbt = async hex => {
+    await new Promise(resolve => { window.__sign = resolve; });
+    window.__sign = undefined;
+    return window.fixtureFinishBond(hex);
+  }; });
+  const send = async (words, whileTheWalletAsks = async () => {}) => {
+    await createBond(page).click();
+    await expect.poll(() => page.evaluate(() => Boolean(window.__sign))).toBe(true);
+    await whileTheWalletAsks();
+    await page.evaluate(() => window.__sign());
+    await expect(page.locator(".status-text").first()).toContainText(words);
+  };
+  await openComputerApp(page, "Infinity");
+  await expect(bondForm(page)).toContainText("POWB credit");
+  await send("546 proof Infinity Bond broadcast");
+  await openComputerApp(page, "Inception");
+  await expect(bondWork(page)).toHaveValue("5");
+  await send("with 5.0000000000000000 WORK broadcast", () => bondWork(page).fill("7"));
+  await expect(bondWork(page)).toHaveValue("7");
+  await send("with 7.0000000000000000 WORK broadcast");
+  await expect(bondWork(page)).toHaveValue("0");
+});
+
+test("Bond with WORK: an amount typed for Inception stays out of Infinity, and belongs to one wallet", async ({ page }) => {
+  await openInceptionAsOrdinaryWallet(page);
+  await openComputerApp(page, "Infinity");
+  await expect(bondForm(page)).toContainText("POWB credit");
+  await expect(bondWork(page)).toHaveCount(0);
+  await expect(bondForm(page)).not.toContainText("WORK attached");
+  await expect(createBond(page)).toBeEnabled();
+  await openComputerApp(page, "Inception");
+  await expect(bondWork(page)).toHaveValue("5");
+  await expect(bondForm(page)).toContainText("WORK attached");
+  const switchAccount = accounts => page.evaluate(next => { window.__accounts = next; window.__mailComposeFixture.emit("accountsChanged"); }, accounts);
+  // A locked wallet names no account. The same one finds its amount again.
+  await switchAccount([]);
+  await expect(bondWork(page)).toHaveCount(0);
+  await expect(bondStatus(page)).toHaveCount(0);
+  await expect(createBond(page)).toBeDisabled();
+  await switchAccount([ORDINARY]);
+  await expect(bondWork(page)).toHaveValue("5");
+  await expect(createBond(page)).toBeEnabled();
+  await switchAccount([SENDER]);
+  await expect(page.locator(".topbar-wallet-button")).toContainText("1BPVvi1G");
+  await expect(bondWork(page)).toHaveValue("0");
+});
+
+test("Bond with WORK: a mistyped or too large amount never creates a bond without WORK", async ({ page }) => {
+  await openBondWithWork(page, "/?inception=1", "1,5");
+  const work = bondWork(page);
+  for (const amount of ["1,5", "0.00000000000000001", "-1", "abc"]) {
+    await work.fill(amount);
+    await expect(bondStatus(page)).toContainText("Enter a WORK amount using up to 16 decimal places");
+    await expect(createBond(page)).toBeDisabled();
+  }
+  await work.fill("101");
+  await expect(bondStatus(page)).toHaveText("WORK attachment 101.0000000000000000 exceeds 100.0000000000000000 spendable WORK.");
+  await expect(createBond(page)).toBeDisabled();
+  await work.fill("");
+  await expect(createBond(page)).toBeEnabled();
+  expect(await page.evaluate(() => window.__mailComposeFixture.signCalls)).toBe(0);
+});
+
+const mailWork = page => page.locator("form.compose-pane").getByLabel("WORK each", { exact: true });
+const mailSend = page => page.locator(".mail-send-button");
+const mailStatus = page => page.locator("#compose-send-status");
+const mailRecords = async page => opReturnPayloads(await capturedPsbt(page)).filter(record => record.startsWith("pwt1:"));
+const UNREADABLE_BALANCE = "Your spendable WORK cannot be read right now. This page tries again by itself. Enter 0 to send without WORK.";
+
+async function openMailWithWork(page, amount) {
+  await installWallet(page); await installApiFixtures(page); await openConnectedCompose(page);
+  await fillReadyMail(page, amount);
+}
+
+test("Mail with WORK: the typed amount stays while the balance cannot be read, and goes out with the letter", async ({ page }) => {
+  await openMailWithWork(page, "0.5");
+  await expect(mailSend(page)).toBeEnabled();
+  const reads = await breakWalletReads(page);
+  await reads.again("bad");
+  await expect(mailStatus(page)).toHaveText(UNREADABLE_BALANCE);
+  await expect(mailWork(page)).toHaveValue("0.5");
+  await expect(mailWork(page)).toHaveAccessibleDescription(UNREADABLE_BALANCE);
+  await expect(mailSend(page)).toBeDisabled();
+  // The field stays under the cursor while its text passes through "0".
+  await mailWork(page).press("ControlOrMeta+a");
+  await mailWork(page).pressSequentially("0.25");
+  await expect(mailWork(page)).toHaveValue("0.25");
+  await expect(mailSend(page)).toBeDisabled();
+  await mailWork(page).fill("0");
+  await expect(mailSend(page)).toBeEnabled();
+  await mailWork(page).fill("0.5");
+  await expect(mailSend(page)).toBeDisabled();
+  await reads.again("good");
+  await expect(mailSend(page)).toBeEnabled();
+  await mailSend(page).click();
+  expect(await mailRecords(page)).toEqual([`pwt1:send3:${WORK_TOKEN_ID}:5000000000000000:${RECIPIENT}`]);
+});
+
+test("Mail with WORK: a failed balance read leaves an open review alone", async ({ page }) => {
+  await openMailWithWork(page, "0.5");
+  await mailSend(page).click();
+  const review = page.getByRole("dialog", { name: "Review mail transaction" });
+  await expect(review.locator(".review-work")).toContainText("0.5 WORK");
+  const reads = await breakWalletReads(page);
+  await reads.again("bad");
+  await expect(mailStatus(page)).toHaveText(UNREADABLE_BALANCE);
+  await expect(review).toBeVisible();
+  reads.mode = "good";
+  expect(await mailRecords(page)).toEqual([`pwt1:send3:${WORK_TOKEN_ID}:5000000000000000:${RECIPIENT}`]);
+});
+
+test("Mail with WORK: an earlier WORK batch that still waits is the named reason", async ({ page }) => {
+  await openMailWithWork(page, "0.5");
+  await expect(mailSend(page)).toBeEnabled();
+  const batch = actionRecoveryReceipt("c".repeat(64), { key: "credit-transfer:batch", title: "Review WORK batch",
+    fields: [["Transfer mode", "WORK batch v1"], ["Credit", "WORK"], ["Exact quantity", "1 WORK"]] });
+  await page.evaluate(([key, value]) => localStorage.setItem(key, value), [ACTION_RECOVERY_STORAGE_KEY, JSON.stringify([batch])]);
+  await (await breakWalletReads(page)).again("good");
+  await expect(mailStatus(page)).toHaveText(/^An earlier WORK batch is unknown or pending\. .+ Enter 0 to send without WORK\.$/u);
+  await expect(mailWork(page)).toHaveValue("0.5");
+  await expect(mailSend(page)).toBeDisabled();
+});
+
+test("Mail with WORK: another network keeps the typed amount and says why Send is closed", async ({ page }) => {
+  await openMailWithWork(page, "0.5");
+  await expect(mailSend(page)).toBeEnabled();
+  const chooseNetwork = async (from, to) => {
+    await page.getByRole("button", { name: `Open network menu. Current network: ${from}`, exact: true }).click();
+    await page.getByRole("menuitem", { name: new RegExp(`^${to}`, "u") }).click();
+    await expect(page.getByRole("button", { name: `Open network menu. Current network: ${to}`, exact: true })).toBeVisible();
+  };
+  await chooseNetwork("Mainnet", "Testnet4");
+  await expect(mailStatus(page)).toContainText("WORK can be attached on mainnet only. Enter 0 to send without WORK.");
+  await expect(mailWork(page)).toHaveValue("0.5");
+  await expect(mailSend(page)).toBeDisabled();
+  await chooseNetwork("Testnet4", "Mainnet");
+  await expect(mailWork(page)).toHaveValue("0.5");
+  await expect(mailSend(page)).toBeEnabled();
+});
+
+for (const amount of ["0.5", "1,5"]) test(`Mail with WORK: a typed amount of ${amount} belongs to one wallet, which finds it again in Drafts`, async ({ page }) => {
+  await openMailWithWork(page, amount);
+  const switchAccount = accounts => page.evaluate(next => {
+    window.unisat.getAccounts = window.unisat.requestAccounts = async () => next;
+    window.__mailComposeFixture.emit("accountsChanged");
+  }, accounts);
+  await switchAccount([RECIPIENT]);
+  await expect(page.locator(".topbar-wallet-button")).toContainText("1F1p9UEH");
+  await page.locator(".compose-button:visible").first().click();
+  await expect(page.getByLabel("From")).toHaveValue(RECIPIENT);
+  await expect(mailWork(page)).toHaveCount(0);
+  await switchAccount([]);
+  await expect(page.locator(".topbar-wallet-button")).not.toContainText("1F1p9UEH");
+  await switchAccount([SENDER]);
+  await expect(page.locator(".topbar-wallet-button")).toContainText("1BPVvi1G");
+  await page.locator(".sidebar").getByRole("button", { name: /^Drafts/u }).click();
+  await expect(mailWork(page)).toHaveValue(amount);
+  await expect(mailSend(page)).toBeEnabled({ enabled: amount === "0.5" });
+});
+
+test("Mail with WORK: a wallet whose WORK is gone keeps the typed amount and says why Send is closed", async ({ page }) => {
+  await openMailWithWork(page, "0.5");
+  await expect(mailSend(page)).toBeEnabled();
+  await page.route("**/api/v1/token**", route => {
+    if (new URL(route.request().url()).searchParams.get("wallet") !== "1") return route.fallback();
+    const state = JSON.parse(JSON.stringify(authoritativeWorkState()));
+    Object.assign(state.canonicalWorkCapacities[0], { confirmedBalanceSubatoms: "0", transferableBalanceSubatoms: "0" });
+    return route.fulfill({ json: { ...state, holders: [] } });
+  });
+  await page.waitForTimeout(1_100);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(mailStatus(page)).toContainText("exceeds 0.0000000000000000 spendable WORK");
+  await expect(mailWork(page)).toHaveValue("0.5");
+  await expect(mailSend(page)).toBeDisabled();
+});
+
+for (const amount of ["1,5", "0.5"]) {
+  test(`Mail with WORK: a letter with ${amount} comes back with it from another app, from Publish and after a reload`, async ({ page }) => {
+    await openMailWithWork(page, amount);
+    const expectLetter = async () => {
+      await expect(mailWork(page)).toHaveValue(amount);
+      if (amount === "0.5") return expect(mailSend(page)).toBeEnabled();
+      await expect(mailStatus(page)).toContainText("Enter a WORK amount using up to 16 decimal places");
+      await expect(mailSend(page)).toBeDisabled();
+    };
+    await expectLetter();
+    await openComputerApp(page, "IDs");
+    await expect(page.locator("form.compose-pane")).toHaveCount(0);
+    await openComputerApp(page, "Mail");
+    await expectLetter();
+    await page.getByLabel("Compose type").selectOption("publish");
+    await page.getByRole("button", { name: "Back to Mail", exact: true }).click();
+    await expectLetter();
+    await page.goto("/");
+    await page.locator(".onboarding-pane").getByRole("button", { name: "Connect UniSat" }).click();
+    await expect(page.locator(".topbar-wallet-button")).toContainText("1BPVvi1G");
+    await page.locator(".sidebar").getByRole("button", { name: /^Drafts/u }).click();
+    await expectLetter();
   });
 }

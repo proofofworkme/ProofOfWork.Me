@@ -92,6 +92,11 @@ test("Files signs independent binary parts, recovers a dropped part after reload
   const modal = page.getByRole("dialog", {name:"Publish linked file"});
   await modal.locator('input[type="file"]').setInputFiles(file);
   await expect(modal).toContainText("200,000 bytes");
+  // A fee that is not a plain number is refused, never read as another one.
+  const fee = modal.getByLabel("Fee proofs/vB", {exact:true});
+  await fee.fill("1e3");
+  await expect(modal).toContainText("Enter a valid fee rate");
+  await fee.fill("1");
   for (const width of [320, 768, 1280]) {
     await page.setViewportSize({width, height: width === 320 ? 480 : 800});
     const fits = await modal.evaluate(node => node.scrollWidth <= node.clientWidth + 1 && document.documentElement.scrollWidth <= window.innerWidth + 1);

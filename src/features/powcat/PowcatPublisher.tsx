@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { address as chainAddress } from "bitcoinjs-lib";
 import { ReviewDialog } from "../../shared/components/ReviewDialog";
 import { FeeRateControl } from "../../shared/components/FeeRateControl";
+import { feeRateFromText } from "../../shared/feeRate";
 import type { BitcoinNetwork } from "../../shared/bitcoin/networks";
 import { fetchProofApiJson } from "../../shared/api/proofApiClient";
 import { assertFeeRatePrecision } from "../../walletUtxos";
@@ -32,7 +33,7 @@ export function PowcatPublisher({address, network, defaultFeeRate, wallet, initi
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const identity = draft ?? selected?.identity;
   const count = identity ? stageCount(identity) : 0;
-  const rate = Number(rateInput);
+  const rate = feeRateFromText(rateInput);
   let estimate: number | null = null;
   if (identity && Number.isFinite(rate) && rate >= 0.1) {
     try { estimate = estimatePublication(identity, rate, chainAddress.toOutputScript(address).length, draft); } catch { /* Incomplete rate input. */ }

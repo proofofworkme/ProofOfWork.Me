@@ -86,13 +86,18 @@ alone cannot establish that an immutable grant remains active.
 Typed actions are `mail.send`, `boost.post`, `amo.listwork`, `amo.sealwork`,
 `amo.buywork`, and `publish.article`. The strict request schema lives in
 `schema.mjs`; amounts are canonical whole-proof/subatom decimal strings. The
-WORK listing request accepts exactly `"25000"` or `"250000"` proofs. For the
-larger face, the independent action verifier supplies the current
+WORK listing request accepts exactly `"25000"`, `"250000"` or `"2500000"`
+proofs. For a larger face, the independent action verifier supplies the current
 `work.workAmoV8` admission status at the bound checkpoint. Both the existing
-V8 listing gate and `expandedLiquidity.listingWritesEnabled` must be open. The
-controller checks the 546-proof registry payment, distinct 5,460-proof
-liquidity payment, and the 546-proof wallet ticket at output 2. The plan
-itemizes those outputs along with the independently derived miner fee. Arbitrary PSBTs, raw
+V8 listing gate and that face's own gate must be open:
+`expandedLiquidity.listingWritesEnabled` for 250,000 proofs,
+`expandedLiquidityV2.listingWritesEnabled` for 2,500,000. Neither one admits
+the other face, and a larger face without its own payment rule is refused. The
+controller checks the 546-proof registry payment, the 546-proof wallet ticket
+at output 2 and the distinct liquidity payments after it: 5,460 proofs for
+250,000, or 54,600 and then 5,460 proofs, each to its own address, for
+2,500,000. The plan itemizes those outputs along with the independently derived
+miner fee. Arbitrary PSBTs, raw
 transaction hex, raw message signing, secrets, seed phrases, private keys and
 unknown request fields are rejected. Initial mail requests do not support WORK
 attachments, file attachments or arbitrary output construction.

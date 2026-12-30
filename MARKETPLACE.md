@@ -82,11 +82,11 @@ Each listing mutation pays the 546-proof registry mutation fee. The confirmed ch
 The current flow:
 
 1. The current ID owner chooses an owned confirmed ID.
-2. The owner enters sale terms with price, optional buyer lock, optional receive-address lock, nonce, and optional expiry.
+2. The owner enters sale terms with price, optional buyer lock, optional receive-address lock, nonce, and optional expiry. The price is a whole number of at least 1 proof and is never rounded.
 3. The app publishes `pwid1:list5` and creates a 546-proof seller-controlled sale-ticket UTXO in the listing transaction.
 4. After the listing txid exists, the seller publishes `pwid1:seal5` with a `SIGHASH_SINGLE|ANYONECANPAY` signature for the sale ticket.
 5. A buyer funds one `pwid1:buy5` transaction that spends the sale ticket, pays the seller price plus ticket value, pays the 546-proof registry mutation fee, and writes the ID transfer event.
-6. The resolver accepts the purchase only if the listing is active and sealed, the seller is still the current owner, the sale ticket is spent, seller payment is sufficient, and buyer/receiver constraints match.
+6. The resolver accepts the purchase only if the listing is active and sealed, the seller is still the current owner, the sale ticket is spent, seller payment is sufficient, and buyer/receiver constraints match. The site buys an ID only for the connected wallet; to give it to someone else, the buyer transfers it afterwards. A listing reserved for another buyer cannot be bought there, and the form names that buyer.
 
 The sale ticket is the scarce settlement point. Competing buyers must spend the same outpoint, so only one purchase can confirm. A vandal cannot consume the ticket without paying the seller the required price plus the ticket value.
 
@@ -120,7 +120,7 @@ the implied `.pow` suffix. No DNS event carries a PGP key.
 The current flow:
 
 1. The current `.pow` owner chooses an owned confirmed name.
-2. The owner enters sale terms with price, optional buyer lock, optional resolver-address lock, nonce, and optional expiry.
+2. The owner enters sale terms with price, optional buyer lock, optional resolver-address lock, nonce, and optional expiry. The price is a whole number of at least 1 proof and is never rounded.
 3. The app publishes `pwdns1:list5` and creates a 546-proof seller-controlled sale-ticket UTXO in the listing transaction.
 4. After the listing txid exists, the seller publishes `pwdns1:seal5` with a `SIGHASH_SINGLE|ANYONECANPAY` signature for the sale ticket.
 5. A buyer funds one `pwdns1:buy5` transaction that spends the sale ticket, pays the seller price plus ticket value, pays the 546-proof DNS registry mutation fee, and writes the `.pow` transfer event.
@@ -174,7 +174,7 @@ seals, delistings, and buys pay the credit's own registry directly.
 The current flow:
 
 1. A credit holder chooses a confirmed balance.
-2. The holder publishes `pwt1:list5`, which reserves spendable credit balance and creates a 546-proof seller-controlled sale-ticket UTXO.
+2. The holder publishes `pwt1:list5`, which reserves spendable credit balance and creates a 546-proof seller-controlled sale-ticket UTXO. The form takes a whole price of at least 1 proof and never rounds it; WORK takes its price from the proof face instead.
 3. After the listing txid exists, the seller publishes `pwt1:seal5` with a `SIGHASH_SINGLE|ANYONECANPAY` signature for the sale ticket.
 4. A buyer funds one `pwt1:buy5` transaction that spends the sale ticket, pays the seller price plus ticket value, pays the 546-proof credit registry mutation fee, and writes the buy event.
 5. The credit resolver accepts the purchase only if the listing is active and sealed, the seller still has spendable balance, the sale ticket is spent, seller payment is sufficient, and buyer constraints match.
@@ -228,8 +228,9 @@ unambiguous; a later duplicate cannot move activation.
 
 The original WORK V8 declaration admits the 25,000-proof face. The additive
 [expanded liquidity rules](#expanded-work-liquidity) govern the 250,000-proof
-face separately. Both derive exact Q16 WORK subatoms at the listing's canonical
-position. POWB and INCB are uncapped bond assets: they keep
+and 2,500,000-proof faces, each under its own declaration. All three derive
+exact Q16 WORK subatoms at the listing's canonical position. POWB and INCB are
+uncapped bond assets: they keep
 the seller's chosen whole-bond quantity and hard proof price, while their
 network values and floors remain read-model/accounting outputs from confirmed
 bond issuance, transfers, sales, and mutation fees.
@@ -1310,20 +1311,28 @@ listing admission, or any legacy settlement path.
 ## Expanded WORK liquidity
 
 The November 22 upgrade adds a 250,000-proof WORK book alongside the
-25,000-proof book. A listing's signed `unitFaceProofs` selects its book.
-Listings made under the original declaration keep their identity, reservations,
+25,000-proof book. A 2,500,000-proof book follows the same rules under a
+declaration of its own, and opens at that declaration's first eligible block.
+Until then a List at that face is refused everywhere. A listing's signed
+`unitFaceProofs` selects its book.
+Listings made under an earlier declaration keep their identity, reservations,
 authorization, frozen Q16 terms, and pending or confirmed Seal state. A fresh
 25,000-proof listing uses the same declaration and joins the same book.
 
-| Amount in sats | 25,000-proof List | 250,000-proof List |
-| --- | ---: | ---: |
-| WORK registry fee | 546 | 546 |
-| Liquidity fee to `1GrrXUmBftWhGCF7XfVUQENY8Js6vUiueR` | 0 | 5,460 |
-| Seller-controlled sale ticket locked at output 2 | 546 | 546 |
-| Total funded before the miner fee | 1,092 | 6,552 |
+| Amount in sats | 25,000-proof List | 250,000-proof List | 2,500,000-proof List |
+| --- | ---: | ---: | ---: |
+| WORK registry fee | 546 | 546 | 546 |
+| Liquidity fee to `15uuUe7ZUgHKxEKp2KSXTkSGJr6yoGNvhs` | 0 | 0 | 54,600 |
+| Liquidity fee to `1GrrXUmBftWhGCF7XfVUQENY8Js6vUiueR` | 0 | 5,460 | 5,460 |
+| Seller-controlled sale ticket locked at output 2 | 546 | 546 | 546 |
+| Total funded before the miner fee | 1,092 | 6,552 | 61,152 |
 
-The registry, ticket and larger-tier liquidity payment are distinct outputs
-in the initial List transaction. The ticket keeps its existing output script.
+The registry, ticket and larger-tier liquidity payments are distinct outputs
+in the initial List transaction. Each liquidity fee is exactly one output with
+the exact script and amount, and the two fees may come in either order. The
+registry and liquidity fees count once as marketplace fees: 546, 6,006 or
+60,606 sats for one List.
+The ticket is principal, not a fee, and keeps its existing output script.
 Confirmation freezes the amount and price from the canonical state immediately
 before the listing using its exact face as `F` in the V8 formula. The seller
 can then review the ticket authorization and separately review its publication.
@@ -1332,27 +1341,34 @@ Canceling publication leaves the authorization unpublished. Publication pays
 the 546-sat ticket principal to the seller alongside the frozen sale price.
 Seller proceeds and sale volume use only that price.
 
-The additive declaration and matching canonical replay govern the larger
-face. Fresh 250,000-proof List requires verified activation, matching index
-state and live admission. An unavailable larger tier leaves the original
-declaration in force. Global V8 admission and existing settlement checks
-continue to apply. The Q16 migration and relic cutover belong to the original
-declaration.
+Each larger face has its own additive declaration, first eligible block and
+matching canonical replay. A fresh List at that face requires its verified
+activation, matching index state and live admission. One tier never stands in
+for another, and an unavailable larger tier leaves the other books in force. A
+List confirmed before its face's first eligible block, or without its exact
+fees, is invalid at every later height. Its payments are not returned; the
+seller can still spend the ticket. Global V8 admission and existing settlement
+checks continue to apply. The Q16 migration and relic cutover belong to the
+original declaration.
 
 ## WORK buy-back
 
-ProofOfWork.Me buys sealed WORK listings back from both books. Buy-back is an
+ProofOfWork.Me buys sealed WORK listings back from every book. Buy-back is an
 operating practice, not a protocol rule: each purchase is an ordinary
-`pwt1:buy5` settlement that any buyer could make, and a listing can be bought
-or delisted by anyone before a buy-back confirms.
+`pwt1:buy5` settlement that any buyer could make. Before a buy-back confirms,
+an open listing can be bought by anyone, or delisted by its seller.
 
 | Book | Buy-back address | Funded by |
 | --- | --- | --- |
 | 25,000-proof | `19MXUmBgBN3nJr2V1yvEdysZBB8cYSaHk4` | Sweeps of 546-proof WORK registry fees |
-| 250,000-proof | `1GrrXUmBftWhGCF7XfVUQENY8Js6vUiueR` | The 5,460-proof liquidity fee of each 250,000-proof List |
+| 250,000-proof | `1GrrXUmBftWhGCF7XfVUQENY8Js6vUiueR` | The 5,460-proof liquidity fee of each 250,000-proof and 2,500,000-proof List |
+| 2,500,000-proof | `15uuUe7ZUgHKxEKp2KSXTkSGJr6yoGNvhs` | The 54,600-proof liquidity fee of each 2,500,000-proof List |
 
-Each address buys one confirmed, sealed, unspent listing from its own book,
-chosen in this order:
+Each address buys one confirmed, sealed, unspent listing from its own book. It
+skips a listing reserved for another buyer (`saleAuthorization.buyerAddress`),
+because only that buyer can settle it, and one that ended or ends within a day
+(`saleAuthorization.expiresAt`), because AMO closes it to buyers. Among the
+others it takes the first in this order:
 
 1. the earliest listing block (`frozenTerms.listingBlockHeight`);
 2. the highest buyer arb, which is the live WORK floor value of the frozen
@@ -1373,14 +1389,15 @@ value, sale volume, or Growth lane.
 each buy-back address, its confirmed balance against the next listing's price
 with pending value stated separately, the next listing and seller under the
 rule above, recent address activity, and the WORK, ID and DNS registry
-addresses with their unswept balances. It reads the AMO browse snapshot
-oldest-first, which orders by block time; because block time can move
-backward between blocks, the page reads six hours past the first buyable
-listing and then ranks by exact listing position. It needs no wallet, signs
-nothing, and is display evidence only: it does not establish current
-buyability or signing authority. The WORK registry balance is one read shared by
-all visitors, refreshed at most every ten minutes and shown with the block it
-was read at.
+addresses with their unswept balances. If it skips every sealed listing of a
+book, it says that none is open to the buy-back address.
+It reads the AMO browse snapshot oldest-first, which orders by block time;
+because block time can move backward between blocks, the page reads six hours
+past the first listing the address can buy and then ranks by exact listing
+position. It needs no wallet, signs nothing, and is display evidence only: it
+does not establish current buyability or signing authority. The WORK registry
+balance is one read shared by all visitors, refreshed at most every ten minutes
+and shown with the block it was read at.
 
 ## Current Infinity Bond / POWB Model
 
@@ -1521,7 +1538,7 @@ WORK book queries filter the canonical face before counting and paginating.
 The page, exact listing-txid search and continuation cursor share the selected
 book. Snapshot-wide asset counts still describe the complete snapshot.
 The shared Best ask above the books reports the highest exact buyer arbitrage
-among compatible confirmed, sealed WORK tickets across both tiers at that
+among compatible confirmed, sealed WORK tickets across every tier at that
 snapshot.
 Search, sorting, asset and seal filters run against the complete server snapshot;
 the browser downloads only the requested page. WORK buyer-arb sorting uses the
@@ -1763,7 +1780,7 @@ Automatic invalidation rules:
 - Any confirmed `pwid1:t` ownership transfer cancels active listings for that ID.
 - Any confirmed `pwid1:buy5` AMO purchase cancels active listings for that ID.
 - Any confirmed credit `pwt1:buy5` sale-ticket spend closes the active credit listing and records the sale.
-- Expired sale authorizations are ignored by the resolver.
+- Expired sale authorizations are ignored by the resolver. AMO closes a listing with an end to buyers one day before it and shows the end in the purchase review. The ID and `.pow` books mark it Closed; in the credit and bond books Buy says so when it is pressed. From then on it cannot be sealed; in that last day the seller can still delist it.
 - Delistings cancel the referenced listing after confirmation.
 
 ## Pending Visibility

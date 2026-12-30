@@ -1,6 +1,6 @@
 import {
   WORK_AMO_EXPANDED_FACE_PROOFS, WORK_AMO_LISTING_REGISTRY_SCRIPT,
-  WORK_AMO_LIQUIDITY_FEE_SATS, WORK_AMO_LIQUIDITY_FEE_SCRIPT,
+  WORK_AMO_LIQUIDITY_FEE_ADDRESS, WORK_AMO_LIQUIDITY_TIERS, workAmoLiquidityTier,
 } from "../../src/shared/protocol/workAmoExpandedLiquidity.mjs";
 import { linkedArticleCanonicalProjectionMatches, publishLinkedCapabilityKey } from '../publish-linked.mjs';
 import { measurePrivatePhase } from "../wallet-read-observation.mjs";
@@ -118,6 +118,7 @@ import {
 } from "../work-q16-pending-projection.mjs";
 import {
   workAmoExpandedLiquiditySchemaReady,
+  workAmoExpandedLiquidityV2SchemaReady,
   workPrecisionV2ConstraintAudit as sharedWorkPrecisionV2ConstraintAudit,
 } from "../work-precision-v2-schema.mjs";
 import {
@@ -145,7 +146,7 @@ import {
 import {
   tokenListingTransactionCanProjectActive,
   workListingFaceProofs,
-  workListingLiquidityPayment,
+  workListingLiquidityFees,
 } from "../token-listing-lifecycle.mjs";
 import {
   WORK_AMO_V4_UNIT_MODEL,
@@ -7732,16 +7733,24 @@ async function workPrecisionV2MigrationFullAuditWithBound({
   }
 }
 
-export async function proofIndexWorkAmoExpandedLiquiditySchemaReady() {
+async function workAmoV8TermsCheckDefinition() {
   const pool = proofIndexPool();
-  if (!pool) return false;
+  if (!pool) return undefined;
   const result = await pool.query(`
     SELECT pg_get_constraintdef(oid) AS definition
     FROM pg_constraint
     WHERE conrelid = to_regclass('proof_indexer.work_amo_v8_listing_terms')
       AND conname = 'work_amo_v8_terms_values' AND convalidated
   `);
-  return workAmoExpandedLiquiditySchemaReady(result.rows[0]?.definition);
+  return result.rows[0]?.definition;
+}
+
+export async function proofIndexWorkAmoExpandedLiquiditySchemaReady() {
+  return workAmoExpandedLiquiditySchemaReady(await workAmoV8TermsCheckDefinition());
+}
+
+export async function proofIndexWorkAmoExpandedLiquidityV2SchemaReady() {
+  return workAmoExpandedLiquidityV2SchemaReady(await workAmoV8TermsCheckDefinition());
 }
 
 export async function proofIndexWorkPrecisionV2MigrationReadiness(
@@ -16153,6 +16162,7 @@ function tokenListingFromEventPayload(payload, row = {}) {
     ...(payload?.liquidityFeeSats !== undefined ? {
       liquidityFeeSats: payload.liquidityFeeSats, liquidityFeeVout: payload.liquidityFeeVout,
     } : {}),
+    ...(payload?.liquidityFees !== undefined ? { liquidityFees: payload.liquidityFees } : {}),
     liveNetworkValueSats: rowNumber(payload, "liveNetworkValueSats"),
     marketplaceMutationFeeSats: rowNumber(payload, "marketplaceMutationFeeSats"),
     minerFeeSats: rowNumber(payload, "minerFeeSats"),
@@ -23026,10 +23036,10 @@ export function normalizeHistoryEventItem(
       const tags = new Set(normalized.tags);
       tags.add(`${face.toLocaleString("en-US")}-proof tier`);
       if ((confirmed || (valid === true && confirmationStatus === "pending")) &&
-          kind === "token-listing" && face === WORK_AMO_EXPANDED_FACE_PROOFS) {
-        const payment = workListingLiquidityPayment(item);
+          kind === "token-listing" && workAmoLiquidityTier(face)) {
+        const fees = workListingLiquidityFees(item);
         tags.add(`${WORK_AMO_V5_MIN_REGISTRY_PAYMENT_SATS} registry proofs`);
-        tags.add(`${payment.liquidityFeeSats.toLocaleString("en-US")} liquidity fee proofs`);
+        for (const { sats } of fees) tags.add(`${sats.toLocaleString("en-US")} liquidity fee proofs`);
       }
       normalized.tags = [...tags];
     }
@@ -31230,6 +31240,8 @@ function tokenListingFromCreditListingRow(row, network) {
       liquidityFeeSats: row.listing_event_payload.liquidityFeeSats,
       liquidityFeeVout: row.listing_event_payload.liquidityFeeVout,
     } : {}),
+    ...(row?.listing_event_payload?.liquidityFees !== undefined
+      ? { liquidityFees: row.listing_event_payload.liquidityFees } : {}),
     amount: workAmount
       ? workAmount.amount
       : isBondTokenId(tokenId)
@@ -44684,6 +44696,25 @@ export async function proofIndexConfirmedValueEventsAfterBlock(
 
   const minBlock = Number(blockHeight) || 0;
   const idRegistryAddress = ID_REGISTRY_ADDRESSES[network] ?? "";
+  // A larger List proves each recorded fee by its own output. A face without an
+  // entry matches no branch, so its payment is never verified.
+  const byListTier = (sql) => `CASE unit_face_proofs ${WORK_AMO_LIQUIDITY_TIERS.map((tier) =>
+    `WHEN '${tier.unitFaceProofs}'::jsonb THEN ${sql(tier)}`).join(" ")} END`;
+  const listTierSats = byListTier(({ totalFeeSats }) =>
+    WORK_AMO_V5_MIN_REGISTRY_PAYMENT_SATS + totalFeeSats);
+  const listTierFeesPaid = byListTier(({ fees }) => `(
+            ${fees.map(({ address, sats }, index) => `liquidity_fees->${index}->>'address' = '${address}'
+            AND liquidity_fees->${index}->'sats' = '${sats}'::jsonb`).join(" AND ")}
+            AND liquidity_fees->${fees.length} IS NULL
+            AND (
+              SELECT count(*) FROM proof_indexer.tx_outputs liquidity
+              WHERE liquidity.network = $1 AND liquidity.txid = filtered_events.txid
+                AND liquidity.vout <> 2
+                AND (${fees.map(({ scriptPubKeyHex, sats }, index) => `(
+                  liquidity.vout::text = liquidity_fees->${index}->>'vout'
+                  AND liquidity.scriptpubkey = '${scriptPubKeyHex}'
+                  AND liquidity.value_sats = ${sats})`).join(" OR ")})
+            ) = ${fees.length})`);
   const result = await pool.query(
     `
       WITH latest_scan AS (
@@ -44708,11 +44739,17 @@ export async function proofIndexConfirmedValueEventsAfterBlock(
             e.kind = 'token-listing' AND e.protocol = 'pwt1'
             AND e.payload->>'tokenId' = '${WORK_TOKEN_ID}'
             AND e.payload->'saleAuthorization'->>'version' = 'pwt-sale-v8'
-            AND e.payload->'saleAuthorization'->'unitFaceProofs' = '${WORK_AMO_EXPANDED_FACE_PROOFS}'::jsonb,
+            AND e.payload->'saleAuthorization'->'unitFaceProofs' > '25000'::jsonb,
             false
           ) AS expanded_list,
-          e.payload->>'liquidityFeeVout' AS liquidity_fee_vout,
-          e.payload->'liquidityFeeSats' AS liquidity_fee_sats,
+          e.payload->'saleAuthorization'->'unitFaceProofs' AS unit_face_proofs,
+          CASE e.payload->'saleAuthorization'->'unitFaceProofs'
+            WHEN '${WORK_AMO_EXPANDED_FACE_PROOFS}'::jsonb THEN jsonb_build_array(jsonb_build_object(
+              'address', '${WORK_AMO_LIQUIDITY_FEE_ADDRESS}',
+              'sats', e.payload->'liquidityFeeSats',
+              'vout', e.payload->'liquidityFeeVout'))
+            ELSE e.payload->'liquidityFees'
+          END AS liquidity_fees,
           CASE
             WHEN e.protocol = 'pwid1' AND e.kind = 'id-register'
               THEN ${ID_REGISTRATION_PRICE_SATS}
@@ -44792,16 +44829,12 @@ export async function proofIndexConfirmedValueEventsAfterBlock(
           txid,
           registry_address,
           bool_or(expanded_list) AS expanded_list,
-          bool_and(CASE WHEN expanded_list THEN COALESCE(
-            liquidity_fee_sats = '${WORK_AMO_LIQUIDITY_FEE_SATS}'::jsonb AND EXISTS (
-              SELECT 1 FROM proof_indexer.tx_outputs liquidity
-              WHERE liquidity.network = $1 AND liquidity.txid = filtered_events.txid
-                AND liquidity.vout::text = liquidity_fee_vout AND liquidity.vout <> 2
-                AND liquidity.scriptpubkey = '${WORK_AMO_LIQUIDITY_FEE_SCRIPT}'
-                AND liquidity.value_sats = ${WORK_AMO_LIQUIDITY_FEE_SATS}
-            ), false) ELSE true END) AS liquidity_verified,
+          bool_and(CASE WHEN expanded_list
+            THEN COALESCE(${listTierFeesPaid}, false)
+            ELSE true END) AS liquidity_verified,
+          max(CASE WHEN expanded_list THEN ${listTierSats} END) AS expanded_sats,
           max(CASE WHEN expanded_list
-            THEN ${WORK_AMO_V5_MIN_REGISTRY_PAYMENT_SATS + WORK_AMO_LIQUIDITY_FEE_SATS}
+            THEN ${listTierSats}
             ELSE amount_sats END)::bigint AS expected_min_sats,
           count(*)::int AS event_count,
           max(block_height)::int AS max_event_block,
@@ -44830,8 +44863,7 @@ export async function proofIndexConfirmedValueEventsAfterBlock(
           payment.kind,
           payment.txid,
           payment.registry_address,
-          CASE WHEN payment.expanded_list THEN
-            ${WORK_AMO_V5_MIN_REGISTRY_PAYMENT_SATS + WORK_AMO_LIQUIDITY_FEE_SATS}::text
+          CASE WHEN payment.expanded_list THEN payment.expanded_sats::text
             ELSE COALESCE(sum(output.value_sats), 0)::text END AS total_sats,
           payment.expected_min_sats,
           payment.event_count,
@@ -44860,6 +44892,7 @@ export async function proofIndexConfirmedValueEventsAfterBlock(
           payment.registry_address,
           payment.expected_min_sats,
           payment.expanded_list,
+          payment.expanded_sats,
           payment.liquidity_verified,
           payment.event_count,
           payment.max_event_block,

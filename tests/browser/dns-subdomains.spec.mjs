@@ -196,6 +196,19 @@ test("Subdomain creation reviews exact self-payment and record and blocks an own
   expect(state.broadcastCalls).toBe(0);
 });
 
+test("A subdomain resolver typed in capital letters is shown and signed in small letters", async ({ page }) => {
+  await fixture(page);
+  const form = await openOwner(page);
+  const resolver = form.getByLabel("Resolver override (optional)");
+  await resolver.fill("BC1QFWYTLZYR3YM3ENZ2EUTWTJSF9KKF6UQKJYDK3E");
+  await expect(resolver).toHaveValue("bc1qfwytlzyr3ym3enz2eutwtjsf9kkf6uqkjydk3e");
+  await form.getByRole("button", { name: "Review subdomain transaction" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Continue to wallet" }).click();
+  await expect(page.locator(".status-text")).toContainText("User rejected subdomain signature");
+  const signed = decodedRecord(await page.evaluate(() => window.__dnsFixture.signed[0]));
+  expect(signed.resolver).toBe("bc1qfwytlzyr3ym3enz2eutwtjsf9kkf6uqkjydk3e");
+});
+
 test("Subdomain update and revoke preserve exact resolver semantics in reviewed transactions", async ({ page }) => {
   const state = await fixture(page); state.records = [child(state.root)];
   const form = await openOwner(page);

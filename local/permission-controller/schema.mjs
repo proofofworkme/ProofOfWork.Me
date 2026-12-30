@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { permissionFeeRateProofsQ8 } from '../../src/shared/protocol/permissions.mjs'
-import { WORK_AMO_FACE_PROOFS } from '../../src/shared/protocol/workAmoExpandedLiquidity.mjs'
+import { WORK_AMO_FACE_PROOFS, workAmoLiquidityTier } from '../../src/shared/protocol/workAmoExpandedLiquidity.mjs'
 
 export class PermissionError extends Error {
   constructor(code, message = code) { super(message); this.name = 'PermissionError'; this.code = code }
@@ -55,6 +55,12 @@ export function normalizePolicy(policy) {
   }
   return JSON.parse(canonical(policy))
 }
+/** Liquidity fee rule for a WORK List face, null for the original 25,000. A larger face without a rule is refused. */
+export function workListTier(faceProofs) {
+  const face = WORK_AMO_FACE_PROOFS.find(value => faceProofs === String(value)), tier = workAmoLiquidityTier(face)
+  if (face === undefined || (face > 25_000 && !tier)) fail('UNSUPPORTED_WORK_FACE')
+  return tier
+}
 export function normalizeRequest(request) {
   exactKeys(request, ['operationId', 'action', 'payload'])
   if (typeof request.operationId !== 'string' || !/^[A-Za-z0-9_-]{16,96}$/.test(request.operationId) || !ACTIONS.includes(request.action)) fail('INVALID_REQUEST')
@@ -70,8 +76,7 @@ export function normalizeRequest(request) {
     case 'boost.post': exactKeys(p, ['text', 'proofs']); text(p.text, 560); if ([...p.text].length > 140) fail('BOOST_TOO_LONG'); integer(p.proofs, { positive: true }); break
     case 'publish.article': exactKeys(p, ['title', 'body', 'proofs']); text(p.title, 512); text(p.body, 90_000); integer(p.proofs, { positive: true }); break
     case 'amo.listwork':
-      exactKeys(p, ['faceProofs'])
-      if (!WORK_AMO_FACE_PROOFS.some(face => p.faceProofs === String(face))) fail('UNSUPPORTED_WORK_FACE')
+      exactKeys(p, ['faceProofs']); workListTier(p.faceProofs)
       break
     case 'amo.sealwork': case 'amo.buywork': exactKeys(p, ['listingTxid']); if (!TXID.test(p.listingTxid)) fail('INVALID_LISTING_TXID'); break
   }
