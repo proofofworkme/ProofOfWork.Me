@@ -1088,7 +1088,7 @@ and release health are recorded once under "Shared token-state builds".
 `scripts/check-work-floor-display-live.mjs` passed at block 981259. The
 two-block case had not been observed in production when this was recorded.
 
-### Credit reads must name a credit or a wallet — 2026-12-29 (not installed)
+### Credit reads must name a credit or a wallet — 2026-12-29 (installed 2026-12-30)
 
 `GET /api/v1/token` with no asset and no wallet returned every credit's whole
 ledger. One such request at 16:26:17 UTC on 2026-12-29 took 19.8 seconds and
@@ -1129,6 +1129,84 @@ curl -s -w '\n%{http_code}\n' "https://computer.proofofwork.me/api/v1/token?netw
 It must print `TOKEN_SCOPE_REQUIRED` and 400. `server/unscoped-token-read.test.mjs`
 runs the real request checks and the indexer's read. To roll back, restore the
 previous `proof-api.mjs`; the indexer script works with either version.
+
+The install record below has the hashes, checks and rollback.
+
+### Credit read refusal install record — 2026-12-30 UTC
+
+With the owner's approval, pull request 185 reached the node on 2026-12-30 UTC from
+commit `77c9d1a30d48fe4f99c5573d23c757b2d4a6f98e`, through the same install tool as
+the 2026-12-29 update. The owner approved up to 45,000 bytes, undo included; 24,500
+were granted and 20,164 sent.
+
+| File | Update started (UTC) | Before, SHA-256 | After, SHA-256 |
+|---|---|---|---|
+| `scripts/backfill-proof-indexer.mjs` | 16:04:42 | `00cfa1d8efd52b60328e4c1c633c87967f5ab0a643d495f6890cb928d2fb91b5` | `bdaac918913e53b4bfd477db9587f28674e498e16d984d7c19ccc126702b5986` |
+| `server/proof-api.mjs` | 16:04:49 | `b7e4fa6a046d76b721f30d88ba502be3946cebf7866a44313598cc5b71ecc089` | `038a22f0daff98787d0b50f05de952bd72aa2bb4550eed12427231cf52fe0f9b` |
+
+The updates carry the pull request's lines and change nothing else in the installed
+files. The indexer script went first, so the API never refused an indexer that had
+not learned to identify itself. The gateway, API and worker restarted once for each
+file, and no restore was needed. The receipts are
+`token-read-fix-indexer-20261229T000000Z.json` and
+`token-read-fix-api-20261229T000000Z.json` in
+`/var/lib/proofofwork/amo-forward-settings/`; the time in their names is a label. The
+accepted overlay list kept its 107 overlays and moved to manifest
+`fa0b4e6a5520dcbf542a252ead237e32e018d1e01e6cb97d60cf55811a24097d`, with evidence in
+`/data/proofofwork-release-backups/node-token-read-fix-receipts-20261229`. The runtime
+archive that followed has runtime SHA-256
+`2c1a3c2795d66be84e4787ef74bee919743b2b157cd6ead239273871fea738dc` and archive
+SHA-256 `38fabdae65b210ccc48b8da9a7adf6802243345b109237d79dc12484dde584f3`, and
+release health verified 42 of 42 archives.
+
+Before the install, local copies of the installed files were updated, failed on
+purpose and restored, then updated and undone. Both new undo commands and the 20 API
+and indexer undo commands held then each restored their earlier file. The pull
+request's five tests could not run on the earlier files and passed on the updated
+ones. The index recovery check passed 553 of 558 on both, with the same five
+differences. The updated API, started without a database next to the earlier one,
+refused the three open reads with 400 and answered the other four reads tried with a
+503, as the earlier one did.
+
+| Check | Result |
+|---|---|
+| `/api/v1/token?network=testnet` | 400 `TOKEN_SCOPE_REQUIRED` |
+| `/api/v1/token` | 400, 354 bytes in 0.44 s; the 2026-12-29 reply was 329,576,689 bytes in 19.8 s |
+| `/api/v1/token?address=x` (an address without `wallet=1`) | 400 `TOKEN_SCOPE_REQUIRED` |
+| `/api/v1/token-summary?compact=1` and `/api/v1/token-history?kind=holders` | 200 |
+| `/api/v1/token?asset=POWB` | 200 |
+| Log page (`scripts/check-log-pending-drift-live.mjs`) | passed at block 982323: 55,917 confirmed, 16 pending |
+| WORK floor display (`scripts/check-work-floor-display-live.mjs`) | passed |
+| Wallet reservations (`scripts/check-wallet-reservations-live.mjs`) | passed |
+| Articles (`scripts/check-publish-ssr-live.mjs`) | 34 of 34 |
+| Mail (`scripts/check-mail-regressions.mjs`) | passed |
+| Marketplace (`scripts/check-marketplace-regressions.mjs`) | passed |
+| One-hour watch | clean to 17:08 UTC: no restart, 13 answers of 503 and no other 5xx |
+
+The livenet read was tried only after testnet was refused, because an API without
+this change would have built the full reply. The watch paused once, at 16:11 UTC, for
+a log line it did not know: `Proof index token-history shadow read returned no
+payload.` The API had logged the same line six times before the install.
+
+From 16:04:49 to 17:07:30 UTC, `/api/v1/token` answered 31 reads with 200, 4 with 400
+and 5 with 503. All four 400s were our own checks. The largest reply was 5,066,839
+bytes, for one wallet.
+
+API memory just before the install was 5.7 GB in use with a peak of 8.8 GB, after 24.0
+hours. About an hour after the second restart it was 3.6 GB with a peak of 5.5 GB. A
+restart also empties the memory, so these readings show no saving.
+
+A public `asset=WORK` read without a wallet or `fresh=1` can still build the whole WORK
+ledger. The indexer's own full read has not been exercised in production, because its
+ledger snapshot (`POW_INDEX_WORKER_BACKFILL_STORE_LEDGER_SNAPSHOT`) is off there.
+
+To roll back, send the two held undo commands, the API first and then the indexer
+script, with one restart each; together they hold 4,792 bytes. The API command restores
+`b7e4fa6a…` and must run before the undo of the 2026-12-29 API update. The indexer
+command restores `00cfa1d8…` and must run before the undo of the 2026-12-28 indexer
+update. Each command expects the file this install left in place, so undo any later
+update of the same file first. Undoing only the API is enough to accept the open read
+again.
 
 ### Expired wallet replies leave the API's memory (2026-12-28; installed 2026-12-28 UTC)
 
