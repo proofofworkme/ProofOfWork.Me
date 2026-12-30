@@ -2047,6 +2047,7 @@ function isolatedFunction(path, name, globals = {}) {
             "canonicalProtocolItemForPostgres",
             "workAmoV5RawPayloadForPreparedPosition",
             "workAmoV5PwidRegistryAttribution",
+            "workAmoListBeforeSameBlockActions",
           ],
           workAmoV5PwidRegistryAttribution: [
             "addressFromVout",

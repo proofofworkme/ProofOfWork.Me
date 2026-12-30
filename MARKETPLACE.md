@@ -305,7 +305,10 @@ After activation:
 The relational WORK V2 market projection is confirmed-only. A V3 list, seal,
 sale, or close may update `credit_listings` only from its own valid confirmed
 action event. Aggregate lifecycle rows cannot rewrite a different action's
-event. Every table-backed V3 read independently requires the original listing
+event. A List whose Seal, Buy or Delist confirms in the same block is stored as
+it stood at its own position, and the later action writes its own event and
+updates the listing.
+Every table-backed V3 read independently requires the original listing
 event, transaction, and canonical block; a sealed row additionally requires
 its valid confirmed seal event, and a terminal row requires its valid
 confirmed sale or close event. When a canonical block resolves a pending V3

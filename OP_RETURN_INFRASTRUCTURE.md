@@ -454,6 +454,36 @@ an opened, carried and sealed larger List.
 without a production overlay, and installs it with the same hash fences,
 drained restart and automatic restore. Any other path is refused.
 
+## A List and its Seal in one block stop the indexer — 2026-12-29 (not installed)
+
+A WORK AMO List can confirm in the same block as its Seal, its Delist, or its
+Seal and Buy, and the engine accepts all three. The indexer refused such a block
+with "Canonical AMO raw candidate coverage diverged" and could not move past it.
+The app waits for a List to confirm before it seals or delists, so this needs
+transactions made outside the app. Tests found it; the live node was not
+checked.
+
+The confirmed verifier returns each listing as it stands after the whole block,
+so the List's row already named the later Seal, sale or Delist.
+`workMarketV2EventIsActionBound` in `scripts/backfill-proof-indexer.mjs` refuses
+a List row like that, because an aggregate lifecycle row looks the same. The
+List was never stored, and the coverage check then found it missing.
+
+`bindPreparedTransactionsToWorkAmoV5Replay` now stores the List as it stood at
+its own position. It removes the later action's fields only when the same sealed
+block holds that exact valid record for the listing: block, position, txid, kind
+and listing must all agree. The later action keeps its own record, event and
+listing update. The refusal rule is unchanged, so a List row that names any
+other later action is still refused.
+
+Blocks that the indexer could already store keep the same rows. Validation,
+amounts, fees and accounting are unchanged, and stored history is not rewritten.
+`scripts/check-amo-same-block-lifecycle.test.mjs` runs these blocks for both
+listing sizes through the engine, the API's row builder, and the indexer's
+binding, event store and coverage check. Only
+`scripts/backfill-proof-indexer.mjs` changes at run time, and the repair takes
+effect only after that file is updated on the node.
+
 ## Retention repair for the published 9b202c66062b release — 2026-12-05
 
 Release `9b202c66062b-20261204T223002Z` was published and verified over HTTPS on
@@ -6416,7 +6446,9 @@ instead of falling back to process time. Any string tie-breaker used to canonica
 normalized unsigned UTF-8 bytes. Locale-sensitive comparison is forbidden and
 cannot replace the four-integer confirmed position. The replay record
 overwrites validity, exact reason, canonical output,
-and frozen terms before persistence. Every raw or derived replay record and
+and frozen terms before persistence. A valid WORK List whose Seal, Buy or Delist
+confirmed in the same block is stored without that later action's fields.
+Every raw or derived replay record and
 every prepared item must be consumed exactly once. Invalid raw outcomes are
 stored as audit rows but emit no derived children and skip every derived
 projection mutation; any mismatch aborts the whole block.

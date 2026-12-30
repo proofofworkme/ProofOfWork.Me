@@ -1,23 +1,22 @@
 {
   "format": "pow-upgrade-impact-v1",
-  "upgrade": "credit-read-scope",
+  "upgrade": "amo-same-block-lifecycle",
   "liveCheck": "scripts/check-wallet-reservations-live.mjs",
   "ciTests": [
-    "server/unscoped-token-read.test.mjs",
+    "scripts/check-amo-same-block-lifecycle.test.mjs",
     "scripts/check-upgrade-impact.test.mjs"
   ],
   "reviews": [
     {
       "targets": [
-        "api",
         "backfill-reorg",
         "indexer"
       ],
       "disposition": "affected",
-      "reason": "A public GET /api/v1/token that names neither an asset nor a wallet now gets 400 TOKEN_SCOPE_REQUIRED with the routes to use, instead of a reply of about 330 MB built in the API process. The indexer's optional full ledger snapshot is the only repository caller. It now authenticates that one loopback read, still passes the canonical read gate, and stops instead of storing an empty state if the read is refused. Install the indexer script before or with the API. Rollback is the previous proof-api.mjs.",
+      "reason": "The indexer refused a whole block, and could not move past it, when a WORK AMO List confirmed in the same block as its Seal, its Delist, or its Seal and Buy. It now stores the List as it stood at its own position, but only when the same sealed block holds that exact valid later record. Any other List row that names a later action is still refused. Blocks it could already store give the same rows. Rollback is the previous backfill-proof-indexer.mjs.",
       "evidence": [
-        "server/unscoped-token-read.test.mjs",
-        "server/proof-api.mjs",
+        "scripts/check-amo-same-block-lifecycle.test.mjs",
+        "scripts/check-index-recovery-behavior.mjs",
         "scripts/backfill-proof-indexer.mjs"
       ]
     },
@@ -25,6 +24,7 @@
       "targets": [
         "accounting",
         "activity",
+        "api",
         "boost",
         "browser",
         "code",
@@ -56,15 +56,12 @@
         "work"
       ],
       "disposition": "compatible",
-      "reason": "Every page and wallet read already names a credit, or sends an address with wallet=1, or uses the summary and history routes, and those requests pass unchanged. No page, wire format, accounting, signing or stored data changes. The branch also carries main's publication and staging-cleanup tooling for the 71967d1811bb over 0b476bf0869e pair unchanged, including the cleanup record that names its releases; it does not touch the API or a built surface.",
+      "reason": "No API, reader, page, wire format, signing or accounting changes. A List and its later action from one block give the kinds of rows these surfaces already read when the two confirm in separate blocks. Both listing sizes keep their fees, amounts and totals, and no stored history changes.",
       "evidence": [
-        "server/unscoped-token-read.test.mjs",
-        "src/App.tsx",
-        "src/features/boost/boostWallet.ts",
-        "src/features/code/codeWallet.ts",
-        "src/features/jobs/jobsWorkCapacity.ts",
-        "deploy/publish/check-preservation-admission.test.py",
-        "deploy/ui-retention/check-scratch-working-files.test.py"
+        "scripts/check-amo-same-block-lifecycle.test.mjs",
+        "scripts/check-work-amo-v5.mjs",
+        "server/proof-api.mjs",
+        "server/db/proof-index-reader.mjs"
       ]
     }
   ]
