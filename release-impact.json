@@ -1,23 +1,22 @@
 {
   "format": "pow-upgrade-impact-v1",
-  "upgrade": "work-credit-read-scope",
+  "upgrade": "amo-same-block-lifecycle",
   "liveCheck": "scripts/check-wallet-reservations-live.mjs",
   "ciTests": [
-    "server/unscoped-token-read.test.mjs",
+    "scripts/check-amo-same-block-lifecycle.test.mjs",
     "scripts/check-upgrade-impact.test.mjs"
   ],
   "reviews": [
     {
       "targets": [
-        "api",
         "backfill-reorg",
         "indexer"
       ],
       "disposition": "affected",
-      "reason": "A public GET /api/v1/token for WORK without a wallet now gets 400 TOKEN_SCOPE_REQUIRED with the WORK routes to use, unless it sends fresh=1 and no address. A public fresh=1 read is answered only by the stored summary of about 1 MB, or a 503 to retry, and no longer falls back to the whole ledger. The indexer's optional full ledger snapshot authenticates its WORK read on loopback, as it already does for every credit, and still passes the canonical read gate. Install the indexer script before or with the API. Rollback is the previous proof-api.mjs.",
+      "reason": "The indexer refused a whole block, and could not move past it, when a WORK AMO List confirmed in the same block as its Seal, its Delist, or its Seal and Buy. It now stores the List as it stood at its own position, but only when the same sealed block holds that exact valid later record. Any other List row that names a later action is still refused. Blocks it could already store give the same rows. Rollback is the previous backfill-proof-indexer.mjs.",
       "evidence": [
-        "server/unscoped-token-read.test.mjs",
-        "server/proof-api.mjs",
+        "scripts/check-amo-same-block-lifecycle.test.mjs",
+        "scripts/check-index-recovery-behavior.mjs",
         "scripts/backfill-proof-indexer.mjs"
       ]
     },
@@ -25,6 +24,7 @@
       "targets": [
         "accounting",
         "activity",
+        "api",
         "boost",
         "browser",
         "code",
@@ -56,15 +56,12 @@
         "work"
       ],
       "disposition": "compatible",
-      "reason": "Every page that reads /api/v1/token for WORK sends an address with wallet=1; the others use the summary, WORK summary and history routes, and all of those pass unchanged. No page, wire format, accounting, signing or stored data changes. The production surface audit script now sends fresh=1 for its WORK probe even when its fresh setting is off.",
+      "reason": "No API, reader, page, wire format, signing or accounting changes. A List and its later action from one block give the kinds of rows these surfaces already read when the two confirm in separate blocks. Both listing sizes keep their fees, amounts and totals, and no stored history changes.",
       "evidence": [
-        "server/unscoped-token-read.test.mjs",
-        "src/App.tsx",
-        "src/features/boost/boostWorkComposer.ts",
-        "src/features/boost/boostTipWorkCapacity.ts",
-        "src/features/jobs/jobsWorkCapacity.ts",
-        "src/features/code/codeWallet.ts",
-        "scripts/audit-production-surfaces.mjs"
+        "scripts/check-amo-same-block-lifecycle.test.mjs",
+        "scripts/check-work-amo-v5.mjs",
+        "server/proof-api.mjs",
+        "server/db/proof-index-reader.mjs"
       ]
     }
   ]

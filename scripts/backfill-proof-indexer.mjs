@@ -25570,6 +25570,55 @@ function workAmoV6ReplayListingMaterialization({
   };
 }
 
+// The block verifier answers with every listing as it stands after the whole
+// block. A List whose Seal, Buy or Delist confirmed in its own block therefore
+// already names that later action, and workMarketV2EventIsActionBound refuses it
+// as an aggregate row. Store the List as it stood at its own position: the later
+// action has its own record, event and listing update. Its fields come off only
+// when this sealed block holds that exact valid record for this listing. Any
+// other later action stays on the row and is still refused.
+function workAmoListBeforeSameBlockActions(item, recordsByPosition) {
+  const list = { ...item };
+  for (const [action, kind] of [
+    ["seal", "token-listing-sealed"],
+    ["closed", "token-listing-closed"],
+  ]) {
+    const position = workAmoV5ReplayPositionKey({
+      blockHash: item[`${action}BlockHash`],
+      blockHeight: item[`${action}BlockHeight`],
+      blockIndex: item[`${action}BlockIndex`],
+      protocolVout: item[`${action}ProtocolVout`],
+      recordOrdinal: item[`${action}RecordOrdinal`],
+    });
+    const record = position && recordsByPosition.get(position.key);
+    const projection = workAmoV5ReplayProjectionFromOutput(record?.output);
+    if (
+      record?.outcome?.valid === true &&
+      record.position.blockHash === position.position.blockHash &&
+      record.txid === normalizedLowerText(item[`${action}Txid`]) &&
+      normalizedLowerText(projection.kind) === kind &&
+      normalizedLowerText(
+        projection.listingId ??
+          projection.listing?.listingId ??
+          projection.closedListing?.listingId,
+      ) === normalizedLowerText(item.listingId)
+    ) {
+      for (const field of [
+        "BlockHash",
+        "BlockHeight",
+        "BlockIndex",
+        "Confirmed",
+        "ProtocolVout",
+        "RecordOrdinal",
+        "Txid",
+      ]) {
+        delete list[`${action}${field}`];
+      }
+    }
+  }
+  return list;
+}
+
 export function bindPreparedTransactionsToWorkAmoV5Replay(
   preparedTransactions,
   transition,
@@ -25599,6 +25648,8 @@ export function bindPreparedTransactionsToWorkAmoV5Replay(
       txid,
     });
   }
+  // replayByPosition loses each record once an item consumes it.
+  const recordsByPosition = new Map(replayByPosition);
   const preparedPositions = new Set();
   for (const prepared of Array.isArray(preparedTransactions)
     ? preparedTransactions
@@ -25851,6 +25902,12 @@ export function bindPreparedTransactionsToWorkAmoV5Replay(
           attemptedKind: undefined,
           kind: canonicalKind,
         };
+        if (governedListingMaterialization && canonicalKind === "token-listing") {
+          nextItem = workAmoListBeforeSameBlockActions(
+            nextItem,
+            recordsByPosition,
+          );
+        }
       } else {
         nextItem = invalidProtocolItem(nextItem, reasonCode);
         nextItem.reasonCode = reasonCode;
