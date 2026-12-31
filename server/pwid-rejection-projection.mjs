@@ -20,6 +20,8 @@ export function canonicalPwidRejectionProjection(item, semanticKind) {
       const actions = { r: "register", r2: "register", u: "update", t: "transfer",
         buy5: "buy", list5: "list", seal5: "seal", delist5: "delist" };
       attemptedKind = `id-${actions[action] ?? (action || "event")}`;
+      // An unknown action word can itself end like a refusal.
+      if (attemptedKind.endsWith("-invalid")) attemptedKind = "id-event";
     }
   }
   if (typeof attemptedKind !== "string" || !attemptedKind.startsWith("id-") ||

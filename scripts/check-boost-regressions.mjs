@@ -9,6 +9,7 @@ import ts from "typescript";
 import * as projection from "../server/boost-projection.mjs";
 import { verifiedBoostTicketClosures } from "../server/boost-marketplace-proof.mjs";
 import { decimalValueToQ8, formatWorkSubatoms, q8ToCanonicalDecimal, q8ToNumber, WORK_SUBATOM_UNIT_SCALE } from "../server/work-units.mjs";
+import { workAmoV5WholeText } from "../server/work-amo-v5.mjs";
 import { parseBoostText, parsePowDnsText, boostTextMatchesTag } from "../src/shared/protocol/boostText.mjs";
 import { normalizePublishArticleMetadata, PUBLISH_ARTICLE_VERIFICATION, publishArticleVerification } from "../src/shared/protocol/publishArticle.mjs";
 
@@ -1154,6 +1155,7 @@ test("Boost WORK signal binds exactly to a canonical same-transaction self-trans
     sameCanonicalPaymentAddress: (left, right) => Boolean(left && right && left === right),
     compareCanonicalUtf8: (left, right) => Buffer.compare(Buffer.from(left), Buffer.from(right)),
     boostSelfSend: (item, sender) => (item.recipients ?? []).some((payment) => payment.address === sender),
+    listsFewerPayments: () => false,
     invalidProtocolItem: (item, reason) => ({ ...item, kind: `${item.kind}-invalid`, reason, valid: false }),
   });
   vm.runInContext(`${source.slice(start, end)}\nthis.prepare = preparedProtocolItemsWithCanonicalMailAttachments;`, context);
@@ -1179,9 +1181,11 @@ test("Boost WORK signal binds exactly to a canonical same-transaction self-trans
   const parserContext = vm.createContext({
     BOOST_ACTION_REGISTRY_FEE_SATS: 546,
     BOOST_POST_MAX_CHARS: 140,
+    workAmoV5WholeText,
     baseProtocolItem: (rawTx, _message, kind) => ({
       amountSats: "0", kind, recipients: rawTx.payments ?? [], txid: rawTx.txid,
     }),
+    paymentOutputsBeforeProtocol: (rawTx) => rawTx.payments ?? [],
     senderAddressFromTx: () => author,
     boostText: (value) => String(value ?? "").trim(),
     boostTweetForIndex,
@@ -1445,7 +1449,7 @@ test("profile carrier binds images to the transaction sender and preserves clear
     assert.ok(start >= 0 && end > start);
     return source.slice(start, end);
   };
-  const context = vm.createContext({
+  const context = vm.createContext({ workAmoV5WholeText,
     normalizedText: value => String(value ?? "").trim(), normalizedLowerText: value => String(value ?? "").trim().toLowerCase(),
     normalizedPowId: identityNormalizer, decodeCanonicalBase64UrlJsonObject: value => JSON.parse(Buffer.from(value, "base64url")),
     baseProtocolItem: (tx, message, kind) => ({ txid: tx.txid, kind, confirmed: true }),
@@ -1557,7 +1561,7 @@ test("tip parser rejects malformed, unpaid and duplicate tip carriers", async ()
   const context = vm.createContext({ parseBoostTip, normalizedLowerText: value => String(value).toLowerCase(),
     normalizedText: value => String(value ?? "").trim(), boostTxidText: value => /^[0-9a-f]{64}$/.test(value ?? "") ? value : "",
     baseProtocolItem: (tx, message, kind) => ({ kind, amountSats: tx.amountSats, recipients: tx.recipients }),
-    senderAddressFromTx: () => "reader", protocolMessagesFromTx: tx => tx.records,
+    senderAddressFromTx: () => "reader", protocolMessagesFromTx: tx => tx.records, transactionFact: (_tx, _name, read) => read(),
     invalidProtocolItem: (item, reason) => ({ ...item, valid: false, reason }) });
   vm.runInContext(source.slice(start, end) + "\nthis.parse = boostItemFromMessage;", context);
   const message = { text: `pwb1:tip:${txid(1)}:12345` };
@@ -1658,7 +1662,7 @@ test("WORK tip preparation binds one canonical send3 and exact registry output",
     WORK_TOKEN_ID: tokenId, WORK_TOKEN_TICKER: "WORK", WORK_SUBATOM_PROJECTION_MODEL: "work-subatoms-v2",
     WORK_AMO_V8_TRANSFER_VERSION: "send3", WORK_AMO_V8_GLOBAL_PRECISION_MODEL: "work-subatoms-v2",
     WORK_TOKEN_REGISTRY_ADDRESS: registryAddress, WORK_ATOM_TO_SUBATOM_SCALE: 100000000n,
-    MAIL_WORK_ATTACHMENT_KINDS: new Set(["mail"]), boostSelfSend: () => false, canonicalWorkAtomsText: () => "",
+    MAIL_WORK_ATTACHMENT_KINDS: new Set(["mail"]), boostSelfSend: () => false, listsFewerPayments: () => false, canonicalWorkAtomsText: () => "",
     canonicalWorkSubatomsText: value => typeof value === "string" && /^[1-9]\d*$/u.test(value) ? value : "",
     isHexTxid: value => /^[0-9a-f]{64}$/u.test(value), withWorkSubatomPrecisionMetadata: item => item,
     sameCanonicalPaymentAddress: (a,b) => Boolean(a && b && a === b),
@@ -1701,6 +1705,7 @@ test("WORK tip preparation binds one canonical send3 and exact registry output",
     normalizedLowerText:value=>String(value).toLowerCase(), normalizedText:value=>String(value??"").trim(),
     boostTxidText:value=>/^[0-9a-f]{64}$/u.test(value??"")?value:"", senderAddressFromTx:()=>"reader",
     baseProtocolItem:(_tx,_message,kind)=>({...tip,kind,amountSats:"0"}), protocolMessagesFromTx:tx=>tx.records,
+    transactionFact:(_tx,_name,read)=>read(),
     invalidProtocolItem:(item,reason)=>({...item,valid:false,reason})});
   vm.runInContext(`${source.slice(parserStart,parserEnd)}\nthis.parse=boostItemFromMessage;`,parser);
   const record={text:`pwb1:tip2:${txid(1)}:${tokenId}:1`};
@@ -1888,8 +1893,9 @@ test("tweet snapshots are carried when valid and never invalidate a paid post", 
   assert.ok(selfSendStart > 0 && parserStart > selfSendStart && parserEnd > parserStart);
   const author = "1AuthorTweetSnapshot";
   const context = vm.createContext({
-    BOOST_ACTION_REGISTRY_FEE_SATS: 546, BOOST_POST_MAX_CHARS: 140, boostTweetForIndex,
+    BOOST_ACTION_REGISTRY_FEE_SATS: 546, BOOST_POST_MAX_CHARS: 140, boostTweetForIndex, workAmoV5WholeText,
     baseProtocolItem: (rawTx, _message, kind) => ({ amountSats: "546", kind, recipients: rawTx.payments ?? [], txid: rawTx.txid }),
+    paymentOutputsBeforeProtocol: (rawTx) => rawTx.payments ?? [],
     senderAddressFromTx: () => author, boostText: value => String(value ?? "").trim(),
     boostMediaPointer: value => value && typeof value === "object" ? { ...value } : null,
     boostTxidText: value => /^[0-9a-f]{64}$/u.test(String(value ?? "")) ? String(value) : "",

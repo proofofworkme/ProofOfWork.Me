@@ -14,7 +14,7 @@ import * as amoV8 from "../server/work-amo-v8.mjs";
 import { replay as replayMail } from "../tests/fixtures/workMailBatchReplay.mjs";
 import { ACTOR, FEE, transaction as mailTransaction, recipients as mailRecipients } from "../tests/fixtures/workMailBatch.mjs";
 import { projectWorkAmoV5RawEvents } from "../server/work-amo-v5-raw.mjs";
-import { verifiedWorkBatchEventIds } from "../server/db/work-batch-reader.mjs";
+import { completeWorkBatchRows, verifiedWorkBatchEventIds } from "../server/db/work-batch-reader.mjs";
 import { validateWorkMailBatchProjectionEvents, verifiedWorkMailBatchEventIds } from "../server/db/work-mail-batch-reader.mjs";
 
 
@@ -101,7 +101,7 @@ load(worker, workerSource, ["canonicalNonNegativeQ8Text", "exactWorkNetworkValue
   "canonicalSummaryAccountingModelsCurrent"], ["WORK_TOKEN_MAX_SUPPLY", "WORK_NETWORK_VALUE_ACCOUNTING_MODEL",
   "WORK_TRANSFER_VALUE_PROJECTION_MODEL", "INCB_ISSUANCE_ACCOUNTING_MODEL",
   "INCB_NETWORK_VALUE_ACCOUNTING_MODEL", "INCB_VALUE_SNAPSHOT_MODEL"]);
-const feeReader = vm.createContext({ ...common, ...amoV5, verifiedWorkBatchEventIds, verifiedWorkMailBatchEventIds });
+const feeReader = vm.createContext({ ...common, ...amoV5, completeWorkBatchRows, verifiedWorkBatchEventIds, verifiedWorkMailBatchEventIds });
 load(feeReader, declarations("../server/db/proof-index-reader.mjs"), [
   "rowsWithCanonicalTransferFees", "eventRowPayload", "canonicalEventPayload", "normalizeEventPayload",
   "bondTagForEventPayload", "bondTagForKind", "bondTagForMemo", "normalizedLowerText", "normalizedText",
@@ -377,6 +377,19 @@ test("ordinary legacy projection retains its strict individual valuation and dup
   projection.items[0].creditValueAtConfirmSats = "0"; assert.equal(accepts(projection), false);
 });
 
+test("the value of a very small transfer rounds down to zero and must still be exact", () => {
+  const parent = stateFixture().transferBatches[0];
+  const projection = produce({ amountStorageModel: units.WORK_SUBATOM_PROJECTION_MODEL, transfers: [{ ...parent, ...metadata(1n),
+    kind: "token-transfer", transferVersion: "send3", amountVersion: "send3", recipientAddress: address(2),
+    creditValueAtConfirmQ8: "0", creditValueAtConfirmSats: "0" }] });
+  const [{ creditLiveValueQ8, creditValueAtConfirmQ8 }] = projection.items;
+  assert.deepEqual([creditValueAtConfirmQ8, creditLiveValueQ8], ["0", "0"]); assert.equal(accepts(projection), true);
+  for (const field of ["creditValueAtConfirm", "creditLiveValue"]) {
+    const changed = structuredClone(projection);
+    Object.assign(changed.items[0], { [`${field}Q8`]: "1", [`${field}Sats`]: "0.00000001" });
+    assert.equal(accepts(changed), false, field);
+  }
+});
 
 test("a zero-movement exception cannot admit an invalid duplicate self-recipient wire family", () => {
   const projection = produce(stateFixture());

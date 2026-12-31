@@ -1,5 +1,6 @@
 import { isDeepStrictEqual as equal } from "node:util";
 import { normalizeExpandedLiquidityPins } from "../work-amo-expanded-liquidity.mjs";
+import { withRecipientEnvelopes } from "../work-mail-batch-transaction.mjs";
 import { expandedLiquiditySupersessionCte } from "./permission-supersession.mjs";
 
 const declaration = normalizeExpandedLiquidityPins({
@@ -94,11 +95,11 @@ function parentBody(record) {
 }
 
 function historicalFamily(row) {
-  const selected = row.selected_records;
+  const selected = row.selected_records?.map(withRecipientEnvelopes);
   requireProof(Array.isArray(selected) && selected.length > 0 && typeof row.resealed === "boolean");
   let accepted = selected;
   if (row.resealed) {
-    accepted = row.archived_records;
+    accepted = row.archived_records?.map(withRecipientEnvelopes);
     requireProof(Array.isArray(accepted) && accepted.length === selected.length);
     for (const [i, original] of accepted.entries()) {
       requireProof(equal(parentBody(original), parentBody(selected[i])) &&

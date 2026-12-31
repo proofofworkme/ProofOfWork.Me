@@ -225,8 +225,9 @@ const rawContext = vm.createContext({ assert, Buffer, createHash, bitcoin,
 vm.runInContext(fixtures, rawContext);
 const serialized = messages => rawContext.block([rawContext.transaction(messages)], childPages.DNS_SUBDOMAIN_PAGE_LINK_ACTIVATION_HEIGHT);
 
-const childEnvelopeSource = apiSource.slice(apiSource.indexOf("function dnsSubdomainPageLinkEnvelope("),
-  apiSource.indexOf("const rehearsePermissionJournal =", apiSource.indexOf("function dnsSubdomainPageLinkEnvelope(")));
+const childEnvelopeSource = apiSource.slice(apiSource.indexOf("const dnsTransactionFacts ="), apiSource.indexOf("function dnsSubdomainEnvelope(")) +
+  apiSource.slice(apiSource.indexOf("function dnsSubdomainPageLinkEvidence("),
+    apiSource.indexOf("const rehearsePermissionJournal =", apiSource.indexOf("function dnsSubdomainPageLinkEvidence(")));
 const canonicalPrevoutSource = apiSource.slice(apiSource.indexOf("function transactionHasCompleteCanonicalPrevouts("),
   apiSource.indexOf("function transactionMinerFeeSats("));
 function normalizedRawTransaction(tx, confirmed = true) {
@@ -365,6 +366,8 @@ test("unknown subpage1 remains serialized raw discovery evidence without creatin
   const transaction = normalizedRawTransaction(context.blockTransactions[1]);
   const events = candidates.map(record => envelopeContext.dnsSubdomainPageLinkEnvelope(record, transaction));
   assert.equal(events[0].subdomainPageLinkCarrierCount, 3);
+  // Their number alone refuses them, so none repeats what the transaction spends and pays.
+  assert.equal(events.some(event => event.inputAddresses.length || event.outputs.length || Object.hasOwn(event, "transactionEvidence")), false);
   assert.equal(events[2].decodeValid, false); assert.equal(events[2].payload, childPages.DNS_SUBDOMAIN_PAGE_LINK_PREFIX);
   const core = dnsPageLinkCoreBlockWitness(envelope, events);
   assert.deepEqual(assertDnsPageLinkRawBlockCoverage(row, core), events);
@@ -379,6 +382,23 @@ test("unknown subpage1 remains serialized raw discovery evidence without creatin
   row.payload.replayRecords.pop(); row.payload.replayDescriptorCommitment = commit(row.payload.replayRecords); row.protocol_record_count -= 1;
   assert.throws(() => assertDnsPageLinkRawBlockCoverage(row, core), /incomplete/iu);
   assert.throws(() => rawContext.replay(context, { records: records.slice(0, 2) }), /record-set|parity/iu);
+});
+
+test("a child page record in a block's own payout is refused for its input and leaves the page readable", () => {
+  const payload = pageEvent().payload, bytes = Buffer.from(payload), payout = new bitcoin.Transaction();
+  payout.addInput(Buffer.alloc(32), 0xffffffff, 0xffffffff, Buffer.from("03112233", "hex"));
+  payout.addOutput(Buffer.from("51", "hex"), 546n);
+  payout.addOutput(bitcoin.script.compile([bitcoin.opcodes.OP_RETURN, bytes]), 0n);
+  const transaction = { txid: payout.getId(), hex: payout.toHex(), _powCanonicalRpcHydration: true, _powBlockIndex: 0,
+    status: { confirmed: true, block_height: 12 }, vin: [{ coinbase: "03112233", sequence: 0xffffffff }],
+    vout: payout.outs.map(output => ({ scriptpubkey: Buffer.from(output.script).toString("hex"), scriptpubkey_address: "", value: Number(output.value) })) };
+  const runtime = envelopeRuntime({ blockHeight: 12 });
+  const candidate = adapter.dnsSubdomainPageLinkCandidates(canonicalRawProtocolRecordSetFromTransaction(transaction).records)[0];
+  const event = plain(runtime.dnsSubdomainPageLinkEnvelope(candidate, transaction));
+  assert.deepEqual([event.payload, event.hasCoinbaseInput, event.subdomainPageLinkCarrierCount, Object.hasOwn(event, "transactionEvidence")], [payload, true, 1, false]);
+  assert.equal(childPages.dnsSubdomainPageLinkSelfSendAuthor(event, { validateAddress: validAddress }), null);
+  assert.throws(() => runtime.dnsSubdomainPageLinkEnvelope(candidate, { ...transaction, hex: `${transaction.hex}00` }), /Core/u);
+  assert.throws(() => runtime.dnsSubdomainPageLinkEnvelope(candidate, { ...transaction, vin: [{ sequence: 0xffffffff }] }), /Core/u);
 });
 
 test("subpage1 preserves single ordinary Mail economic contribution and one miner fee", () => {

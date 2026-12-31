@@ -24,7 +24,7 @@ test("semantic rejection has canonical invalid kind and retains every evidence f
 test("raw malformed candidates use the exact attempted action, not a generic suffix", () => {
   for (const [action, expected] of Object.entries({ r: "register", r2: "register",
     u: "update", t: "transfer", buy5: "buy", list5: "list", seal5: "seal",
-    delist5: "delist", wat: "wat", "": "event" })) {
+    delist5: "delist", wat: "wat", "wat-invalid": "event", "": "event" })) {
     assert.equal(canonicalPwidRejectionProjection({ ...rejection, payload: `pwid1:${action}:x` },
       "protocol-event-invalid").attemptedKind, `id-${expected}`);
   }

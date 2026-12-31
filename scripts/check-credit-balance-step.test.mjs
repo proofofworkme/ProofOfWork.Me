@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
+import { workBatchEventsSql } from "../server/db/work-batch-reader.mjs";
+import { WORK_TOKEN_ID } from "../server/work-units.mjs";
 
 const source = readFileSync(new URL("./backfill-proof-indexer.mjs", import.meta.url), "utf8");
 function extract(name, globals = {}) {
@@ -12,18 +14,19 @@ function extract(name, globals = {}) {
 }
 const plain = value => JSON.parse(JSON.stringify(value));
 const CREDIT = "4".repeat(64);
-const VERSION = "a".repeat(64);
 
 function replayWith(globals = {}) {
   return extract("rebuildConfirmedCreditBalancesFromCanonicalEvents", {
     NETWORK: "livenet", WORK_AMO_V5_ACTIVATION_HEIGHT: 1_000_000,
-    WORK_PROJECTION_STATE_Q8: "q8", WORK_PROJECTION_STATE_Q16: "q16",
+    WORK_PROJECTION_STATE_Q8: "q8", WORK_PROJECTION_STATE_Q16: "q16", WORK_TOKEN_ID,
     assertCanonicalWorkProjection: async () => ({ state: "q8" }),
     canonicalBondMintProjectionInvalidReason: () => "",
+    checkWorkBatchFamilies: async () => {},
     compareCanonicalUtf8: (left, right) => (left < right ? -1 : left > right ? 1 : 0),
     isWorkTokenId: () => false,
     objectValue: value => value ?? {},
     verifiedWorkBatchFamilyEventIds: async () => new Set(),
+    workBatchEventsSql,
     ...globals,
   });
 }
@@ -101,95 +104,87 @@ test("a supply that shrank still stops the block before any write", async () => 
 });
 
 const quiet = { console: { log() {}, error() {} } };
-const earlyEvidence = () => ({ batch: new Map(), mail: new Map(), parentIds: [7], version: VERSION, readMs: 1 });
 
-test("the block uses early evidence only while every source row is the same version", async () => {
-  for (const [version, used] of [[VERSION, true], ["b".repeat(64), false]]) {
-    const evidence = earlyEvidence();
-    const seen = [];
-    const s = store([]);
-    await replayWith({
-      currentWorkBatchEvidence: extract("currentWorkBatchEvidence", { ...quiet, workBatchEvidenceVersion: async (client, ids) => {
-        assert.equal(client, s.client, "the version is read inside the block transaction");
-        assert.deepEqual(ids, [7]);
-        return version;
-      } }),
-      verifiedWorkBatchFamilyEventIds: async (client, rows, given) => { assert.equal(client, s.client); assert.equal(rows.length, 3); seen.push(given); return new Set(); },
-    })(s.client, { workBatchEvidence: evidence });
-    assert.deepEqual(seen, [used ? evidence : null]);
+test("a replay with WORK checks the batch families before it reads any row", async () => {
+  for (const [tokenIds, order] of [[undefined, ["check", "rows"]], [[WORK_TOKEN_ID], ["check", "rows"]], [[CREDIT], ["rows"]]]) {
+    const s = store([]), seen = [];
+    const text = value => JSON.stringify(value).replaceAll(CREDIT, tokenIds?.[0] ?? CREDIT);
+    const client = { query: async (sql, params) => {
+      if (sql.includes("FROM proof_indexer.events")) seen.push("rows");
+      return JSON.parse(text(await s.client.query(sql, params)));
+    } };
+    await replayWith({ checkWorkBatchFamilies: async given => { assert.equal(given, client); seen.push("check"); } })(client, { tokenIds });
+    assert.deepEqual(seen, order);
     assert.deepEqual(s.state(), expected);
   }
+  const s = store([]);
+  await assert.rejects(replayWith({ checkWorkBatchFamilies: async () => { throw new Error("incomplete family"); } })(s.client), /incomplete family/u);
+  assert.deepEqual(s.statements, []);
 });
 
-test("the early read takes the version first and never rejects", async () => {
-  const order = [];
-  const build = (failAt = "") => {
-    const step = name => { order.push(name); if (name === failAt) throw new Error(name); };
-    return extract("readWorkBatchEvidenceEarly", { NETWORK: "livenet", ...quiet,
-      workBatchEvidenceVersion: async () => { step("version"); return VERSION; },
-      verifiedWorkBatchFamilyEventIds: async (_pool, _rows, evidence) => { step("evidence"); evidence.batch.set(7, {}); } })({
-      query: async () => { step("parents"); return { rows: [{ event_id: "7", kind: "token-transfer-batch", payload: {} }] }; } });
+test("batch families are checked a few at a time, and each group is remembered after its own check", async () => {
+  const families = Array.from({ length: 130 }, (_, event_id) => ({ event_id, payload: { transferVersion: event_id % 40 === 3 ? "mailbatch1" : "batch1" } }));
+  const run = async (failing) => {
+    const steps = [], client = {};
+    const check = extract("checkWorkBatchFamilies", { NETWORK: "livenet", ...quiet,
+      uncheckedWorkBatchFamilies: async (given, network) => { assert.deepEqual([given, network], [client, "livenet"]); return families; },
+      verifiedWorkBatchFamilyEventIds: async (given, group, evidence) => {
+        assert.equal(given, client);
+        if (steps.length === failing) throw new Error("incomplete family");
+        steps.push(["check", group.length, group[0].payload.transferVersion]);
+        evidence.set("group", group);
+      },
+      rememberCheckedWorkBatchFamilies: async (given, group, evidence) => {
+        assert.equal(given, client);
+        assert.equal(evidence.get("group"), group);
+        steps.push(["remember", group.length]);
+      } });
+    await (failing === undefined ? check(client) : assert.rejects(check(client), /incomplete family/u));
+    return steps;
   };
-  const evidence = await build();
-  assert.deepEqual(order, ["parents", "version", "evidence"]);
-  assert.deepEqual([evidence.version, plain(evidence.parentIds), evidence.batch.size], [VERSION, [7], 1]);
-  for (const failure of ["parents", "version", "evidence"]) assert.equal(await build(failure), null);
+  const all = [["check", 64, "batch1"], ["remember", 64], ["check", 62, "batch1"], ["remember", 62],
+    ["check", 2, "mailbatch1"], ["remember", 2], ["check", 2, "mailbatch1"], ["remember", 2]];
+  assert.deepEqual(await run(), all);
+  assert.deepEqual(await run(4), all.slice(0, 4));
 });
 
-test("the scan reads early only at the tip, waits before its last chain check, and never for a replay", () => {
+test("the check ahead of need never rejects", async () => {
+  const client = {}, seen = [];
+  const ahead = failure => extract("checkWorkBatchFamiliesAhead", { ...quiet,
+    checkWorkBatchFamilies: async given => { seen.push(given); if (failure) throw failure; } })(client);
+  await ahead();
+  await ahead(new Error("connection lost"));
+  assert.deepEqual(seen, [client, client]);
+});
+
+test("the scan checks ahead only at the tip, waits before its last chain check, and never for a replay", () => {
   const start = source.indexOf("async function backfillBlockScanSource(");
   const body = source.slice(start, source.indexOf("\n}\n", start));
   let at = -1;
   for (const part of ["evidencePool?.options?.max > 1 &&", "height >= tipHeight &&", 'canonicalRebuild?.status !== "active"',
-    "readWorkBatchEvidenceEarly(evidencePool)", 'bitcoinRpc("getblock"', "await earlyWorkBatchEvidence", "const commitBlockHash",
-    'client.query("BEGIN")', "workBatchEvidence,"]) {
+    "checkWorkBatchFamiliesAhead(evidencePool)", 'bitcoinRpc("getblock"', "await earlyWorkBatchCheck", "const commitBlockHash",
+    'client.query("BEGIN")', "await rebuildConfirmedCreditBalancesFromCanonicalEvents(client);"]) {
     at = body.indexOf(part, at + 1);
     assert.ok(at >= 0, part);
   }
-  assert.equal(source.split("await rebuildConfirmedCreditBalancesFromCanonicalEvents(client, {\n            workBatchEvidence,").length, 2);
+  // The repairs after a scan are the last to write a new family's rows; the summaries are the next to read them.
+  const run = source.slice(source.lastIndexOf("await repairConfirmedProtocolEventDataBytes(client)"));
+  const [ahead, ledger, summary] = ["await checkWorkBatchFamiliesAhead(client)", "await storeLedgerSnapshot(client)",
+    "await storeCanonicalSummarySnapshot(client"].map(part => run.indexOf(part));
+  assert.ok(0 < ahead && ahead < ledger && ledger < summary);
 });
 
-// Row versions only exist in PostgreSQL. Run with an empty disposable database:
+// Run with an empty disposable database:
 // POW_TEST_DATABASE_URL=postgres://... node --test scripts/check-credit-balance-step.test.mjs
-test("PostgreSQL: any change to a source row changes the version; the delete removes exactly the named rows",
+test("PostgreSQL: the delete removes exactly the named rows",
   { skip: !process.env.POW_TEST_DATABASE_URL }, async () => {
     const { default: pg } = await import("pg");
     const client = new pg.Client({ connectionString: process.env.POW_TEST_DATABASE_URL });
     await client.connect();
     try {
       await client.query(`BEGIN; CREATE SCHEMA proof_indexer;
-        CREATE TABLE proof_indexer.events (event_id bigserial PRIMARY KEY, network text, txid text, block_height int, payload jsonb);
-        CREATE TABLE proof_indexer.transactions (network text, txid text, raw_tx jsonb);
-        CREATE TABLE proof_indexer.blocks (network text, height int, block_hash text, canonical boolean);
-        CREATE TABLE proof_indexer.work_amo_block_transitions (network text, block_height int, block_hash text, payload jsonb);
         CREATE TABLE proof_indexer.credit_balances (network text, token_id text, address text, confirmed_balance numeric, pending_delta numeric, updated_at timestamptz, PRIMARY KEY (network, token_id, address));
-        INSERT INTO proof_indexer.events(network,txid,block_height,payload) VALUES ('livenet','a',1,'{}'),('livenet','a',1,'{}'),('livenet','b',2,'{}');
-        INSERT INTO proof_indexer.transactions VALUES ('livenet','a','{}'),('livenet','b','{}');
-        INSERT INTO proof_indexer.blocks VALUES ('livenet',1,'h1',true),('livenet',2,'h2',true);
-        INSERT INTO proof_indexer.work_amo_block_transitions VALUES ('livenet',1,'h1','{}'),('livenet',2,'h2','{}');`);
-      const version = extract("workBatchEvidenceVersion", { NETWORK: "livenet" });
-      const before = await version(client, [1]);
-      assert.equal(await version(client, [1]), before);
-      const changes = async (sql, changed) => {
-        await client.query("SAVEPOINT s");
-        await client.query(sql);
-        assert.equal(await version(client, [1]) !== before, changed, sql);
-        await client.query("ROLLBACK TO s");
-      };
-      for (const sql of [
-        "UPDATE proof_indexer.events SET payload = payload WHERE event_id = 2",
-        "DELETE FROM proof_indexer.events WHERE event_id = 2",
-        "INSERT INTO proof_indexer.events(network,txid,block_height) VALUES ('livenet','a',1)",
-        "UPDATE proof_indexer.transactions SET raw_tx = '{}' WHERE txid = 'a'",
-        "UPDATE proof_indexer.blocks SET canonical = false WHERE height = 1",
-        "INSERT INTO proof_indexer.blocks VALUES ('livenet',1,'fork',false)",
-        "UPDATE proof_indexer.work_amo_block_transitions SET payload = '{\"x\":1}' WHERE block_height = 1",
-        "DELETE FROM proof_indexer.work_amo_block_transitions WHERE block_height = 1",
-      ]) await changes(sql, true);
-      for (const sql of ["UPDATE proof_indexer.events SET payload = '{}' WHERE event_id = 3",
-        "INSERT INTO proof_indexer.blocks VALUES ('livenet',3,'h3',true)"]) await changes(sql, false);
-
-      await client.query(`INSERT INTO proof_indexer.credit_balances VALUES
+        INSERT INTO proof_indexer.credit_balances VALUES
         ('livenet','${CREDIT}','alice',7,0,'2020-01-01'),('livenet','${CREDIT}','bob',3,0,'2020-01-01'),
         ('livenet','other','bob',9,0,'2020-01-01'),('testnet','${CREDIT}','bob',9,0,'2020-01-01')`);
       const mocked = store([]).client.query;

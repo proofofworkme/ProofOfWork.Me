@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import * as bitcoin from "bitcoinjs-lib";
 import {
   parseWorkMailBatchPayload, workMailBatchMemoIsOrdinary,
@@ -206,4 +207,34 @@ export function validateWorkMailBatchV1PendingDecision({ transaction, items } = 
     seen.add(index);
   }
   return { applicable: true, valid: true, reasonCode: "", parsed };
+}
+
+// The replay gives every recipient of a WORK Mail batch the whole Mail envelope.
+// A stored record can hold it once, in its own output: the first function leaves
+// the recipients' copies out, the second one puts them back.
+function withChangedRecipients(record, change) {
+  const { derived, output } = record ?? {}, projection = output?.projection;
+  if (output?.transferVersion !== "mailbatch1" || !output.mailEnvelope || !Array.isArray(projection?.derived)) return record;
+  return { ...record, ...(Array.isArray(derived) ? { derived: change(derived, output.mailEnvelope) } : {}),
+    output: { ...output, projection: { ...projection, derived: change(projection.derived, output.mailEnvelope) } } };
+}
+
+export function withoutRecipientEnvelopes(record) {
+  const recipients = [record?.derived, record?.output?.projection?.derived].filter(Array.isArray).flat();
+  const copies = new Set(recipients.map(recipient => recipient.mailEnvelope));
+  if ([...copies].some(copy => !isDeepStrictEqual(copy, record.output?.mailEnvelope))) return record;
+  return withChangedRecipients(record, list => list.map(({ mailEnvelope, ...recipient }) => recipient));
+}
+
+export function withRecipientEnvelopes(record) {
+  if (!Array.isArray(record?.derived) || record.derived.some(recipient => Object.hasOwn(recipient, "mailEnvelope"))) return record;
+  return withChangedRecipients(record, (recipients, mailEnvelope) => recipients.map(recipient => ({ ...recipient, mailEnvelope })));
+}
+
+// Every object of a stored WORK Mail batch event that holds the Mail envelope.
+export function mailEnvelopeHolders(payload) {
+  const output = payload?.workAmoV5ReplayOutput, projection = output?.projection;
+  const recipients = [payload?.derived, projection?.derived].filter(Array.isArray).flat();
+  return [payload, output, projection, payload?.workAmoV5ReplayRawWitness?.descriptor, ...recipients]
+    .filter(holder => holder && Object.hasOwn(holder, "mailEnvelope"));
 }

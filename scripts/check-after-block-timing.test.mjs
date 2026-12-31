@@ -67,7 +67,7 @@ test("the indexer marks every span in order, and optional timing changes no exis
     }
   };
   ordered(body("backfillBlockScanSource"), ['timing?.mark("block-read")', 'client.query("BEGIN")', 'timing?.mark("block-rows")',
-    "rebuildConfirmedCreditBalancesFromCanonicalEvents(client, {", 'timing?.mark("credit-balances")', 'client.query("COMMIT")', "timing?.blockCommitted(height)"]);
+    "rebuildConfirmedCreditBalancesFromCanonicalEvents(client);", 'timing?.mark("credit-balances")', 'client.query("COMMIT")', "timing?.blockCommitted(height)"]);
   ordered(body("storeCanonicalSummarySnapshot"), ['options.timing?.mark("checks-before-build")', "await readJson(", 'options.timing?.mark("build")',
     'options.timing?.mark("checks-after-build")', 'client.query("COMMIT")', 'options.timing?.mark("store")', "await pruneLedgerSnapshots(client)"]);
   ordered(source, ["PENDING_ONLY_BACKFILL ? null : createAfterBlockTiming()", 'afterBlockTiming?.mark("startup")', 'afterBlockTiming?.mark("scan-finish")',

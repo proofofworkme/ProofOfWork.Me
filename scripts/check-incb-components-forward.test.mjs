@@ -46,6 +46,31 @@ test('forward binding fixes split PWM body position only after complete componen
   const bad=structuredClone(f); change(bad.mint); assert.throws(()=>bindCanonicalIncbMintPosition(bad.mint,bad.records,bad.oracle));
  }
 });
+test('two payments to one recipient form one mint at the first of them',()=>{
+ const twoPayments=()=>{
+  const f=fixture(), [,first]=f.records;
+  const second=JSON.parse(JSON.stringify(first).replaceAll('"recordOrdinal":1','"recordOrdinal":2'));
+  second.output.projection.recipientVout=first.output.projection.recipientVout+1;
+  second.rawWitness.descriptor=Object.fromEntries(Object.keys(second.rawWitness.descriptor).map(k=>[k,second.output.projection[k]]));
+  f.records.splice(2,0,second);
+  for(const record of f.records) if(record.output.projection?.matchedBondRecipientVouts) {
+   record.output.projection.matchedBondRecipientVouts=[first,second].map(r=>r.output.projection.recipientVout);
+   record.rawWitness.descriptor=Object.fromEntries(Object.keys(record.rawWitness.descriptor).map(k=>[k,record.output.projection[k]]));
+  }
+  const paid=BigInt(f.mint.bondRecipientAmountSats);
+  Object.assign(f.mint,{amount:String(BigInt(f.mint.amount)+paid),confirmedIssuanceUnits:String(BigInt(f.mint.confirmedIssuanceUnits)+paid),
+   bondRecipientAmountSats:String(paid*2n),directProofIssuanceUnits:String(BigInt(f.mint.directProofIssuanceUnits)+paid),
+   issuanceNetworkValueQ8:String(BigInt(f.mint.issuanceNetworkValueQ8)+paid*100000000n)});
+  return f;
+ };
+ const f=twoPayments();
+ assert.equal(canonicalIncbReplayComponents(f.mint,f.records,f.oracle).attachments.length,3);
+ for(const change of [
+  g=>{g.mint.bondRecipientVout++;}, g=>{g.records.splice(2,1);},
+  g=>{g.records[2].output.projection.recipientVout--;g.records[2].rawWitness.descriptor.recipientVout--;}]) {
+   const bad=twoPayments();change(bad);assert.throws(()=>canonicalIncbReplayComponents(bad.mint,bad.records,bad.oracle));
+ }
+});
 test('forward witness omission, stale identity and arithmetic tampering fail closed',()=>{
  for(const change of [f=>f.oracle=null,f=>f.oracle.networkValueQ8='1',f=>f.oracle.blockHeight--,
   f=>f.oracle.snapshotId='0'.repeat(24),f=>f.oracle.canonicalSummaryHash='0'.repeat(64),

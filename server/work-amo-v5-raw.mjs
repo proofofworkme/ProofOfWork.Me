@@ -12,7 +12,7 @@ import { WORK_BATCH_MIN_DECLARATION_BLOCK_HEIGHT, workBatchDeclarationPaymentOrd
 import { validateWorkBatchV1RawTransaction } from "./work-batch-transaction.mjs";
 import { parseWorkMailBatchPayload, workMailBatchNonSelfAmountSubatoms } from "../src/shared/protocol/workMailBatch.mjs";
 import { normalizeWorkMailBatchDeclarationPins, WORK_MAIL_BATCH_DECLARATION_COMMITMENT_MODEL } from "./work-mail-batch-declaration.mjs";
-import { validateWorkMailBatchV1RawTransaction } from "./work-mail-batch-transaction.mjs";
+import { validateWorkMailBatchV1RawTransaction, withRecipientEnvelopes } from "./work-mail-batch-transaction.mjs";
 import {
   DNS_SUBDOMAIN_ACTIVATION_HEIGHT,
   DNS_SUBDOMAIN_PREFIX,
@@ -69,9 +69,12 @@ import {
   workAmoCanonicalPositionPrecedes,
   workAmoV5CanonicalPayloadCommitment,
   workAmoV5CanonicalStateCommitment,
+  workAmoV5ConsensusEventKind,
   workAmoV5DnsSaleAuthorizationsMatch,
   workAmoV5GenericSaleAuthorizationsMatch,
   workAmoV5IdSaleAuthorizationsMatch,
+  workAmoV5JsonHasText,
+  workAmoV5PayloadIsCanonical,
 } from "./work-amo-v5.mjs";
 import {
   WORK_ATOMIC_PROJECTION_MODEL,
@@ -400,7 +403,27 @@ function outputSats(output) {
   );
 }
 
+// What the records of one transaction read from it: its outputs, its senders
+// and answers about the whole transaction. During a block replay each is read
+// once for all records of the transaction and not once for every record.
+const transactionReadsByRecord = new WeakMap();
+
+function transactionRead(record, name, read) {
+  const reads = transactionReadsByRecord.get(record);
+  if (!reads) {
+    return read();
+  }
+  if (!reads.has(name)) {
+    reads.set(name, read());
+  }
+  return reads.get(name);
+}
+
 function rawOutputs(record) {
+  return transactionRead(record, "outputs", () => readRawOutputs(record));
+}
+
+function readRawOutputs(record) {
   return (Array.isArray(record?.tx?.vout) ? record.tx.vout : []).flatMap(
     (output, vout) => {
       const address = outputAddress(output);
@@ -419,13 +442,13 @@ function rawOutputs(record) {
 }
 
 function inputAddresses(record) {
-  return [
+  return transactionRead(record, "inputAddresses", () => [
     ...new Set(
       (Array.isArray(record?.tx?.vin) ? record.tx.vin : [])
         .map((input) => outputAddress(input?.prevout))
         .filter(Boolean),
     ),
-  ];
+  ]);
 }
 
 function firstAddressBearingInput(record) {
@@ -841,7 +864,7 @@ function idStateFromProjection(value) {
     );
     const sellerAddress = String(listing?.sellerAddress ?? "").trim();
     const priceSats = exactUnsignedText(listing?.priceSats, {
-      positive: true,
+      positive: source.model !== "canonical-work-amo-v5-id-state-v1",
     });
     if (
       !listingId ||
@@ -2402,6 +2425,14 @@ function evaluatePwid(record, context) {
   let output = null;
   const derived = [];
   if (parsed.kind === "id-register") {
+    // The state is read back by name, so a name must be its own normal form.
+    if (normalizedId(parsed.id) !== parsed.id) {
+      return invalidOutcome(
+        "work-amo-v5-raw-pwid-invalid",
+        parsed,
+        parsed.kind,
+      );
+    }
     if (idState.records.has(parsed.id)) {
       return invalidOutcome(
         "work-amo-v5-id-registration-conflict",
@@ -2656,19 +2687,21 @@ function evaluatePwdns(record, context) {
       txid: record.txid,
       protocolVout: record.position.protocolVout,
       recordOrdinal: record.position.recordOrdinal,
-      subdomainCarrierCount: canonicalRawProtocolRecordSetFromTransaction(record.tx)
-        .records.filter((candidate) =>
-          candidate.protocol === "pwdns1" &&
-          candidate.rawRecordParts?.some((part) =>
-            String(part.payloadHex ?? "").startsWith(Buffer.from(DNS_SUBDOMAIN_PREFIX).toString("hex")))).length,
-      inputAddresses: (record.tx?.vin ?? []).map((input) =>
-        outputAddress(input?.prevout) || null),
-      hasCoinbaseInput: (record.tx?.vin ?? []).some((input) =>
-        typeof input?.coinbase === "string" || input?.is_coinbase === true),
-      outputs: rawOutputs(record).map((output) => ({
-        vout: output.vout,
-        address: output.address,
-        valueSats: String(output.amountSats),
+      ...transactionRead(record, "subdomainEvidence", () => ({
+        subdomainCarrierCount: canonicalRawProtocolRecordSetFromTransaction(record.tx)
+          .records.filter((candidate) =>
+            candidate.protocol === "pwdns1" &&
+            candidate.rawRecordParts?.some((part) =>
+              String(part.payloadHex ?? "").startsWith(Buffer.from(DNS_SUBDOMAIN_PREFIX).toString("hex")))).length,
+        inputAddresses: (record.tx?.vin ?? []).map((input) =>
+          outputAddress(input?.prevout) || null),
+        hasCoinbaseInput: (record.tx?.vin ?? []).some((input) =>
+          typeof input?.coinbase === "string" || input?.is_coinbase === true),
+        outputs: rawOutputs(record).map((output) => ({
+          vout: output.vout,
+          address: output.address,
+          valueSats: String(output.amountSats),
+        })),
       })),
     }, { validateAddress: isWorkAmoV5LivenetAddress });
     if (!DNS_SUBDOMAIN_ACTIVATION_HEIGHT ||
@@ -4125,6 +4158,10 @@ function evaluateWorkBatch(record, context) {
     return invalid("work-batch-v1-not-active");
   }
 
+  if (context.countsByTxid.get(record.txid) !== 1) {
+    // What the check below says about any transaction with a second record.
+    return invalid("work-batch-v1-transaction-shape-invalid");
+  }
   const transaction = validateWorkBatchV1RawTransaction({
     transaction: record.tx,
     protocolVout: record.position.protocolVout,
@@ -4231,6 +4268,11 @@ function evaluateWorkMailBatch(record, context) {
     return invalid("work-mail-batch-v1-not-active");
   }
 
+  if (context.countsByTxid.get(record.txid) !== 2) {
+    // What the check below says about any transaction without exactly one Mail
+    // and one batch record.
+    return invalid("work-mail-batch-v1-transaction-shape-invalid");
+  }
   const transaction = validateWorkMailBatchV1RawTransaction({
     transaction: record.tx,
     protocolVout: record.position.protocolVout,
@@ -4384,13 +4426,15 @@ function evaluatePwc(record) {
     scriptpubkey: exactTransactionOutputScript(value) ?? "",
     scriptpubkey_address: outputAddress(value),
   });
-  const event = verifyCodeTransaction({
+  // The answer is about the whole transaction, so it is the same for each of
+  // its Code records.
+  const event = transactionRead(record, "codeEvent", () => verifyCodeTransaction({
     txid: record.txid,
     status: "confirmed",
     ...record.position,
     vin: (record.tx.vin ?? []).map(input => ({ ...input, prevout: output(input.prevout) })),
     vout: (record.tx.vout ?? []).map(output),
-  }, { network: "livenet", structuralOnly: true, sha256: bytes => createHash("sha256").update(bytes).digest("hex") });
+  }, { network: "livenet", structuralOnly: true, sha256: bytes => createHash("sha256").update(bytes).digest("hex") }));
   if (!event?.valid) return invalidOutcome(event?.validationErrors?.[0] ?? "code-record-invalid", event?.metadata ?? null, event?.kind ?? "code-commit");
   const { source, ...observation } = event;
   return { derived: [], output: { ...observation, amountSats: "0", dataBytes: 0 }, parsed: event.metadata,
@@ -4425,6 +4469,36 @@ function evaluateRecord(record, context) {
     null,
     "protocol-event-invalid",
   );
+}
+
+// A record whose own values have no canonical form is refused like any other
+// malformed record. Every other failure stays an error.
+function evaluateReadableRecord(record, context) {
+  const refused = invalidOutcome(
+    "work-amo-v5-raw-record-invalid",
+    null,
+    record.protocol === "pwt1"
+      ? "token-event-invalid"
+      : "protocol-event-invalid",
+  );
+  try {
+    const outcome = evaluateRecord(record, context);
+    return workAmoV5PayloadIsCanonical(
+      projectionValue(outcome.parsed ?? null),
+    )
+      ? outcome
+      : refused;
+  } catch (error) {
+    if (
+      record.protocol !== "pwt1" ||
+      workAmoV5JsonHasText(
+        parseWorkAmoV5RawPwtRecord(record.message)?.saleAuthorization,
+      )
+    ) {
+      throw error;
+    }
+    return refused;
+  }
 }
 
 function canonicalRecord(record) {
@@ -4569,15 +4643,34 @@ function canonicalTransactionOutputSats(output) {
     : null;
 }
 
+// One replay reads the scripts of a block several times.
+const SCRIPT_ADDRESSES_MAX = 100_000;
+const scriptAddresses = new Map();
+
 function canonicalScriptAddress(scriptPubKeyHex) {
+  // An OP_RETURN output pays nobody, and no script of an address has more than
+  // 42 bytes.
+  if (scriptPubKeyHex.startsWith("6a") || scriptPubKeyHex.length > 84) {
+    return "";
+  }
+  const known = scriptAddresses.get(scriptPubKeyHex);
+  if (known !== undefined) {
+    return known;
+  }
+  let address = "";
   try {
-    return bitcoin.address.fromOutputScript(
+    address = bitcoin.address.fromOutputScript(
       Buffer.from(scriptPubKeyHex, "hex"),
       bitcoin.networks.bitcoin,
     );
   } catch {
-    return "";
+    // The script has no address.
   }
+  if (scriptAddresses.size >= SCRIPT_ADDRESSES_MAX) {
+    scriptAddresses.clear();
+  }
+  scriptAddresses.set(scriptPubKeyHex, address);
+  return address;
 }
 
 function exactTransactionOutputScript(output) {
@@ -4660,6 +4753,76 @@ function transactionInputOutpointWitnesses(transaction) {
     return { txid, vout };
   });
 }
+
+// The library copies the whole transaction again for every number that it
+// reads: minutes for one with tens of thousands of outputs. Here one pass
+// returns the same fields, for every transaction this process reads.
+function transactionFromBuffer(buffer, noStrict) {
+  const view = new DataView(buffer.buffer, buffer.byteOffset, buffer.length);
+  let offset = 0;
+  const skip = (length) => {
+    const start = offset;
+    if (length > buffer.length - start) {
+      throw new RangeError("Cannot read past the end of a transaction");
+    }
+    offset = start + length;
+    return start;
+  };
+  const uint32 = () => view.getUint32(skip(4), true);
+  const count = () => {
+    const first = view.getUint8(skip(1));
+    if (first < 0xfd) {
+      return first;
+    }
+    if (first === 0xfd) {
+      return view.getUint16(skip(2), true);
+    }
+    return first === 0xfe
+      ? uint32()
+      : Number(view.getBigUint64(skip(8), true));
+  };
+  const bytes = (length) => {
+    const start = skip(length);
+    return buffer.slice(start, offset);
+  };
+  const transaction = new bitcoin.Transaction();
+  transaction.version = uint32();
+  const segwit = view.getUint16(skip(2)) === 1;
+  if (!segwit) {
+    offset -= 2;
+  }
+  for (let left = count(); left > 0; left -= 1) {
+    transaction.ins.push({
+      hash: bytes(32),
+      index: uint32(),
+      script: bytes(count()),
+      sequence: uint32(),
+      witness: [],
+    });
+  }
+  for (let left = count(); left > 0; left -= 1) {
+    transaction.outs.push({
+      value: view.getBigInt64(skip(8), true),
+      script: bytes(count()),
+    });
+  }
+  if (segwit) {
+    for (const input of transaction.ins) {
+      for (let left = count(); left > 0; left -= 1) {
+        input.witness.push(bytes(count()));
+      }
+    }
+    if (!transaction.hasWitnesses()) {
+      throw new Error("Transaction has superfluous witness data");
+    }
+  }
+  transaction.locktime = uint32();
+  if (!noStrict && offset !== buffer.length) {
+    throw new Error("Transaction has unexpected data");
+  }
+  return transaction;
+}
+bitcoin.Transaction.fromBuffer = transactionFromBuffer;
 
 function serializedTransactionWitness(transaction) {
   const rawHex = String(
@@ -5184,6 +5347,9 @@ function assertRawRecordTransactionParity(records, blockEnvelope) {
     );
   }
   const unmatched = new Map(blockEnvelope.expectedRecordsByKey);
+  // The records of one transaction usually share its object, so the same two
+  // transactions are compared once and not once for every record.
+  const matched = new Map();
   for (const record of records) {
     const transactionEnvelope =
       blockEnvelope.transactionsByTxid.get(record.txid);
@@ -5225,25 +5391,28 @@ function assertRawRecordTransactionParity(records, blockEnvelope) {
         "work-amo-v5-raw-record-transaction-witness-mismatch",
       );
     }
-    const embeddedTxid = normalizedTxid(record.tx?.txid);
-    if (
-      embeddedTxid !== record.txid ||
-      !rawRecordEvidenceMatches(
-        transactionOutputWitnesses(record.tx),
-        transactionOutputWitnesses(
-          transactionEnvelope.transaction,
-        ),
-      ) ||
-      !rawRecordEvidenceMatches(
-        transactionInputPrevoutWitnesses(record.tx),
-        transactionInputPrevoutWitnesses(
-          transactionEnvelope.transaction,
-        ),
-      )
-    ) {
-      throw new TypeError(
-        "work-amo-v5-raw-hydrated-transaction-witness-mismatch",
-      );
+    if (matched.get(record.tx) !== transactionEnvelope) {
+      const embeddedTxid = normalizedTxid(record.tx?.txid);
+      if (
+        embeddedTxid !== record.txid ||
+        !rawRecordEvidenceMatches(
+          transactionOutputWitnesses(record.tx),
+          transactionOutputWitnesses(
+            transactionEnvelope.transaction,
+          ),
+        ) ||
+        !rawRecordEvidenceMatches(
+          transactionInputPrevoutWitnesses(record.tx),
+          transactionInputPrevoutWitnesses(
+            transactionEnvelope.transaction,
+          ),
+        )
+      ) {
+        throw new TypeError(
+          "work-amo-v5-raw-hydrated-transaction-witness-mismatch",
+        );
+      }
+      matched.set(record.tx, transactionEnvelope);
     }
     if (
       record.transactionMinerFeeSats !==
@@ -5502,6 +5671,82 @@ function inceptionWitnessAttribution(replay) {
   return {parents, transfers};
 }
 
+// A block's replay records with one record for each event that a governed record
+// derives, such as the mints of a bond, at that event's own position. A list that
+// already holds them is returned as it is.
+export function workAmoV5ReplayRecordsWithDerived(storedRecords) {
+  if (storedRecords.some((record) => record?.rawCandidate === false)) {
+    return storedRecords;
+  }
+  const records = storedRecords.map(withRecipientEnvelopes);
+  const derivedRecords = records.flatMap((parent) =>
+    (Array.isArray(parent?.derived) ? parent.derived : []).map(
+      (derived) => {
+        const derivedProtocol = [
+          "pwid1",
+          "pwt1",
+        ].includes(derived.protocol)
+          ? derived.protocol
+          : "pwt1";
+        const projection = {
+          ...derived,
+          derived: true,
+          kind: derived.kind,
+          position: derived.projectionPosition,
+          protocol: derivedProtocol,
+          reasonCode: "",
+          txid: parent.txid,
+          valid: true,
+        };
+        return {
+          chargesTransactionFee: false,
+          derived: true,
+          outcome: {
+            kind: workAmoV5ConsensusEventKind(
+              derivedProtocol,
+              true,
+            ),
+            reasonCode: "",
+            semanticKind: derived.kind,
+            valid: true,
+          },
+          output: {
+            projection,
+          },
+          parentPosition: parent.position,
+          position: derived.projectionPosition,
+          protocol: derivedProtocol,
+          rawCandidate: false,
+          rawWitness: {
+            descriptor: derived,
+            model: "canonical-work-amo-v5-derived-child-v1",
+            parentPosition: parent.position,
+            parentProtocol: parent.protocol,
+          },
+          parentTransitionChainCommitmentAfter:
+            derived.parentTransitionChainCommitmentAfter,
+          stateDelta: {
+            baseContributions: [],
+            creditFixedQ8: "0",
+            creditFixedSats: "0",
+            economicOutputs: [],
+          },
+          transactionMinerFeeSats:
+            parent.transactionMinerFeeSats,
+          transactionProtocolRecordCount:
+            parent.transactionProtocolRecordCount,
+          txid: parent.txid,
+        };
+      },
+    ),
+  );
+  return derivedRecords.length === 0
+    ? records
+    : [...records, ...derivedRecords].sort((left, right) =>
+        comparePositions(left.position, right.position),
+      );
+}
+
 export function replayWorkAmoV5RawBlock(options = {}) {
   const witness = normalizeInceptionHMinusOneWitness(options.inceptionHMinusOneWitness, options);
   if (!witness) {
@@ -5665,6 +5910,12 @@ function replayWorkAmoV5RawBlockInternal({
     }
   }
   assertRawRecordTransactionParity(ordered, fullBlockEnvelope);
+  const readsByTransaction = new Map();
+  for (const record of ordered) {
+    const reads = readsByTransaction.get(record.tx) ?? new Map();
+    readsByTransaction.set(record.tx, reads);
+    transactionReadsByRecord.set(record, reads);
+  }
   const ordinalsByTransactionVout = new Map();
   for (const record of ordered) {
     const key = [
@@ -5811,7 +6062,7 @@ function replayWorkAmoV5RawBlockInternal({
           null,
           "protocol-event-invalid",
         )
-      : evaluateRecord(record, {
+      : evaluateReadableRecord(record, {
           blockOpeningEconomicState,
           inceptionHMinusOneWitness,
           claimedByTxid,
@@ -6474,7 +6725,7 @@ export function projectWorkAmoV5RawEvents(
           amountVersion: event.parsed.amountVersion,
           batchRecipientCount: child.batchRecipientCount,
           batchPayloadCommitment: child.batchPayloadCommitment,
-          ...(event.parsed.kind === "mail-batch" ? { mailEnvelope: structuredClone(child.mailEnvelope) } : {}),
+          ...(event.parsed.kind === "mail-batch" ? { mailEnvelope: child.mailEnvelope } : {}),
           batchRecipientIndex: child.batchRecipientIndex,
           batchTotalAmountSubatoms: child.batchTotalAmountSubatoms,
           chargesTransactionFee: false,

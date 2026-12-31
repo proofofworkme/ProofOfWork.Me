@@ -184,6 +184,7 @@ function confirmedBaseFixture({ legacyClone = false, rejectConservation = false,
     declaration("pendingWorkVerifierStageConfirmedItem", "pendingWorkVerifierStageCanonicalOutpointClose"),
     declaration("pendingWorkVerifierStageSortUniqueItems", "pendingWorkVerifierStageCollapseExactLegacyInvalidSibling"),
     declaration("pendingWorkVerifierStageConfirmedListing", "pendingWorkVerifierStageConfirmedTransitionCommitment"),
+    declaration("jsonNumbersAreSafeIntegers", "pendingWorkVerifierStageConfirmedBase"),
   ].join("\n");
   const validate = new Function(...Object.keys(dependencies), `${helpers}\n${base}\nreturn pendingWorkVerifierStageConfirmedBase;`)(...Object.values(dependencies));
   return { payload, tip: { height: 10, blockHash }, commitment, validate };
@@ -224,6 +225,30 @@ test("confirmed-base event, listing, holder and definition objects remain detach
   result.state.tokens[0].ticker = "output-only";
   assert.equal(fixture.payload.holders[0].address, original.holders[0].address);
   assert.equal(fixture.payload.tokens[0].ticker, original.tokens[0].ticker);
+});
+
+test("a refused record may state values that have no canonical form", () => {
+  const check = (...values) => {
+    const fixture = confirmedBaseFixture(), { invalidEvents } = fixture.payload;
+    values.forEach((x, index) => invalidEvents.push({ ...structuredClone(invalidEvents[0]), txid: `${index + 7}`.repeat(64), amount: x, saleAuthorization: { x } }));
+    const { commitment: { tokenStateCommitment, ...stated }, state } = fixture.validate(fixture.payload, fixture.tip, fixture.commitment);
+    assert.deepEqual(state.invalidEvents.slice(1).map(({ amount }) => amount), values);
+    const { closedListings, holders, listings, mints, sales, tokens: [token], transfers } = state;
+    return [stated, (invalidEvents) => workAmoV5CanonicalPayloadCommitment({
+      canonicalTip: { hash: fixture.tip.blockHash, height: fixture.tip.height }, closedListings, confirmedSupplySubatoms: "10", holders, invalidEvents,
+      listings, mints, model: "canonical-work-q16-confirmed-base-v1", network: "livenet", sales, token, transfers }), state.invalidEvents];
+  };
+  // Ordinary values are committed as they are.
+  for (const values of [[], [5], ["0.5", null]]) {
+    const [stated, commit, events] = check(...values);
+    assert.deepEqual(stated, commit(events));
+  }
+  const odd = [0.5, 1e30, -1e21].map((x) => {
+    const [stated, commit, events] = check(5, x);
+    assert.throws(() => commit(events), /non-integer/u);
+    return stated.sha256;
+  });
+  assert.equal(new Set(odd).size, odd.length);
 });
 
 test("removing the redundant clone preserves exact position, duplicate, conservation and commitment refusals", () => {

@@ -134,9 +134,11 @@ test("native-bound mint reads use one bounded evidence query and preserve unrela
     assert.deepEqual(args, ["livenet", [input.evidence.event_id]]);
     for (const guard of [
       "canonical_mint_payment_attribution", "block.canonical = true", "tx.status = 'confirmed'",
-      "transition.block_hash = tx.block_hash", "transition.previous_block_hash = block.previous_block_hash",
+      "block.block_hash = tx.block_hash", "transition.block_hash = sealed.block_hash",
+      "transition.previous_block_hash = sealed.previous_block_hash",
       "transition.complete = true", "transition.block_atomic = true", "transition.fee_once = true",
-      "transition.invalid_zero = true", "e.valid = true", "e.kind = 'token-mint'", "LIMIT 2",
+      "transition.invalid_zero = true", "e.valid = true", "e.kind = 'token-mint'",
+      "trace->'position'->>'recordOrdinal'",
     ]) assert.ok(sql.includes(guard), guard);
     return { rows: [input.evidence] };
   } };
@@ -150,6 +152,23 @@ test("native-bound mint reads use one bounded evidence query and preserve unrela
   complete.payload.paidSats = 555;
   assert.equal((await rowsWithCanonicalMintPayments(pool, [complete], "livenet"))[0].payload.proofPaymentSats, 555);
   assert.equal(calls, 2, "even existing aliases require their exact native mint evidence");
+});
+
+test("the mints of one transaction are read together, at most 100 transactions at a time", async () => {
+  const input = fixture();
+  const reads = [];
+  const pool = { async query(sql, [, ids]) {
+    reads.push(ids.length);
+    return { rows: ids.map((event_id) => ({ ...input.evidence, event_id })) };
+  } };
+  const mints = (count, txidOf) => Array.from({ length: count }, (_, index) => ({
+    ...row(input), event_id: index + 1, txid: txidOf(index),
+  }));
+  const together = await rowsWithCanonicalMintPayments(pool, mints(450, (index) => index < 300 ? "one" : `${index}`), "livenet");
+  assert.deepEqual(reads.splice(0), [399, 51]);
+  assert.ok(together.every(({ payload }) => payload.paidSats === 555));
+  await rowsWithCanonicalMintPayments(pool, mints(4_100, () => "one"), "livenet");
+  assert.deepEqual(reads, [2_000, 2_000, 100]);
 });
 
 test("absent or duplicate canonical query results never become zero or guessed payments", async () => {

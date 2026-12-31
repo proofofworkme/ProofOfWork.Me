@@ -56,6 +56,14 @@ test("both observed POWB transfers recover committed fee without altering histor
   }
 });
 
+test("an amount that the replay keeps as a number is the same amount", () => {
+  const { payload, evidence } = fixture();
+  evidence.traces[0].output.projection.parsed.amount = 950000;
+  assert.equal(canonicalTransferFeeProjection(payload, evidence).paidSats, 546);
+  evidence.traces[0].output.projection.parsed.amount = 950001;
+  assert.throws(() => canonicalTransferFeeProjection(payload, evidence), /attribution/);
+});
+
 test("attributed fee is independent of output overpayment and unrelated payments", () => {
   const { payload, evidence } = fixture();
   evidence.traces[0].stateDelta.economicOutputs[0].outputSats = "1092";

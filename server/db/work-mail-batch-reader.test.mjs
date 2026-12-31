@@ -9,7 +9,7 @@ import { validateWorkMailBatchV1RawTransaction } from "../work-mail-batch-transa
 import { workAmoV5CanonicalPayloadCommitment } from "../work-amo-v5.mjs";
 import { WORK_MAIL_BATCH_DECLARATION_COMMITMENT_MODEL } from "../work-mail-batch-declaration.mjs";
 import { assertCanonicalWorkMailBatchChild, validateWorkMailBatchProjectionEvents, verifiedWorkMailBatchEventIds as verifiedWorkMailBatchEventIdsUnkeyed } from "./work-mail-batch-reader.mjs";
-import { verifiedWorkBatchEventIds as verifiedWorkBatchEventIdsUnkeyed, withSharedWorkBatchEvidence } from "./work-batch-reader.mjs";
+import { completeWorkBatchRows, rememberCheckedWorkBatchFamilies, uncheckedWorkBatchFamilies, verifiedWorkBatchEventIds as verifiedWorkBatchEventIdsUnkeyed, withCheckedWorkBatchRows, withSharedWorkBatchEvidence, workBatchEventsSql } from "./work-batch-reader.mjs";
 
 // The readers name each requested family with one indexed key read before
 // reading its evidence. These fakes answer that read from the rows the test
@@ -206,35 +206,26 @@ test("the standalone Mail child assertion fully revalidates parent and carrier e
   }
 });
 
-test("address Mail reader qualifies a retained parent even when every child row is missing", async () => {
-  const f = fixture();
+test("address Mail reader refuses a retained parent when every child row is missing", async () => {
   const source = readFileSync(new URL("./proof-index-reader.mjs", import.meta.url), "utf8");
   const start = source.indexOf("export async function proofIndexAddressMailPayload(");
   const end = source.indexOf("\nasync function notificationAdditiveDnsMatches(", start);
   assert.ok(start >= 0 && end > start);
   let calls = 0, renders = 0;
-  const pool = { async query(sql, params) {
+  const pool = { async query(sql) {
     calls++;
-    if (calls === 1) {
-      assert.match(sql, /canonical_work_mail_batch_parents AS/u);
-      assert.match(sql, /parent\.kind = 'token-transfer-batch'/u);
-      assert.match(sql, /canonical_work_mail_batch_parents\.parent_candidates AS mail_batch_parents/u);
-      return { rows: [{ attached_credit_events: [], mail_batch_candidates: null,
-        mail_batch_parents: [{ event_id: "10", payload: f.parent }] }] };
-    }
-    assert.equal(calls, 2);
-    assert.match(sql, /canonical_work_mail_batch_parent_evidence/u);
-    assert.deepEqual(Array.from(params[1]), [10]);
-    return { rows: [{ parent_event_id: "10", parent_payload: f.parent, parent_records: [f.parentRecord],
-      mail_records: [f.mailRecord], transaction: f.transaction, activation_context: f.activationContext,
-      carrier_output: f.transaction.vout[batchVout(f.transaction)], siblings: [] }] };
+    if (sql.includes("/* canonical_work_attachments */")) return { rows: [] };
+    assert.match(sql, /canonical_work_mail_batch_parents AS/u);
+    assert.match(sql, /parent\.kind = 'token-transfer-batch'/u);
+    assert.match(sql, /canonical_work_mail_batch_parents\.parent_candidates AS mail_batch_parents/u);
+    return { rows: [{ mail_batch_parents: [{ event_id: 10 }] }] };
   } };
   const read = new vm.Script(`${source.slice(start, end).replace(/^export /u, "")}\nproofIndexAddressMailPayload`)
-    .runInContext(vm.createContext({ proofIndexPool: () => pool, normalizedAddress: value => value,
+    .runInContext(vm.createContext({ proofIndexPool: () => pool, normalizedAddress: value => value, workBatchEventsSql,
       WORK_AMO_V5_ACTIVATION_HEIGHT: 948000, ADDRESS_MAIL_EVENT_KINDS: ["mail", "reply", "file"],
-      WORK_TOKEN_ID: f.parent.tokenId, verifiedWorkMailBatchEventIds,
+      WORK_TOKEN_ID: fixture().parent.tokenId, verifiedWorkMailBatchEventIds,
       addressMailRowPayloads: () => { renders++; return []; } }));
-  await assert.rejects(() => read("livenet", ACTOR), /recipient set is incomplete/u);
+  await assert.rejects(() => read("livenet", ACTOR), /row has no accepted parent/u);
   assert.equal(calls, 2);
   assert.equal(renders, 0, "unqualified parent cannot become Mail without its accepted WORK set");
 });
@@ -304,3 +295,136 @@ test("the family key read selects exactly the rows the evidence read names, in i
   assert.equal(squash(keyWhere), squash(parents.match(/WHERE ([\s\S]*)$/u)[1]));
   assert.match(sql.key, /ORDER BY child\.event_id\s*$/u);
 });
+
+// Row versions only exist in PostgreSQL. Run with an empty disposable database:
+// POW_TEST_DATABASE_URL=postgres://... node --test server/db/work-mail-batch-reader.test.mjs
+test("PostgreSQL: a checked family is remembered until a row behind it changes, and its short rows come back whole",
+  { skip: !process.env.POW_TEST_DATABASE_URL }, async () => {
+    const { default: pg } = await import("pg");
+    const client = new pg.Client({ connectionString: process.env.POW_TEST_DATABASE_URL });
+    await client.connect();
+    try {
+      await client.query(`BEGIN; CREATE SCHEMA proof_indexer;
+        CREATE TABLE proof_indexer.meta (key text PRIMARY KEY, value jsonb NOT NULL, updated_at timestamptz);
+        CREATE TABLE proof_indexer.events (event_id bigint PRIMARY KEY, network text, txid text, block_height int, block_index int,
+          op_return_vout int, record_ordinal int, protocol text, kind text, status text, valid boolean, payload jsonb);
+        CREATE TABLE proof_indexer.transactions (network text, txid text, raw_tx jsonb);
+        CREATE TABLE proof_indexer.blocks (network text, height int, block_hash text, canonical boolean);
+        CREATE TABLE proof_indexer.work_amo_block_transitions (network text, block_height int, block_hash text, payload jsonb)`);
+      // The largest rows of the first family are given in short form; the second one is too small for it.
+      const families = [readerFixture(200), readerFixture(3)].map(({ evidence: { parent_payload: parent, parent_records: [{ derived }], siblings } }, family) => {
+        const txid = String(family + 1).repeat(64);
+        parent.derived = derived;
+        parent.workAmoV5ReplayOutput.projection.derived = derived;
+        for (const { payload } of siblings) payload.workAmoV5ReplayOutput = { projection: { ...payload.workAmoV5ReplayRawWitness.descriptor, derived: true } };
+        return { height: 10 + family, rows: [parent, ...siblings.map(({ payload }) => payload)].map((payload, ordinal) =>
+          ({ id: 1000 * (family + 1) + ordinal, ordinal, payload: { ...payload, txid } })), txid };
+      });
+      for (const { height, rows, txid } of families) {
+        for (const { id, ordinal, payload } of rows) {
+          await client.query("INSERT INTO proof_indexer.events VALUES ($1,'livenet',$2,$3,0,2,$4,'pwt1',$5,'confirmed',true,$6)",
+            [id, txid, height, ordinal, payload.kind, payload]);
+        }
+        await client.query("INSERT INTO proof_indexer.transactions VALUES ('livenet',$1,'{}')", [txid]);
+        await client.query("INSERT INTO proof_indexer.blocks VALUES ('livenet',$1,'main',true)", [height]);
+        await client.query("INSERT INTO proof_indexer.work_amo_block_transitions VALUES ('livenet',$1,'main','{}')", [height]);
+      }
+      const whole = async () => (await client.query("SELECT payload FROM proof_indexer.events ORDER BY event_id")).rows.map(({ payload }) => JSON.stringify(payload));
+      const page = async () => (await client.query(`SELECT event_id, short_payload AS payload, row_version,
+        read_payload = short_payload AS read_short FROM ${workBatchEventsSql("e")} ORDER BY event_id`)).rows;
+      // How many rows a condition can read in short form.
+      const short = async () => (await page()).filter(({ read_short: isShort }) => isShort).length;
+      const unchecked = async () => (await uncheckedWorkBatchFamilies(client, "livenet")).map(({ event_id: id }) => Number(id));
+      // Reads every row, and returns how many of them had to pass the complete check.
+      const read = async () => {
+        const rows = await page(), complete = await whole();
+        for (const [index, { event_id: id, payload }] of rows.entries()) {
+          const { length } = JSON.stringify(payload), whole = complete[index].length;
+          assert.ok(Number(id) < 2000 ? length < whole / 4 : length === whole, `row ${id} has ${length} of ${whole}`);
+        }
+        const evidence = new Map();
+        let checked = 0;
+        const verified = await withCheckedWorkBatchRows(client, "livenet", rows, evidence, async rest => {
+          checked += rest.length;
+          return rest.map(row => Number(row.event_id));
+        });
+        assert.deepEqual(rows.map(({ payload }) => JSON.stringify(payload)), complete);
+        assert.equal(verified.size, rows.length);
+        assert.equal(evidence.size, rows.length - checked);
+        return checked;
+      };
+      const evidence = new Map(families.flatMap(({ rows }) => rows).map(({ id, payload }) => [id, payload]));
+      assert.equal(await read(), 205);
+      assert.equal(await short(), 4);
+      const found = await uncheckedWorkBatchFamilies(client, "livenet");
+      assert.deepEqual(found.map(({ event_id: id, payload }) => [Number(id), payload.transferVersion]), [[1000, "mailbatch1"], [2000, "mailbatch1"]]);
+
+      // Only a family whose rows all repeat one Mail envelope is remembered.
+      const differing = new Map(evidence), last = differing.get(1200);
+      differing.set(1200, { ...last, mailEnvelope: { ...last.mailEnvelope, subject: "other" } });
+      await rememberCheckedWorkBatchFamilies(client, found, differing);
+      assert.deepEqual(await unchecked(), [1000]);
+      assert.equal(await read(), 201);
+      await rememberCheckedWorkBatchFamilies(client, found, evidence);
+      assert.deepEqual(await unchecked(), []);
+      assert.equal(await read(), 0);
+      assert.equal(await short(), 205);
+      // A remembered family has the short form of its large rows ready, for exactly the stored rows and this code.
+      const ready = "key LIKE 'workBatchRow:livenet:%'", shown = async () => (await page()).filter(({ payload }) => payload.ready).length;
+      assert.deepEqual((await client.query(`SELECT count(*)::int AS rows, min(key) AS first FROM proof_indexer.meta WHERE ${ready}`)).rows, [{ first: "workBatchRow:livenet:1000", rows: 201 }]);
+      for (const [change, rows] of [["value->>'version' <> ''", 201], ["jsonb_typeof(jsonb_set(value, '{version}', '\"0:(0,1)\"')) = ''", 0]]) {
+        await client.query("SAVEPOINT marked");
+        await client.query(`UPDATE proof_indexer.meta SET value = jsonb_set(value, '{payload,ready}', 'true') WHERE ${ready} AND ${change}`);
+        assert.equal(await shown(), rows);
+        for (const field of ["code", "version"]) {
+          await client.query(`UPDATE proof_indexer.meta SET value = jsonb_set(value, '{${field}}', '"other"') WHERE key = 'workBatchRow:livenet:1007'`);
+          assert.equal(await shown(), Math.max(0, rows - 1));
+        }
+        await client.query("ROLLBACK TO marked");
+      }
+      const [child] = (await page()).slice(1);
+      assert.deepEqual([...await withCheckedWorkBatchRows(client, "livenet", [child], null, () => assert.fail("checked again"))], [1001]);
+      assert.deepEqual(child.payload, evidence.get(1001));
+
+      const after = async (sql, asked) => {
+        await client.query("SAVEPOINT change");
+        await client.query(sql);
+        assert.deepEqual(await unchecked(), asked ? [1000] : [], sql);
+        const rows = Number((await client.query("SELECT count(*) FROM proof_indexer.events WHERE block_height = 10")).rows[0].count);
+        assert.equal(await read(), asked ? rows : 0, sql);
+        await client.query("ROLLBACK TO change");
+      };
+      for (const sql of [
+        "UPDATE proof_indexer.events SET payload = payload WHERE event_id = 1200",
+        "DELETE FROM proof_indexer.events WHERE event_id = 1200",
+        `INSERT INTO proof_indexer.events SELECT 1201, network, txid, block_height, block_index, op_return_vout, 201, protocol, kind, status, valid, payload
+          FROM proof_indexer.events WHERE event_id = 1200`,
+        `UPDATE proof_indexer.transactions SET raw_tx = '{}' WHERE txid = '${"1".repeat(64)}'`,
+        "UPDATE proof_indexer.blocks SET canonical = false WHERE height = 10",
+        "INSERT INTO proof_indexer.blocks VALUES ('livenet',10,'fork',false)",
+        "UPDATE proof_indexer.work_amo_block_transitions SET payload = '{\"x\":1}' WHERE block_height = 10",
+        "DELETE FROM proof_indexer.work_amo_block_transitions WHERE block_height = 10",
+        "UPDATE proof_indexer.meta SET value = jsonb_set(value, '{code}', '\"other\"') WHERE key LIKE '%:1%'",
+      ]) await after(sql, true);
+      for (const sql of ["INSERT INTO proof_indexer.blocks VALUES ('livenet',12,'main',true)",
+        "UPDATE proof_indexer.meta SET updated_at = now()"]) await after(sql, false);
+
+      // Only confirmed rows reach the checks, so a waiting batch comes whole from the start.
+      await client.query("SAVEPOINT waiting");
+      await client.query("UPDATE proof_indexer.events SET status = 'pending' WHERE block_height = 10");
+      assert.deepEqual((await page()).map(({ payload }) => JSON.stringify(payload)), await whole());
+      await client.query("ROLLBACK TO waiting");
+      // A reader completes a short row that it has not checked.
+      const left = await page();
+      await completeWorkBatchRows(client, "livenet", left);
+      assert.deepEqual(left.map(({ payload }) => JSON.stringify(payload)), await whole());
+
+      // A short row that is no longer the stored one is never completed from it.
+      const old = await page();
+      await client.query("UPDATE proof_indexer.events SET payload = payload || '{\"x\":1}' WHERE event_id = 1005");
+      await assert.rejects(withCheckedWorkBatchRows(client, "livenet", old, null, () => assert.fail("checked")), /changed while they were read/u);
+    } finally {
+      await client.query("ROLLBACK").catch(() => {});
+      await client.end();
+    }
+  });

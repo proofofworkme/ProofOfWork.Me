@@ -22,8 +22,9 @@ import {
   PUBLISH_ARTICLE_VERIFICATION, publishArticleVerification, publishLinkedArticlePointerMatches,
 } from "../../src/shared/protocol/publishArticle.mjs";
 import { compareCanonicalUtf8 } from "../canonical-order.mjs";
+import { PROOF_INDEX_LONG_ID_KEY_SQL } from "../proof-index-event-relations.mjs";
 import { decodeCanonicalOpReturnOutput } from "../canonical-op-return.mjs";
-import { readWorkBatchDeclarationCandidates, readWorkBatchDiscoveryCheckpoint, readWorkBatchActivationMarker, verifiedWorkBatchEventIds } from "./work-batch-reader.mjs";
+import { completeWorkBatchRows, readWorkBatchDeclarationCandidates, readWorkBatchDiscoveryCheckpoint, readWorkBatchActivationMarker, verifiedWorkBatchEventIds, workBatchEventsSql } from "./work-batch-reader.mjs";
 import { readWorkMailBatchDeclarationCandidates, readWorkMailBatchDiscoveryCheckpoint, readWorkMailBatchActivationMarker } from "./work-mail-batch-discovery.mjs";
 import { verifiedWorkMailBatchEventIds } from "./work-mail-batch-reader.mjs";
 import { readCodeSnapshot, readCodePageSource } from "./code-reader.mjs";
@@ -215,7 +216,6 @@ import {
   WORK_AMO_V5_V1_DECLARATION_HEIGHT,
   WORK_AMO_V5_V1_DECLARATION_TXID as WORK_AMO_V1_DECLARATION_TXID,
   applyWorkAmoV5CutoverToTokenState,
-  assignWorkAmoV5EconomicOutputs,
   decodeWorkAmoV5CanonicalBase64UrlJsonObject,
   isWorkAmoV5LivenetAddress,
   parseWorkAmoV5GenericSaleAuthorization,
@@ -224,6 +224,7 @@ import {
   validateWorkAmoV5FrozenTerms,
   workAmoV5CanonicalPayloadCommitment,
   workAmoV5CutoverActivationIsExact,
+  workAmoV5PaymentClaims,
   workAmoV5PreUnitRelicEvidenceIsExact,
   workAmoV5WorkStateWithoutLegacyListingReservations,
 } from "../work-amo-v5.mjs";
@@ -546,6 +547,7 @@ const BOND_TAGS = [
 ];
 const ID_REGISTRATION_PRICE_SATS = 1_000;
 const ID_MUTATION_PRICE_SATS = 546;
+const TOKEN_CREATION_PRICE_SATS = 546;
 const ID_REGISTRY_AUDIT_MAX_PAGE_SIZE = 1_024;
 const ID_REGISTRY_AUDIT_MAX_SINGLE_RAW_PAYLOAD_BYTES = 4 * 1024 * 1024;
 const ID_REGISTRY_ADDRESSES = {
@@ -15501,7 +15503,9 @@ function newestDateIso(values, fallback = new Date()) {
     })
     .filter((time) => time > 0);
   return times.length > 0
-    ? new Date(Math.max(...times)).toISOString()
+    ? new Date(
+        times.reduce((newest, time) => Math.max(newest, time)),
+      ).toISOString()
     : dateIso(fallback);
 }
 
@@ -17369,7 +17373,7 @@ export function canonicalTransferFeeProjection(payload, evidence) {
     projected?.valid !== true || projected?.parsed?.kind !== "send" ||
     projected?.parsed?.tokenId !== tokenId ||
     projected?.amount !== String(payload?.amount) ||
-    projected?.parsed?.amount !== projected?.amount ||
+    String(projected?.parsed?.amount) !== projected?.amount ||
     !isWorkAmoV5LivenetAddress(evidence?.registry_address) ||
     projected?.senderAddress !== payload?.senderAddress ||
     projected?.recipientAddress !== payload?.recipientAddress ||
@@ -17426,6 +17430,171 @@ export function canonicalTransferFeeProjection(payload, evidence) {
 // full-family qualification local to these exact rows, outside stored payloads.
 const VERIFIED_WORK_BATCH_EVENT_ROWS = new WeakMap();
 
+const CREDIT_PAYMENT_BATCH_TRANSACTIONS = 100;
+const CREDIT_PAYMENT_BATCH_EVENTS = 2_000;
+
+// One transaction can hold thousands of these records. They stay together, so
+// that a batch opens at most 100 transactions and stored replays.
+function creditPaymentEventIdBatches(candidates, missingIdentity) {
+  const batches = [];
+  let eventIds = [];
+  let txids = new Set();
+  for (const row of candidates) {
+    const id = Number(row.event_id);
+    if (!Number.isSafeInteger(id) || id < 1) {
+      throw new Error(missingIdentity);
+    }
+    const txid = String(row.txid ?? row.payload?.txid ?? id);
+    if (
+      eventIds.length >= CREDIT_PAYMENT_BATCH_EVENTS ||
+      (txids.size >= CREDIT_PAYMENT_BATCH_TRANSACTIONS && !txids.has(txid))
+    ) {
+      batches.push(eventIds);
+      eventIds = [];
+      txids = new Set();
+    }
+    eventIds.push(id);
+    txids.add(txid);
+  }
+  if (eventIds.length > 0) {
+    batches.push(eventIds);
+  }
+  return batches;
+}
+
+// The evidence of every selected event: its carrier in the raw transaction, its
+// trace in the stored replay of its block and the outputs that trace claims.
+// The replay is opened once per block and the raw transaction once per
+// transaction. The nested subqueries keep that order whatever the row estimates
+// are, and an event finds its own part by key.
+function canonicalCreditPaymentSql(marker, kindCondition) {
+  return `
+      /* ${marker} */
+      WITH selected AS MATERIALIZED (
+        SELECT e.event_id, e.network, e.txid, e.block_height, e.block_index,
+          e.op_return_vout, e.record_ordinal, tx.block_hash,
+          block.previous_block_hash,
+          cd.token_id, cd.registry_address,
+          cd.mint_amount::text AS mint_amount,
+          cd.mint_price_sats::text AS mint_price_sats
+        FROM proof_indexer.events e
+        JOIN proof_indexer.transactions tx ON tx.network = e.network
+          AND tx.txid = e.txid AND tx.status = 'confirmed'
+          AND tx.block_height = e.block_height AND tx.block_index = e.block_index
+        JOIN proof_indexer.blocks block ON block.network = tx.network
+          AND block.height = tx.block_height AND block.block_hash = tx.block_hash
+          AND block.canonical = true
+        JOIN proof_indexer.credit_definitions cd ON cd.network = e.network
+          AND cd.token_id = e.payload->>'tokenId'
+        WHERE e.network = $1 AND e.event_id = ANY($2::bigint[])
+          AND e.protocol = 'pwt1' AND ${kindCondition}
+          AND e.valid = true AND e.status = 'confirmed'
+      )
+      SELECT event.event_id, event.network, event.txid, event.block_height,
+        event.block_index, event.op_return_vout, event.record_ordinal,
+        event.block_hash, event.token_id, event.registry_address,
+        event.mint_amount, event.mint_price_sats,
+        carrier.raw_txid, carrier.raw_marker,
+        carrier.raw_vout->event.op_return_vout AS carrier_output,
+        event.traces,
+        (
+          SELECT jsonb_agg(carrier.outputs->(claim->>'vout'))
+          FROM jsonb_array_elements(
+            CASE WHEN jsonb_typeof(event.traces->0->'stateDelta'->'economicOutputs') = 'array'
+              THEN event.traces->0->'stateDelta'->'economicOutputs' ELSE '[]'::jsonb END
+          ) claim
+          WHERE carrier.outputs ? (claim->>'vout')
+        ) AS outputs
+      FROM (
+        SELECT transition.network, transition.block_height,
+          (
+            SELECT jsonb_object_agg(record.position, record.traces)
+            FROM (
+              SELECT concat_ws(':', trace->>'txid',
+                  trace->'position'->>'blockHeight',
+                  trace->'position'->>'blockTransactionIndex',
+                  trace->'position'->>'protocolVout',
+                  trace->'position'->>'recordOrdinal') AS position,
+                jsonb_agg(trace) AS traces
+              FROM jsonb_array_elements(
+                CASE WHEN jsonb_typeof(replay.traces) = 'array'
+                  THEN replay.traces ELSE '[]'::jsonb END
+              ) trace
+              WHERE CASE WHEN trace->>'kind' = 'protocol-record'
+                THEN (trace->>'txid', trace->'position'->>'protocolVout') IN (
+                  SELECT wanted.txid, wanted.op_return_vout::text
+                  FROM selected wanted
+                )
+                ELSE false END
+              GROUP BY 1
+            ) record
+          ) AS traces
+        FROM (
+          SELECT DISTINCT network, block_height, block_hash, previous_block_hash
+          FROM selected
+        ) sealed
+        JOIN proof_indexer.work_amo_block_transitions transition
+          ON transition.network = sealed.network
+          AND transition.block_height = sealed.block_height
+          AND transition.block_hash = sealed.block_hash
+          AND transition.previous_block_hash = sealed.previous_block_hash
+          AND transition.model IN ('${WORK_AMO_V5_BLOCK_SEQUENCER_MODEL}',
+            '${WORK_AMO_V8_BLOCK_SEQUENCER_MODEL}')
+          AND transition.state_commitment_model = '${WORK_AMO_V5_STATE_COMMITMENT_MODEL}'
+          AND transition.event_set_model = '${WORK_AMO_V5_EVENT_SET_COMMITMENT_MODEL}'
+          AND transition.complete = true AND transition.block_atomic = true
+          AND transition.fee_once = true AND transition.invalid_zero = true
+        CROSS JOIN LATERAL jsonb_to_record(transition.payload) AS replay(
+          "transitionChainModel" text,
+          "transitionChainCommitment" jsonb,
+          traces jsonb
+        )
+        WHERE replay."transitionChainModel" = '${WORK_AMO_V5_RAW_TRANSITION_CHAIN_MODEL}'
+          AND replay."transitionChainCommitment"->>'model' = '${WORK_AMO_V5_RAW_TRANSITION_CHAIN_MODEL}'
+          AND replay."transitionChainCommitment"->>'sha256' ~ '^[0-9a-f]{64}$'
+          AND replay."transitionChainCommitment"->>'payloadBytes' ~ '^[1-9][0-9]*$'
+        OFFSET 0
+      ) sealed
+      CROSS JOIN LATERAL (
+        SELECT tx.txid, raw.txid AS raw_txid,
+          raw."canonicalBlockScan" AS raw_marker, raw.vout AS raw_vout,
+          (
+            SELECT jsonb_object_agg(output.vout::text, jsonb_build_object(
+              'vout', output.vout, 'address', output.address,
+              'value_sats', output.value_sats::text))
+            FROM proof_indexer.tx_outputs output
+            WHERE output.network = tx.network AND output.txid = tx.txid
+              AND output.address IN (
+                SELECT DISTINCT paid.registry_address FROM selected paid
+              )
+          ) AS outputs
+        FROM (
+          SELECT DISTINCT carried.network, carried.txid
+          FROM selected carried
+          WHERE carried.network = sealed.network
+            AND carried.block_height = sealed.block_height
+        ) carried
+        JOIN proof_indexer.transactions tx
+          ON tx.network = carried.network AND tx.txid = carried.txid
+        CROSS JOIN LATERAL jsonb_to_record(tx.raw_tx) AS raw(
+          txid text,
+          "canonicalBlockScan" jsonb,
+          vout jsonb
+        )
+        OFFSET 0
+      ) carrier
+      CROSS JOIN LATERAL (
+        SELECT wanted.*,
+          sealed.traces->concat_ws(':', wanted.txid, wanted.block_height,
+            wanted.block_index, wanted.op_return_vout, wanted.record_ordinal) AS traces
+        FROM selected wanted
+        WHERE wanted.network = sealed.network AND wanted.txid = carrier.txid
+        OFFSET 0
+      ) event
+      ORDER BY event.event_id
+    `;
+}
+
 export async function rowsWithCanonicalTransferFees(pool, rows, network) {
   if (network !== "livenet") return rows;
   // Validate original stored bytes before any display-only normalization.
@@ -17437,6 +17606,7 @@ export async function rowsWithCanonicalTransferFees(pool, rows, network) {
     ...await verifiedWorkBatchEventIds(pool, confirmedRows.filter(row => !mailBatchRow(row)), network),
     ...await verifiedWorkMailBatchEventIds(pool, confirmedRows.filter(mailBatchRow), network),
   ]);
+  await completeWorkBatchRows(pool, network, rows); // a row that is not among the checked ones
   for (const row of rows) {
     if (verifiedIds.has(Number(row.event_id))) {
       VERIFIED_WORK_BATCH_EVENT_ROWS.set(row, { eventId: Number(row.event_id), payload: row.payload });
@@ -17453,73 +17623,17 @@ export async function rowsWithCanonicalTransferFees(pool, rows, network) {
   });
   if (candidates.length === 0) return rows;
   const evidenceById = new Map();
-  for (let offset = 0; offset < candidates.length; offset += 100) {
-    const eventIds = candidates.slice(offset, offset + 100).map((row) => {
-      const id = Number(row.event_id);
-      if (!Number.isSafeInteger(id) || id < 1) {
-        throw new Error("Canonical transfer registry attribution has no event identity.");
-      }
-      return id;
-    });
-    const result = await pool.query(`
-      /* canonical_transfer_registry_attribution */
-      SELECT e.event_id, e.network, e.txid, e.block_height, e.block_index,
-        e.op_return_vout, e.record_ordinal, tx.block_hash,
-        cd.token_id, cd.registry_address,
-        tx.raw_tx->>'txid' AS raw_txid,
-        tx.raw_tx->'canonicalBlockScan' AS raw_marker,
-        tx.raw_tx->'vout'->e.op_return_vout AS carrier_output,
-        (
-          SELECT jsonb_agg(candidate.trace)
-          FROM (
-            SELECT trace FROM jsonb_array_elements(
-              CASE WHEN jsonb_typeof(transition.payload->'traces') = 'array'
-                THEN transition.payload->'traces' ELSE '[]'::jsonb END
-            ) trace
-            WHERE trace->>'kind' = 'protocol-record'
-              AND trace->>'txid' = e.txid
-              AND trace->'position'->>'blockHeight' = e.block_height::text
-              AND trace->'position'->>'blockTransactionIndex' = e.block_index::text
-              AND trace->'position'->>'protocolVout' = e.op_return_vout::text
-              AND trace->'position'->>'recordOrdinal' = e.record_ordinal::text
-            LIMIT 2
-          ) candidate
-        ) AS traces,
-        (
-          SELECT jsonb_agg(jsonb_build_object('vout', output.vout,
-            'address', output.address, 'value_sats', output.value_sats::text))
-          FROM proof_indexer.tx_outputs output
-          WHERE output.network = e.network AND output.txid = e.txid
-            AND output.vout < e.op_return_vout
-        ) AS outputs
-      FROM proof_indexer.events e
-      JOIN proof_indexer.transactions tx ON tx.network = e.network
-        AND tx.txid = e.txid AND tx.status = 'confirmed'
-        AND tx.block_height = e.block_height AND tx.block_index = e.block_index
-      JOIN proof_indexer.blocks block ON block.network = tx.network
-        AND block.height = tx.block_height AND block.block_hash = tx.block_hash
-        AND block.canonical = true
-      JOIN proof_indexer.credit_definitions cd ON cd.network = e.network
-        AND cd.token_id = e.payload->>'tokenId'
-      JOIN proof_indexer.work_amo_block_transitions transition
-        ON transition.network = tx.network AND transition.block_height = tx.block_height
-        AND transition.block_hash = tx.block_hash
-        AND transition.previous_block_hash = block.previous_block_hash
-        AND transition.model IN ('${WORK_AMO_V5_BLOCK_SEQUENCER_MODEL}',
-          '${WORK_AMO_V8_BLOCK_SEQUENCER_MODEL}')
-        AND transition.state_commitment_model = '${WORK_AMO_V5_STATE_COMMITMENT_MODEL}'
-        AND transition.event_set_model = '${WORK_AMO_V5_EVENT_SET_COMMITMENT_MODEL}'
-        AND transition.payload->>'transitionChainModel' = '${WORK_AMO_V5_RAW_TRANSITION_CHAIN_MODEL}'
-        AND transition.payload->'transitionChainCommitment'->>'model' = '${WORK_AMO_V5_RAW_TRANSITION_CHAIN_MODEL}'
-        AND transition.payload->'transitionChainCommitment'->>'sha256' ~ '^[0-9a-f]{64}$'
-        AND transition.payload->'transitionChainCommitment'->>'payloadBytes' ~ '^[1-9][0-9]*$'
-        AND transition.complete = true AND transition.block_atomic = true
-        AND transition.fee_once = true AND transition.invalid_zero = true
-      WHERE e.network = $1 AND e.event_id = ANY($2::bigint[])
-        AND e.protocol = 'pwt1' AND e.kind = 'token-transfer'
-        AND e.valid = true AND e.status = 'confirmed'
-      ORDER BY e.event_id
-    `, [network, eventIds]);
+  for (const eventIds of creditPaymentEventIdBatches(
+    candidates,
+    "Canonical transfer registry attribution has no event identity.",
+  )) {
+    const result = await pool.query(
+      canonicalCreditPaymentSql(
+        "canonical_transfer_registry_attribution",
+        "e.kind = 'token-transfer'",
+      ),
+      [network, eventIds],
+    );
     for (const evidence of result.rows) {
       const id = Number(evidence.event_id);
       if (evidenceById.has(id)) {
@@ -17679,75 +17793,17 @@ export async function rowsWithCanonicalMintPayments(pool, rows, network) {
   });
   if (candidates.length === 0) return rows;
   const evidenceById = new Map();
-  for (let offset = 0; offset < candidates.length; offset += 100) {
-    const eventIds = candidates.slice(offset, offset + 100).map((row) => {
-      const id = Number(row.event_id);
-      if (!Number.isSafeInteger(id) || id < 1) {
-        throw new Error("Canonical mint payment attribution has no event identity.");
-      }
-      return id;
-    });
-    const result = await pool.query(`
-      /* canonical_mint_payment_attribution */
-      SELECT e.event_id, e.network, e.txid, e.block_height, e.block_index,
-        e.op_return_vout, e.record_ordinal, tx.block_hash,
-        cd.token_id, cd.registry_address,
-        cd.mint_amount::text AS mint_amount,
-        cd.mint_price_sats::text AS mint_price_sats,
-        tx.raw_tx->>'txid' AS raw_txid,
-        tx.raw_tx->'canonicalBlockScan' AS raw_marker,
-        tx.raw_tx->'vout'->e.op_return_vout AS carrier_output,
-        (
-          SELECT jsonb_agg(candidate.trace)
-          FROM (
-            SELECT trace FROM jsonb_array_elements(
-              CASE WHEN jsonb_typeof(transition.payload->'traces') = 'array'
-                THEN transition.payload->'traces' ELSE '[]'::jsonb END
-            ) trace
-            WHERE trace->>'kind' = 'protocol-record'
-              AND trace->>'txid' = e.txid
-              AND trace->'position'->>'blockHeight' = e.block_height::text
-              AND trace->'position'->>'blockTransactionIndex' = e.block_index::text
-              AND trace->'position'->>'protocolVout' = e.op_return_vout::text
-              AND trace->'position'->>'recordOrdinal' = e.record_ordinal::text
-            LIMIT 2
-          ) candidate
-        ) AS traces,
-        (
-          SELECT jsonb_agg(jsonb_build_object('vout', output.vout,
-            'address', output.address, 'value_sats', output.value_sats::text))
-          FROM proof_indexer.tx_outputs output
-          WHERE output.network = e.network AND output.txid = e.txid
-            AND output.vout < e.op_return_vout
-        ) AS outputs
-      FROM proof_indexer.events e
-      JOIN proof_indexer.transactions tx ON tx.network = e.network
-        AND tx.txid = e.txid AND tx.status = 'confirmed'
-        AND tx.block_height = e.block_height AND tx.block_index = e.block_index
-      JOIN proof_indexer.blocks block ON block.network = tx.network
-        AND block.height = tx.block_height AND block.block_hash = tx.block_hash
-        AND block.canonical = true
-      JOIN proof_indexer.credit_definitions cd ON cd.network = e.network
-        AND cd.token_id = e.payload->>'tokenId'
-      JOIN proof_indexer.work_amo_block_transitions transition
-        ON transition.network = tx.network AND transition.block_height = tx.block_height
-        AND transition.block_hash = tx.block_hash
-        AND transition.previous_block_hash = block.previous_block_hash
-        AND transition.model IN ('${WORK_AMO_V5_BLOCK_SEQUENCER_MODEL}',
-          '${WORK_AMO_V8_BLOCK_SEQUENCER_MODEL}')
-        AND transition.state_commitment_model = '${WORK_AMO_V5_STATE_COMMITMENT_MODEL}'
-        AND transition.event_set_model = '${WORK_AMO_V5_EVENT_SET_COMMITMENT_MODEL}'
-        AND transition.payload->>'transitionChainModel' = '${WORK_AMO_V5_RAW_TRANSITION_CHAIN_MODEL}'
-        AND transition.payload->'transitionChainCommitment'->>'model' = '${WORK_AMO_V5_RAW_TRANSITION_CHAIN_MODEL}'
-        AND transition.payload->'transitionChainCommitment'->>'sha256' ~ '^[0-9a-f]{64}$'
-        AND transition.payload->'transitionChainCommitment'->>'payloadBytes' ~ '^[1-9][0-9]*$'
-        AND transition.complete = true AND transition.block_atomic = true
-        AND transition.fee_once = true AND transition.invalid_zero = true
-      WHERE e.network = $1 AND e.event_id = ANY($2::bigint[])
-        AND e.protocol = 'pwt1' AND e.kind = 'token-mint'
-        AND e.valid = true AND e.status = 'confirmed'
-      ORDER BY e.event_id
-    `, [network, eventIds]);
+  for (const eventIds of creditPaymentEventIdBatches(
+    candidates,
+    "Canonical mint payment attribution has no event identity.",
+  )) {
+    const result = await pool.query(
+      canonicalCreditPaymentSql(
+        "canonical_mint_payment_attribution",
+        "e.kind = 'token-mint'",
+      ),
+      [network, eventIds],
+    );
     for (const evidence of result.rows) {
       const id = Number(evidence.event_id);
       if (evidenceById.has(id)) {
@@ -20836,9 +20892,9 @@ export async function proofIndexTokenMintStatsPayload(
     }
   }
 
-  const indexedThroughBlock = Math.max(
+  const indexedThroughBlock = rows.reduce(
+    (highest, row) => Math.max(highest, rowNumber(row, "block_height")),
     0,
-    ...rows.map((row) => rowNumber(row, "block_height")),
   );
   const pendingCandidateRows = [...pendingCandidatesByTxid.values()].sort(
     (left, right) => compareCanonicalUtf8(left.txid, right.txid),
@@ -23124,7 +23180,9 @@ function indexedThroughBlockFromItems(items) {
   const heights = (Array.isArray(items) ? items : [])
     .map((item) => Number(item?.blockHeight))
     .filter((height) => Number.isSafeInteger(height) && height > 0);
-  return heights.length > 0 ? Math.max(...heights) : undefined;
+  return heights.length > 0
+    ? heights.reduce((highest, height) => Math.max(highest, height))
+    : undefined;
 }
 
 function registryHistoryIndexedThroughBlockFromItems(items) {
@@ -23133,7 +23191,9 @@ function registryHistoryIndexedThroughBlockFromItems(items) {
       .map(Number)
       .filter((height) => Number.isSafeInteger(height) && height > 0),
   );
-  return heights.length > 0 ? Math.max(...heights) : undefined;
+  return heights.length > 0
+    ? heights.reduce((highest, height) => Math.max(highest, height))
+    : undefined;
 }
 
 function completeStoredItems(storedPayload) {
@@ -25628,7 +25688,7 @@ export async function proofIndexLogHistoryPayload(
           GROUP BY
             terminal_tx.status,
             terminal_tx.block_height,
-            terminal_tx.raw_tx
+            terminal_tx.raw_tx IS NOT NULL
         `,
         [
           network,
@@ -26206,10 +26266,10 @@ async function currentTokenTransferHistoryPage(
     params.push(scope);
     const scopeParam = `$${params.length}`;
     conditions.push(`(
-      lower(e.payload->>'tokenId') = ${scopeParam}
+      lower(e.read_payload->>'tokenId') = ${scopeParam}
       OR lower(cd.token_id) = ${scopeParam}
       OR lower(cd.ticker) = lower(${scopeParam})
-      OR lower(e.payload->>'ticker') = lower(${scopeParam})
+      OR lower(e.read_payload->>'ticker') = lower(${scopeParam})
     )`);
   }
 
@@ -26222,7 +26282,7 @@ async function currentTokenTransferHistoryPage(
     const txidParam = `$${params.length}`;
     conditions.push(`(
         lower(e.txid) = ANY(${txidParam}::text[])
-        OR lower(e.payload->>'txid') = ANY(${txidParam}::text[])
+        OR lower(e.read_payload->>'txid') = ANY(${txidParam}::text[])
         OR EXISTS (
           SELECT 1
           FROM proof_indexer.event_refs erq
@@ -26260,13 +26320,13 @@ async function currentTokenTransferHistoryPage(
   }
 
   const fromSql = `
-    FROM proof_indexer.events e
+    FROM ${workBatchEventsSql("e")}
     LEFT JOIN proof_indexer.transactions t
       ON t.network = e.network
      AND t.txid = e.txid
     LEFT JOIN proof_indexer.credit_definitions cd
       ON cd.network = e.network
-     AND cd.token_id = lower(e.payload->>'tokenId')
+     AND cd.token_id = lower(e.read_payload->>'tokenId')
     LEFT JOIN proof_indexer.blocks canonical_block
       ON canonical_block.network = t.network
      AND canonical_block.height = t.block_height
@@ -26309,8 +26369,8 @@ async function currentTokenTransferHistoryPage(
         e.block_time,
         e.event_time,
         e.created_at,
-        e.payload,
-        t.raw_tx,
+        e.short_payload AS payload,
+        e.row_version,
         cd.ticker,
         cd.registry_address,
         cd.token_id,
@@ -26387,7 +26447,7 @@ async function currentTokenTransferHistoryPage(
   ];
 
   const transferRows = await rowsWithCanonicalTransferFees(pool, rowsResult.rows, network);
-  const items = transferRows
+  const transfers = transferRows
     .map((row) => {
       const payload = normalizeEventPayload(
         canonicalEventPayload(row.payload),
@@ -26421,7 +26481,7 @@ async function currentTokenTransferHistoryPage(
           inferredSender ??
           "",
       ).trim();
-      let transfer = tokenTransferFromEventPayload(
+      const transfer = tokenTransferFromEventPayload(
         {
           ...payload,
           participants:
@@ -26433,15 +26493,23 @@ async function currentTokenTransferHistoryPage(
         },
         row,
       );
-      if (!transfer.senderAddress) {
-        const [rawSenderAddress = ""] = inputAddressesFromRawTransaction(
-          row.raw_tx,
-        );
-        if (rawSenderAddress) {
-          transfer = { ...transfer, senderAddress: rawSenderAddress };
-        }
-      }
-      return transfer;
+      return { transfer, txid: row.txid };
+    });
+  const rawTransactions = await rawTransactionsByTxid(
+    pool,
+    network,
+    transfers
+      .filter(({ transfer }) => !transfer.senderAddress)
+      .map(({ txid }) => txid),
+  );
+  const items = transfers
+    .map(({ transfer, txid }) => {
+      const [rawSenderAddress = ""] = transfer.senderAddress
+        ? []
+        : inputAddressesFromRawTransaction(rawTransactions.get(txid));
+      return rawSenderAddress
+        ? { ...transfer, senderAddress: rawSenderAddress }
+        : transfer;
     })
     .filter(
       (item) =>
@@ -26548,7 +26616,9 @@ async function currentTokenInvalidEventHistoryPage(
           rowNumber(scan, "indexed_through_block"),
           rowNumber(countResult.rows[0], "indexed_through_block"),
         ) || undefined,
-      items: rowsResult.rows.map(tokenInvalidEventFromRow),
+      items: (
+        await rowsWithUnstoredMinerFees(pool, network, rowsResult.rows)
+      ).map(tokenInvalidEventFromRow),
       kind: "invalidEvents",
       limit: pagination.limit,
       network,
@@ -28968,7 +29038,9 @@ export async function proofIndexCanonicalInceptionMintWitnessesPayload(
         normalizedLowerText(row.block_hash),
       ]),
     );
-    const invalidDispositions = invalidResult.rows.map((row) => {
+    const invalidDispositions = (
+      await rowsWithUnstoredMinerFees(client, network, invalidResult.rows)
+    ).map((row) => {
       const disposition = canonicalVerifierIncbInvalidDispositionFromRow(
         row,
         invalidBlocks,
@@ -29640,7 +29712,11 @@ export async function proofIndexCanonicalTransactionsPayload(
       positions.add(position);
       transactions.push(transaction);
     }
-    for (const row of invalidEventsResult.rows) {
+    for (const row of await rowsWithUnstoredMinerFees(
+      pool,
+      network,
+      invalidEventsResult.rows,
+    )) {
       const event = canonicalVerifierIncbInvalidDispositionFromRow(
         row,
         canonicalBlocks,
@@ -29913,7 +29989,9 @@ function tokenDefinitionFromRow(row) {
     creationFeeSats:
       rowNumber(metadata, "creationFeeSats") ||
       rowNumber(metadata, "paidSats") ||
-      rowNumber(metadata, "amountSats"),
+      rowNumber(metadata, "amountSats") ||
+      // Older rows from the V5 rules on do not name their payment.
+      (postAmoV5Creation ? TOKEN_CREATION_PRICE_SATS : 0),
     creatorAddress: row?.creator_address ?? metadata.creatorAddress ?? "",
     maxSupply: bondToken
       ? null
@@ -32392,11 +32470,12 @@ async function proofIndexTokenTransferEventsFromTables(pool, network, scope) {
         e.block_time,
         e.event_time,
         e.created_at,
-        e.payload,
+        e.short_payload AS payload,
+        e.row_version,
         cd.ticker,
         cd.registry_address,
-        COALESCE(cd.token_id, lower(e.payload->>'tokenId')) AS token_id
-      FROM proof_indexer.events e
+        COALESCE(cd.token_id, lower(e.read_payload->>'tokenId')) AS token_id
+      FROM ${workBatchEventsSql("e")}
       LEFT JOIN proof_indexer.transactions t
         ON t.network = e.network
        AND t.txid = e.txid
@@ -32407,12 +32486,12 @@ async function proofIndexTokenTransferEventsFromTables(pool, network, scope) {
        AND canonical_block.canonical = true
       LEFT JOIN proof_indexer.credit_definitions cd
         ON cd.network = e.network
-       AND cd.token_id = lower(e.payload->>'tokenId')
+       AND cd.token_id = lower(e.read_payload->>'tokenId')
       WHERE e.network = $1
         AND e.protocol = 'pwt1'
         AND e.valid IS DISTINCT FROM false
         AND e.kind IN ('token-transfer', 'token-transfer-batch')
-        ${tokenStateScopeSql(scope, "COALESCE(cd.token_id, lower(e.payload->>'tokenId'))", "cd.ticker")}
+        ${tokenStateScopeSql(scope, "COALESCE(cd.token_id, lower(e.read_payload->>'tokenId'))", "cd.ticker")}
       ORDER BY
         COALESCE(e.event_time, e.block_time, e.created_at) DESC,
         e.txid DESC,
@@ -32497,7 +32576,7 @@ function tokenInvalidAuditCosts(payload, row, registryAddress) {
   const auditMinerFeeSats =
     rowNumber(payload, "auditMinerFeeSats") ||
     rowNumber(row, "transaction_fee_sats") ||
-    canonicalRawTransactionMinerFeeSats(row?.transaction_raw_tx);
+    rowNumber(row, "raw_transaction_fee_sats");
   const auditRegistryPaymentSats =
     rowNumber(payload, "auditRegistryPaymentSats") ||
     (Array.isArray(payload?.recipients) ? payload.recipients : []).reduce(
@@ -32670,6 +32749,53 @@ function tokenInvalidEventFromRow(row) {
   };
 }
 
+// A transaction can hold thousands of records. Its raw form is read once for
+// all of them, not again with every row.
+async function rawTransactionsByTxid(pool, network, txids) {
+  const wanted = [...new Set(txids.filter(Boolean))];
+  if (wanted.length === 0) {
+    return new Map();
+  }
+  const result = await pool.query(
+    `
+      SELECT txid, raw_tx
+      FROM proof_indexer.transactions
+      WHERE network = $1
+        AND txid = ANY($2::text[])
+    `,
+    [network, wanted],
+  );
+  return new Map(result.rows.map((row) => [row.txid, row.raw_tx]));
+}
+
+// A refused record shows the miner fee of its transaction. Where none is
+// stored, the raw transaction gives it, once for all of its records.
+async function rowsWithUnstoredMinerFees(
+  pool,
+  network,
+  rows,
+  applies = () => true,
+) {
+  const unstored = (row) =>
+    rowNumber(row, "transaction_fee_sats") === 0 && applies(row);
+  const feesByTxid = new Map(
+    [
+      ...(await rawTransactionsByTxid(
+        pool,
+        network,
+        rows.filter(unstored).map((row) => row.txid),
+      )),
+    ].map(([txid, rawTx]) => [txid, canonicalRawTransactionMinerFeeSats(rawTx)]),
+  );
+  return feesByTxid.size === 0
+    ? rows
+    : rows.map((row) =>
+        unstored(row)
+          ? { ...row, raw_transaction_fee_sats: feesByTxid.get(row.txid) ?? 0 }
+          : row,
+      );
+}
+
 function tokenInvalidEventSelectSql() {
   return `
     e.network,
@@ -32692,7 +32818,6 @@ function tokenInvalidEventSelectSql() {
     t.block_height AS transaction_block_height,
     t.block_time AS transaction_block_time,
     t.fee_sats AS transaction_fee_sats,
-    t.raw_tx AS transaction_raw_tx,
     cd.ticker,
     cd.registry_address,
     COALESCE(
@@ -32836,7 +32961,7 @@ async function proofIndexTokenInvalidEventsFromTables(pool, network, scope) {
     `,
     query.params,
   );
-  return result.rows
+  return (await rowsWithUnstoredMinerFees(pool, network, result.rows))
     .map(tokenInvalidEventFromRow)
     .filter((item) => item.txid && item.confirmed && item.valid === false)
     .sort(compareTokenItemsByTime);
@@ -35023,14 +35148,14 @@ export async function proofIndexWalletTokenOverlayPayload(
       WHERE ep.event_id = e.event_id
         AND ep.address = ANY($2::text[])
     )
-      OR e.payload->>'actor' = ANY($2::text[])
-      OR e.payload->>'counterparty' = ANY($2::text[])
-      OR e.payload->>'senderAddress' = ANY($2::text[])
-      OR e.payload->>'recipientAddress' = ANY($2::text[])
-      OR e.payload->>'sellerAddress' = ANY($2::text[])
-      OR e.payload->>'buyerAddress' = ANY($2::text[])
-      OR e.payload->'saleAuthorization'->>'sellerAddress' = ANY($2::text[])
-      OR e.payload->'saleAuthorization'->>'buyerAddress' = ANY($2::text[]))`,
+      OR e.read_payload->>'actor' = ANY($2::text[])
+      OR e.read_payload->>'counterparty' = ANY($2::text[])
+      OR e.read_payload->>'senderAddress' = ANY($2::text[])
+      OR e.read_payload->>'recipientAddress' = ANY($2::text[])
+      OR e.read_payload->>'sellerAddress' = ANY($2::text[])
+      OR e.read_payload->>'buyerAddress' = ANY($2::text[])
+      OR e.read_payload->'saleAuthorization'->>'sellerAddress' = ANY($2::text[])
+      OR e.read_payload->'saleAuthorization'->>'buyerAddress' = ANY($2::text[]))`,
     `(
       e.kind NOT IN ('token-listings', 'token-listing')
       OR NOT EXISTS (
@@ -35068,13 +35193,13 @@ export async function proofIndexWalletTokenOverlayPayload(
     const scopeParam = `$${eventParams.length}`;
     eventConditions.push(
       `(
-        lower(e.payload->>'tokenId') = ${scopeParam}
-        OR lower(e.payload->'saleAuthorization'->>'tokenId') = ${scopeParam}
+        lower(e.read_payload->>'tokenId') = ${scopeParam}
+        OR lower(e.read_payload->'saleAuthorization'->>'tokenId') = ${scopeParam}
         OR lower(cl_event.token_id) = ${scopeParam}
         OR lower(cd.token_id) = ${scopeParam}
         OR lower(cd.ticker) = lower(${scopeParam})
-        OR lower(e.payload->>'ticker') = lower(${scopeParam})
-        OR lower(e.payload->'saleAuthorization'->>'ticker') = lower(${scopeParam})
+        OR lower(e.read_payload->>'ticker') = lower(${scopeParam})
+        OR lower(e.read_payload->'saleAuthorization'->>'ticker') = lower(${scopeParam})
       )`,
     );
   }
@@ -35088,7 +35213,8 @@ export async function proofIndexWalletTokenOverlayPayload(
     `
       SELECT
         e.event_id,
-        e.payload,
+        e.short_payload AS payload,
+        e.row_version,
         e.status,
         e.event_time,
         e.block_time,
@@ -35115,7 +35241,7 @@ export async function proofIndexWalletTokenOverlayPayload(
         cl_event.amount AS listing_amount,
         cl_event.price_sats AS listing_price_sats,
         cl_event.payload AS listing_payload
-      FROM proof_indexer.events e
+      FROM ${workBatchEventsSql("e")}
       LEFT JOIN proof_indexer.transactions t
         ON t.network = e.network
        AND t.txid = e.txid
@@ -35126,14 +35252,14 @@ export async function proofIndexWalletTokenOverlayPayload(
        AND canonical_block.canonical = true
       LEFT JOIN proof_indexer.credit_listings cl_event
         ON cl_event.network = e.network
-       AND cl_event.listing_id = lower(e.payload->>'listingId')
+       AND cl_event.listing_id = lower(e.read_payload->>'listingId')
        AND lower(cl_event.token_id) = lower(COALESCE(
-         NULLIF(e.payload->>'tokenId', ''),
-         NULLIF(e.payload->'saleAuthorization'->>'tokenId', '')
+         NULLIF(e.read_payload->>'tokenId', ''),
+         NULLIF(e.read_payload->'saleAuthorization'->>'tokenId', '')
        ))
       LEFT JOIN proof_indexer.credit_definitions cd
         ON cd.network = e.network
-       AND cd.token_id = COALESCE(lower(e.payload->>'tokenId'), cl_event.token_id)
+       AND cd.token_id = COALESCE(lower(e.read_payload->>'tokenId'), cl_event.token_id)
       WHERE ${eventWhere}
         AND e.kind IN (
           'token-transfer',
@@ -35642,7 +35768,9 @@ export async function proofIndexWalletTokenOverlayPayload(
   const legacySealEvents = [];
   const closedListings = [];
   const canonicalSpendClosedListings = [];
-  const invalidEvents = invalidResult.rows
+  const invalidEvents = (
+    await rowsWithUnstoredMinerFees(pool, network, invalidResult.rows)
+  )
     .map(tokenInvalidEventFromRow)
     .filter((item) => item.txid && item.confirmed && item.valid === false)
     .sort(compareTokenItemsByTime);
@@ -36225,7 +36353,9 @@ async function confirmedIdRecordsFromCurrentTables(
 ) {
   const normalizedId = String(idLower ?? "").trim().toLowerCase();
   const params = [network];
-  const idCondition = normalizedId ? "AND r.id_lower = $2" : "";
+  const idCondition = normalizedId
+    ? `AND r.id_lower IN ($2, ${PROOF_INDEX_LONG_ID_KEY_SQL})`
+    : "";
   if (normalizedId) {
     params.push(normalizedId);
   }
@@ -36265,8 +36395,66 @@ async function confirmedIdRecordsFromCurrentTables(
         )
       `
     : "";
+  // Each registration's ID is read once, however many its transaction holds.
+  // PostgreSQL has no figures for these parts and would compare every ID with
+  // every registration, so each ID looks its own up in one object.
   const result = await pool.query(
     `
+      WITH registrations AS MATERIALIZED (
+        SELECT
+          candidate_event.event_id,
+          candidate_event.txid,
+          candidate_event.status,
+          candidate_event.block_height,
+          candidate_event.block_index,
+          candidate_event.op_return_vout,
+          candidate_event.record_ordinal,
+          candidate_event.payload->>'blockIndex' AS legacy_block_index,
+          lower(COALESCE(candidate_event.payload->>'id', '')) AS registered_id
+        FROM proof_indexer.events candidate_event
+        WHERE candidate_event.network = $1
+          AND candidate_event.txid IN (
+            SELECT r.registration_txid
+            FROM proof_indexer.id_records r
+            WHERE r.network = $1
+              ${idCondition}
+          )
+          AND candidate_event.protocol = 'pwid1'
+          AND candidate_event.kind = 'id-register'
+          AND candidate_event.status = 'confirmed'
+          AND candidate_event.valid = true
+      ),
+      record_registrations AS MATERIALIZED (
+        SELECT
+          r.id_lower,
+          e.*,
+          COUNT(*) OVER (PARTITION BY r.id_lower) AS registration_event_match_count,
+          row_number() OVER (
+            PARTITION BY r.id_lower
+            ORDER BY
+              e.block_height DESC NULLS LAST,
+              e.block_index DESC NULLS LAST,
+              e.op_return_vout DESC NULLS LAST,
+              e.record_ordinal DESC NULLS LAST,
+              e.event_id DESC
+          ) AS registration_event_rank
+        FROM proof_indexer.id_records r
+        CROSS JOIN LATERAL (
+          SELECT r.id_lower AS registered_id
+          UNION
+          SELECT lower(r.display_id)
+        ) record_id
+        JOIN registrations e
+          ON e.txid = r.registration_txid
+         AND e.registered_id = record_id.registered_id
+        WHERE r.network = $1
+          ${idCondition}
+      ),
+      registrations_by_id AS MATERIALIZED (
+        SELECT jsonb_object_agg(e.id_lower, to_jsonb(e)) AS items
+        FROM record_registrations e
+        WHERE e.registration_event_rank = 1
+      )
       SELECT
         r.network,
         r.id_lower,
@@ -36299,46 +36487,36 @@ async function confirmedIdRecordsFromCurrentTables(
        AND t.txid = r.registration_txid
        AND t.status = 'confirmed'
       ${replayRecordJoin}
+      LEFT JOIN proof_indexer.blocks registration_block
+        ON registration_block.network = t.network
+       AND registration_block.block_hash = t.block_hash
+       AND registration_block.height = t.block_height
+       AND registration_block.canonical = true
+      CROSS JOIN registrations_by_id
       LEFT JOIN LATERAL (
         SELECT
-          e.block_height AS registration_block_height,
-          e.block_index AS registration_block_index,
+          (found.item->>'block_height')::integer AS registration_block_height,
+          (found.item->>'block_index')::integer AS registration_block_index,
           CASE
-            WHEN e.payload->>'blockIndex' ~ '^[0-9]+$'
-              THEN (e.payload->>'blockIndex')::integer
+            WHEN found.item->>'legacy_block_index' ~ '^[0-9]+$'
+              THEN (found.item->>'legacy_block_index')::integer
             ELSE NULL
           END AS registration_legacy_block_index,
-          e.op_return_vout AS registration_protocol_vout,
-          e.record_ordinal AS registration_record_ordinal,
-          e.status AS registration_event_status,
-          e.registration_event_match_count,
-          e.event_id AS registration_event_id
+          (found.item->>'op_return_vout')::integer
+            AS registration_protocol_vout,
+          (found.item->>'record_ordinal')::integer
+            AS registration_record_ordinal,
+          found.item->>'status' AS registration_event_status,
+          (found.item->>'registration_event_match_count')::bigint
+            AS registration_event_match_count,
+          (found.item->>'event_id')::bigint AS registration_event_id
         FROM (
-          SELECT
-            candidate_event.*,
-            COUNT(*) OVER () AS registration_event_match_count
-          FROM proof_indexer.events candidate_event
-          WHERE candidate_event.network = r.network
-            AND candidate_event.txid = r.registration_txid
-            AND candidate_event.protocol = 'pwid1'
-            AND candidate_event.kind = 'id-register'
-            AND candidate_event.status = 'confirmed'
-            AND candidate_event.valid = true
-            AND lower(COALESCE(candidate_event.payload->>'id', '')) = r.id_lower
-        ) e
-        JOIN proof_indexer.blocks registration_block
-          ON registration_block.network = t.network
-         AND registration_block.block_hash = t.block_hash
-         AND registration_block.height = t.block_height
-         AND registration_block.canonical = true
-        ORDER BY
-          e.block_height DESC NULLS LAST,
-          e.block_index DESC NULLS LAST,
-          e.op_return_vout DESC NULLS LAST,
-          e.record_ordinal DESC NULLS LAST,
-          e.event_id DESC
-        LIMIT 1
-      ) registration_event ON true
+          SELECT registrations_by_id.items->r.id_lower AS item
+          OFFSET 0
+        ) found
+        WHERE found.item IS NOT NULL
+      ) registration_event
+        ON registration_block.canonical = true
       WHERE r.network = $1
         ${idCondition}
         ${replayRegistrationWhere}
@@ -36902,6 +37080,20 @@ function idLifecycleEventFromRow(row, network) {
   }
 }
 
+// The raw transaction stands on one row of each transaction. All of its rows
+// share it.
+function rowsWithSharedRawTransactions(rows) {
+  const rawByTxid = new Map(
+    rows
+      .filter((row) => row.transaction_raw_tx)
+      .map((row) => [row.txid, row.transaction_raw_tx]),
+  );
+  return rows.map((row) => ({
+    ...row,
+    transaction_raw_tx: rawByTxid.get(row.txid),
+  }));
+}
+
 async function confirmedIdLifecycleFromCurrentEvents(pool, network, idLower) {
   const result = await pool.query(
     `
@@ -36927,7 +37119,10 @@ async function confirmedIdLifecycleFromCurrentEvents(pool, network, idLower) {
         t.block_index AS transaction_block_index,
         t.block_time AS transaction_block_time,
         t.fee_sats AS transaction_fee_sats,
-        t.raw_tx AS transaction_raw_tx,
+        CASE
+          WHEN row_number() OVER (PARTITION BY e.txid ORDER BY e.event_id) = 1
+            THEN t.raw_tx
+        END AS transaction_raw_tx,
         t.block_hash,
         canonical_block.block_hash AS canonical_block_hash,
         carrier.carrier_match_count,
@@ -37007,7 +37202,7 @@ async function confirmedIdLifecycleFromCurrentEvents(pool, network, idLower) {
     [network],
   );
   const items = assertConfirmedPwidRegistryClaimAllocation(
-    result.rows.map((row) => ({
+    rowsWithSharedRawTransactions(result.rows).map((row) => ({
       ...idLifecycleEventFromRow(row, network),
       eventId: rowNumber(row, "event_id"),
     })),
@@ -37171,7 +37366,10 @@ async function currentIdRegistryEventState(
         t.block_time AS transaction_block_time,
         t.first_seen_at AS transaction_first_seen_at,
         t.fee_sats AS transaction_fee_sats,
-        t.raw_tx AS transaction_raw_tx,
+        CASE
+          WHEN row_number() OVER (PARTITION BY e.txid ORDER BY e.event_id) = 1
+            THEN t.raw_tx
+        END AS transaction_raw_tx,
         t.block_hash,
         canonical_block.block_hash AS canonical_block_hash,
         carrier.carrier_match_count,
@@ -37252,14 +37450,15 @@ async function currentIdRegistryEventState(
       ? [network, eventKinds, replayCheckpoint.height]
       : [network, eventKinds],
   );
+  const rows = rowsWithSharedRawTransactions(result.rows);
   const canonicalItems = assertConfirmedPwidRegistryClaimAllocation(
-    result.rows.map((row) => ({
+    rows.map((row) => ({
       ...idLifecycleEventFromRow(row, network),
       eventId: rowNumber(row, "event_id"),
     })),
     network,
   );
-  const activity = normalizeHistoryEventRows(result.rows, network);
+  const activity = normalizeHistoryEventRows(rows, network);
   const lifecycle = idLifecycleStateFromItems(canonicalItems, network, "");
   return {
     ...lifecycle,
@@ -38284,10 +38483,13 @@ async function currentProofIndexRegistryPayload(pool, network, options = {}) {
       ...registryItems.map((item) => item?.createdAt),
     ]),
   );
-  const indexedThroughBlock = Math.max(
-    scanIndexedThroughBlock,
-    indexedThroughBlockFromItems(registryItems) ?? 0,
-    ...confirmedRecords.map((record) => Number(record?.updatedHeight) || 0),
+  const indexedThroughBlock = confirmedRecords.reduce(
+    (highest, record) =>
+      Math.max(highest, Number(record?.updatedHeight) || 0),
+    Math.max(
+      scanIndexedThroughBlock,
+      indexedThroughBlockFromItems(registryItems) ?? 0,
+    ),
   );
 
   if (
@@ -39533,14 +39735,15 @@ export async function proofIndexCanonicalActivityPayload(
     ? `AND canonical_block.indexed_at <= ${snapshotTimeParam}::timestamptz`
     : "";
 
-  // Factor fee evidence only for the verified live livenet query mode.
-  // Snapshot, membership, replay and other-network reads retain original SQL.
-  const factorLiveFees = network === "livenet" && includePending &&
-    !requestedSnapshotId && !membershipRestricted && !replayCheckpointRequested;
+  // Fee evidence is read once per transaction: a WORK mail has up to 256 rows, and
+  // each would open its raw transaction dozens of times. Replay and other networks
+  // retain the original SQL.
+  const factorFees = network === "livenet" && !replayCheckpointRequested;
   const originalActivitySql = `
       WITH selected_events AS (
         SELECT
-          e.payload,
+          e.short_payload AS payload,
+          e.row_version,
           e.protocol,
           e.kind,
           e.status,
@@ -39554,7 +39757,7 @@ export async function proofIndexCanonicalActivityPayload(
           e.txid,
           e.event_id,
           e.network
-        FROM proof_indexer.events e
+        FROM ${workBatchEventsSql("e")}
         WHERE e.network = $1
           AND e.valid = true
           AND e.status IN ('confirmed', 'pending')
@@ -39601,6 +39804,7 @@ export async function proofIndexCanonicalActivityPayload(
       )
       SELECT
         e.payload,
+        e.row_version,
         e.protocol,
         e.kind,
         e.status,
@@ -39835,10 +40039,11 @@ export async function proofIndexCanonicalActivityPayload(
         e.event_id DESC
     `;
   const result = await measurePrivateStep("activity-events-query", () => pool.query(
-    factorLiveFees ? `
+    factorFees ? `
       WITH selected_events AS NOT MATERIALIZED (
         SELECT
-          e.payload,
+          e.short_payload AS payload,
+          e.row_version,
           e.protocol,
           e.kind,
           e.status,
@@ -39852,7 +40057,7 @@ export async function proofIndexCanonicalActivityPayload(
           e.txid,
           e.event_id,
           e.network
-        FROM proof_indexer.events e
+        FROM ${workBatchEventsSql("e")}
         WHERE e.network = $1
           AND e.valid = true
           AND e.status IN ('confirmed', 'pending')
@@ -39996,6 +40201,7 @@ export async function proofIndexCanonicalActivityPayload(
       )
       SELECT
         e.payload,
+        e.row_version,
         e.protocol,
         e.kind,
         e.status,
@@ -40567,6 +40773,17 @@ function confirmedPwidReplayMetadataPatch(storedPayload, evidence) {
         projection.parsed,
         evidence.rawParsed,
       );
+    // A purchase closes the List that it names. No other ID record has a
+    // follow-up event.
+    const listingId = normalizedTxid(evidence.rawParsed?.listingId);
+    const derived = Array.isArray(projection.derived) ? projection.derived : null;
+    const derivedExact =
+      normalizedLowerText(evidence.kind) === "id-buy"
+        ? derived?.length === 1 &&
+          normalizedLowerText(derived[0]?.kind) === "id-listing-closed" &&
+          Boolean(listingId) &&
+          normalizedTxid(derived[0].listingId) === listingId
+        : derived?.length === 0;
     if (
       normalizedLowerText(projection.protocol) !== "pwid1" ||
       normalizedLowerText(projection.kind) !==
@@ -40574,8 +40791,7 @@ function confirmedPwidReplayMetadataPatch(storedPayload, evidence) {
       normalizedTxid(projection.txid) !== evidence.txid ||
       projection.valid !== true ||
       String(projection.reasonCode ?? "") !== "" ||
-      !Array.isArray(projection.derived) ||
-      projection.derived.length !== 0 ||
+      !derivedExact ||
       normalizedLowerText(projectionPosition.blockHash) !== evidence.blockHash ||
       Number(projectionPosition.blockHeight) !== evidence.blockHeight ||
       Number(
@@ -40772,6 +40988,10 @@ function confirmedPwidRawSemanticPatch(protocolPayload, row, storedPayload) {
   return patch;
 }
 
+// What a whole transaction shows, read once for all of its ID records.
+const CONFIRMED_PWID_TRANSACTIONS = new WeakMap();
+const LISTED_PWID_PAYMENTS_MAX = 1_000;
+
 function confirmedPwidRawEvidenceFromRow(row, network) {
   if (row?.confirmed_pwid_raw_evidence_required !== true) {
     return {};
@@ -40836,17 +41056,32 @@ function confirmedPwidRawEvidenceFromRow(row, network) {
     throw new Error(`Confirmed PWID evidence ${txid || "unknown"} has no exact canonical position.`);
   }
 
-  const rawTransaction = canonicalRawTransactionFromRow(
-    {
-      block_hash: blockHash,
-      block_height: transactionBlockHeight,
-      block_time: row?.transaction_block_time,
-      fee_sats: row?.transaction_fee_sats,
-      raw_tx: row?.transaction_raw_tx,
-      txid,
-    },
+  const storedTransaction = objectRecord(row?.transaction_raw_tx);
+  const transactionKey = JSON.stringify([
     network,
-  );
+    txid,
+    blockHash,
+    transactionBlockHeight,
+    row?.transaction_block_time,
+    row?.transaction_fee_sats,
+  ]);
+  let transactionFacts = CONFIRMED_PWID_TRANSACTIONS.get(storedTransaction);
+  if (transactionFacts?.key !== transactionKey) {
+    transactionFacts = { key: transactionKey };
+    CONFIRMED_PWID_TRANSACTIONS.set(storedTransaction, transactionFacts);
+  }
+  const rawTransaction = (transactionFacts.transaction ??=
+    canonicalRawTransactionFromRow(
+      {
+        block_hash: blockHash,
+        block_height: transactionBlockHeight,
+        block_time: row?.transaction_block_time,
+        fee_sats: row?.transaction_fee_sats,
+        raw_tx: row?.transaction_raw_tx,
+        txid,
+      },
+      network,
+    ));
   const eventBlockTimeMs = Date.parse(row?.block_time ?? "");
   const eventTimeMs = Date.parse(row?.event_time ?? "");
   const transactionBlockTimeMs = Date.parse(
@@ -40872,25 +41107,27 @@ function confirmedPwidRawEvidenceFromRow(row, network) {
     throw new Error(`Confirmed PWID evidence ${txid} diverges from its bound transaction.`);
   }
 
-  const decodedOutputs = rawTransaction.vout.map((output) =>
-    decodeCanonicalOpReturnOutput(output),
-  );
-  const acceptedPwidVouts = decodedOutputs.flatMap((candidate, vout) =>
-    candidate.decodeValid === true &&
-    candidate.prefix === "pwid1:" &&
-    String(candidate.text ?? "").startsWith("pwid1:") &&
-    parseSupportedPwidRawRecord(candidate.text)
-      ? [vout]
-      : [],
-  );
-  const firstPwidCandidateVout = decodedOutputs.findIndex(
-    (candidate) => candidate.prefix === "pwid1:",
-  );
+  const decodedOutputs = (transactionFacts.decodedOutputs ??=
+    rawTransaction.vout.map((output) => decodeCanonicalOpReturnOutput(output)));
+  const acceptedPwidVouts = (transactionFacts.acceptedPwidVouts ??= new Map(
+    decodedOutputs
+      .flatMap((candidate, vout) =>
+        candidate.decodeValid === true &&
+        candidate.prefix === "pwid1:" &&
+        String(candidate.text ?? "").startsWith("pwid1:") &&
+        parseSupportedPwidRawRecord(candidate.text)
+          ? [vout]
+          : [],
+      )
+      .map((vout, index, vouts) => [vout, vouts[index - 1] ?? -1]),
+  ));
+  const firstPwidCandidateVout = (transactionFacts.firstPwidCandidateVout ??=
+    decodedOutputs.findIndex((candidate) => candidate.prefix === "pwid1:"));
   const decoded = decodedOutputs[protocolVout];
   const protocolPayload = String(decoded?.text ?? "");
   const protocolPayloadHex = normalizedLowerText(decoded?.payloadHex);
   const protocolDataBytes = protocolPayloadHex.length / 2;
-  const dataBytes = decodedOutputs.reduce(
+  const dataBytes = (transactionFacts.dataBytes ??= decodedOutputs.reduce(
     (total, candidate) =>
       candidate.decodeValid === true &&
       ["pwm1:", "pwid1:", "pwdns1:", "pwb1:", "pwt1:"].includes(candidate.prefix) &&
@@ -40898,12 +41135,12 @@ function confirmedPwidRawEvidenceFromRow(row, network) {
         ? total + normalizedLowerText(candidate.payloadHex).length / 2
         : total,
     0,
-  );
+  ));
   const carrierMatchCount = exactInteger(row?.carrier_match_count, 1);
   const carrierOutputIndex = exactInteger(row?.carrier_output_index);
   const carrierDataBytes = exactInteger(row?.carrier_data_bytes, 1);
   if (
-    !acceptedPwidVouts.includes(protocolVout) ||
+    !acceptedPwidVouts.has(protocolVout) ||
     !decoded ||
     decoded.decodeValid !== true ||
     decoded.prefix !== "pwid1:" ||
@@ -40964,29 +41201,67 @@ function confirmedPwidRawEvidenceFromRow(row, network) {
     }
   }
 
-  const inputAddresses = [];
-  const spentOutpoints = [];
-  for (const input of rawTransaction.vin) {
-    const inputTxid = normalizedTxid(input?.txid);
-    const inputVout = exactInteger(input?.vout);
-    const address = normalizedText(input?.prevout?.scriptpubkey_address);
-    if (!inputTxid || inputVout === null || !address) {
-      throw new Error(`Confirmed PWID evidence ${txid} has an incomplete input prevout.`);
-    }
-    inputAddresses.push(address);
-    spentOutpoints.push({ txid: inputTxid, vout: inputVout });
-  }
-  if (inputAddresses.length === 0) {
-    throw new Error(`Confirmed PWID evidence ${txid} has no input address.`);
-  }
+  // The first transaction of a block spends no output, and the script of a
+  // spent output can have no address.
+  const spentInputs = (transactionFacts.spentInputs ??=
+    (transactionBlockIndex === 0 ? [] : rawTransaction.vin).map(
+      (input, index) => {
+        const inputTxid = normalizedTxid(input?.txid);
+        const inputVout = exactInteger(input?.vout);
+        const address = normalizedText(input?.prevout?.scriptpubkey_address);
+        const spentScript =
+          storedTransaction.vin?.[index]?.prevout?.scriptPubKey?.hex;
+        if (
+          !inputTxid ||
+          inputVout === null ||
+          (!address && typeof spentScript !== "string")
+        ) {
+          throw new Error(`Confirmed PWID evidence ${txid} has an incomplete input prevout.`);
+        }
+        return { address, outpoint: { txid: inputTxid, vout: inputVout } };
+      },
+    ));
+  const inputAddresses = (transactionFacts.inputAddresses ??= spentInputs
+    .map(({ address }) => address)
+    .filter(Boolean));
+  const spentOutpoints = (transactionFacts.spentOutpoints ??= spentInputs.map(
+    ({ outpoint }) => outpoint,
+  ));
 
-  const auditPaymentOutputs = rawTransaction.vout.flatMap((output, vout) => {
-    const address = normalizedText(output?.scriptpubkey_address);
-    const amountSats = exactInteger(output?.value, 1);
-    return vout < firstPwidCandidateVout && address && amountSats !== null
-      ? [{ address, amountSats, vout }]
-      : [];
-  });
+  // Payments stand before the first PWID carrier. The ordered engine counts
+  // them up to each record, so its stored claims can reach past that carrier.
+  const storedClaims = objectRecord(
+    storedPayload.workAmoV5PwidRegistryAttribution,
+  ).registryClaims;
+  const paymentsEndVout = Array.isArray(storedClaims) &&
+      storedClaims.some((claim) => Number(claim?.vout) >= firstPwidCandidateVout)
+    ? protocolVout
+    : firstPwidCandidateVout;
+  const payments = (transactionFacts.payments ??= []);
+  // How many payments stand before each output.
+  const paymentsBefore = (transactionFacts.paymentsBefore ??=
+    rawTransaction.vout.map((output, vout) => {
+      const before = payments.length;
+      const address = normalizedText(output?.scriptpubkey_address);
+      const amountSats = exactInteger(output?.value, 1);
+      if (address && amountSats !== null) {
+        payments.push({ address, amountSats, vout });
+      }
+      return before;
+    }));
+  // Each record lists its payments. When the records of one transaction would
+  // list too many together, each lists the ones since the record before it.
+  const listsAllPayments = (transactionFacts.listsAllPayments ??=
+    [...acceptedPwidVouts.keys()].reduce(
+      (listed, recordVout) => listed + paymentsBefore[recordVout],
+      0,
+    ) <= LISTED_PWID_PAYMENTS_MAX);
+  const auditPaymentOutputs = payments.slice(
+    listsAllPayments
+      ? 0
+      : paymentsBefore[acceptedPwidVouts.get(protocolVout)] ?? 0,
+    paymentsBefore[paymentsEndVout],
+  );
   let storedRegistryAttribution = null;
   if (
     Object.prototype.hasOwnProperty.call(
@@ -41020,7 +41295,7 @@ function confirmedPwidRawEvidenceFromRow(row, network) {
       );
       if (
         vout === null ||
-        vout >= firstPwidCandidateVout ||
+        vout >= paymentsEndVout ||
         claimedVouts.has(vout) ||
         claimAttributedSats === null ||
         claimOutputSats === null ||
@@ -41087,10 +41362,21 @@ function confirmedPwidRawEvidenceFromRow(row, network) {
     txid,
   });
   return {
-    ...(storedRegistryAttribution
+    ...(storedRegistryAttribution || !listsAllPayments
       ? {
-          [CONFIRMED_PWID_STORED_REGISTRY_ATTRIBUTION]:
-            storedRegistryAttribution,
+          [CONFIRMED_PWID_STORED_REGISTRY_ATTRIBUTION]: {
+            attribution: storedRegistryAttribution,
+            payments,
+            paymentsEndVout,
+            // An earlier record of another protocol can hold an output too.
+            sharesOutputs:
+              storedRegistryAttribution !== null &&
+              (transactionFacts.firstOtherRecordVout ??=
+                decodedOutputs.findIndex(
+                  ({ prefix }) => prefix && prefix !== "pwid1:",
+                )) !== -1 &&
+              transactionFacts.firstOtherRecordVout < protocolVout,
+          },
         }
       : {}),
     auditPaymentOutputs,
@@ -41156,7 +41442,7 @@ function assertConfirmedPwidRegistryClaimAllocation(items, network) {
       `Confirmed PWID registry claims have no canonical address for ${network}.`,
     );
   }
-  const claimedVoutsByTxid = new Map();
+  const claimsByTxid = new Map();
   for (const item of confirmed) {
     const txid = normalizedTxid(item?.txid);
     const protocolVout = Number(item?.protocolVout);
@@ -41165,13 +41451,31 @@ function assertConfirmedPwidRegistryClaimAllocation(items, network) {
       item?.kind,
       true,
     );
-    const outputs = (Array.isArray(item?.auditPaymentOutputs)
-      ? item.auditPaymentOutputs
-      : []).map((output) => ({
-        address: normalizedText(output?.address),
-        outputSats: Number(output?.amountSats),
-        vout: Number(output?.vout),
-      }));
+    const stored = item?.[CONFIRMED_PWID_STORED_REGISTRY_ATTRIBUTION];
+    const payments = stored?.payments ??
+      (Array.isArray(item?.auditPaymentOutputs)
+        ? item.auditPaymentOutputs
+        : []);
+    // The records of one transaction claim its payments, each payment once.
+    let claims = claimsByTxid.get(txid);
+    if (claims?.payments !== payments) {
+      const claimedVouts = claims?.claimedVouts ?? new Set();
+      claims = {
+        claim: workAmoV5PaymentClaims(
+          payments
+            .map((output) => ({
+              address: output?.address,
+              outputSats: Number(output?.amountSats),
+              vout: Number(output?.vout),
+            }))
+            .filter(({ vout }) => !claimedVouts.has(vout)),
+          { address: registryAddress, role: "pwid-registry" },
+        ),
+        claimedVouts,
+        payments,
+      };
+      claimsByTxid.set(txid, claims);
+    }
     if (
       !txid ||
       !Number.isSafeInteger(protocolVout) ||
@@ -41183,21 +41487,16 @@ function assertConfirmedPwidRegistryClaimAllocation(items, network) {
         "Confirmed PWID registry claim has no exact event identity.",
       );
     }
-    const assignment = assignWorkAmoV5EconomicOutputs(
-      outputs,
-      [{
-        address: registryAddress,
-        candidateVouts: [],
-        claimAll: false,
-        requireBeforeProtocol: true,
-        requiredSats: String(requiredSats),
-        role: "pwid-registry",
-      }],
-      {
-        claimedVouts: claimedVoutsByTxid.get(txid) ?? [],
+    const assignment = claims.claim({
+      protocolVout: Math.min(
         protocolVout,
-      },
-    );
+        stored?.paymentsEndVout ?? protocolVout,
+      ),
+      requiredSats,
+      vouts: stored?.sharesOutputs
+        ? new Set(stored.attribution.registryClaims.map(({ vout }) => vout))
+        : null,
+    });
     const attributedSats = (assignment?.economicOutputs ?? []).reduce(
       (total, output) => total + Number(output?.attributedSats ?? 0),
       0,
@@ -41224,17 +41523,17 @@ function assertConfirmedPwidRegistryClaimAllocation(items, network) {
       semanticKind: normalizedLowerText(item?.kind),
       source: "canonical-work-amo-v5-state-delta",
     };
-    const storedAttribution =
-      item?.[CONFIRMED_PWID_STORED_REGISTRY_ATTRIBUTION];
     if (
-      storedAttribution &&
-      JSON.stringify(storedAttribution) !== JSON.stringify(canonicalAttribution)
+      stored?.attribution &&
+      JSON.stringify(stored.attribution) !== JSON.stringify(canonicalAttribution)
     ) {
       throw new Error(
         `Confirmed PWID registry claim ${txid}:${protocolVout} diverges from its canonical allocation.`,
       );
     }
-    claimedVoutsByTxid.set(txid, assignment.claimedVouts);
+    for (const { vout } of assignment.economicOutputs) {
+      claims.claimedVouts.add(vout);
+    }
   }
   return items;
 }
@@ -42493,10 +42792,22 @@ function dedupeMailProjectionMessages(messages) {
   return [...byTxid.values(), ...withoutTxid].sort(compareMailMessages);
 }
 
-export async function proofIndexAddressMailPayload(network, address) {
-  const pool = proofIndexPool();
+// With `timeoutMs` the look-up holds one connection, and the database ends it
+// when its page stops waiting.
+export async function proofIndexAddressMailPayload(
+  network,
+  address,
+  { pool = proofIndexPool(), timeoutMs } = {},
+) {
   if (!pool) {
     return null;
+  }
+  if (timeoutMs) {
+    return withReadOnlySnapshot(
+      pool,
+      (snapshot) => proofIndexAddressMailPayload(network, address, { pool: snapshot }),
+      { timeoutMs },
+    );
   }
 
   const targetAddress = normalizedAddress(address);
@@ -42506,6 +42817,9 @@ export async function proofIndexAddressMailPayload(network, address) {
   const addressCandidates = [
     ...new Set([targetAddress, targetAddress.toLowerCase()].filter(Boolean)),
   ];
+  const mailBatchPayload = (row) => `(${row}.read_payload->>'transferVersion' = 'mailbatch1' OR
+            ${row}.read_payload->>'amountVersion' = 'mailbatch1' OR
+            ${row}.read_payload->>'payload' LIKE 'pwt1:mailbatch1:%')`;
   const rowsResult = await pool.query(
     `
       WITH candidate_events AS (
@@ -42610,78 +42924,16 @@ export async function proofIndexAddressMailPayload(network, address) {
           AND post.record_ordinal IS NOT NULL
         GROUP BY post.network, post.txid, post.block_height, post.block_index
       ),
-      canonical_work_attachments AS (
-        SELECT
-          transfer_event.network,
-          transfer_event.txid,
-          jsonb_agg(
-            transfer_event.payload || jsonb_build_object(
-              'blockHash', transfer_transaction.block_hash,
-              'blockHeight', transfer_event.block_height,
-              'blockIndex', transfer_event.block_index,
-              'canonicalBlockHash', transfer_block.block_hash,
-              'canonicalPositionRequired',
-                transfer_event.block_height >= ${WORK_AMO_V5_ACTIVATION_HEIGHT},
-              'eventId', transfer_event.event_id,
-              'protocolVout', transfer_event.op_return_vout,
-              'recordOrdinal', transfer_event.record_ordinal,
-              'transactionBlockHeight', transfer_transaction.block_height,
-              'transactionBlockIndex', transfer_transaction.block_index
-            )
-            ORDER BY
-              transfer_event.op_return_vout,
-              transfer_event.record_ordinal,
-              transfer_event.event_id
-          ) AS attached_credit_events,
-          jsonb_agg(jsonb_build_object('event_id', transfer_event.event_id,
-            'payload', transfer_event.payload)) FILTER (WHERE
-              transfer_event.payload->>'transferVersion' = 'mailbatch1' OR
-              transfer_event.payload->>'amountVersion' = 'mailbatch1' OR
-              transfer_event.payload->>'payload' LIKE 'pwt1:mailbatch1:%') AS mail_batch_candidates
-        FROM proof_indexer.events transfer_event
-        JOIN candidate_mail_transactions candidate_mail
-          ON candidate_mail.network = transfer_event.network
-         AND candidate_mail.txid = transfer_event.txid
-        JOIN proof_indexer.transactions transfer_transaction
-          ON transfer_transaction.network = transfer_event.network
-         AND transfer_transaction.txid = transfer_event.txid
-         AND transfer_transaction.status = 'confirmed'
-         AND transfer_event.block_height = transfer_transaction.block_height
-         AND transfer_event.block_index = transfer_transaction.block_index
-        JOIN proof_indexer.blocks transfer_block
-          ON transfer_block.network = transfer_transaction.network
-         AND transfer_block.block_hash = transfer_transaction.block_hash
-         AND transfer_block.height = transfer_transaction.block_height
-         AND transfer_block.canonical = true
-        WHERE transfer_event.network = $1
-          AND transfer_event.protocol = 'pwt1'
-          AND transfer_event.kind = 'token-transfer'
-          AND COALESCE(transfer_event.payload->>'transferVersion', '') <> 'batch1'
-          AND transfer_event.status = 'confirmed'
-          AND transfer_event.valid = true
-          AND lower(COALESCE(transfer_event.payload->>'tokenId', '')) = $4
-          AND (
-            transfer_event.block_height < ${WORK_AMO_V5_ACTIVATION_HEIGHT}
-            OR (
-              transfer_event.op_return_vout IS NOT NULL
-              AND transfer_event.record_ordinal IS NOT NULL
-            )
-          )
-        GROUP BY transfer_event.network, transfer_event.txid
-      ),
-      canonical_work_mail_batch_parents AS (
+      canonical_work_mail_batch_parents AS MATERIALIZED (
         SELECT parent.network, parent.txid,
-          jsonb_agg(jsonb_build_object('event_id', parent.event_id,
-            'payload', parent.payload)) AS parent_candidates
-        FROM proof_indexer.events parent
+          jsonb_agg(jsonb_build_object('event_id', parent.event_id)) AS parent_candidates
+        FROM ${workBatchEventsSql("parent")}
         JOIN candidate_mail_transactions candidate_mail
           ON candidate_mail.network = parent.network AND candidate_mail.txid = parent.txid
         WHERE parent.network = $1 AND parent.protocol = 'pwt1'
           AND parent.kind = 'token-transfer-batch' AND parent.valid = true
           AND parent.status = 'confirmed'
-          AND (parent.payload->>'transferVersion' = 'mailbatch1' OR
-            parent.payload->>'amountVersion' = 'mailbatch1' OR
-            parent.payload->>'payload' LIKE 'pwt1:mailbatch1:%')
+          AND ${mailBatchPayload("parent")}
         GROUP BY parent.network, parent.txid
       )
       SELECT
@@ -42700,35 +42952,30 @@ export async function proofIndexAddressMailPayload(network, address) {
         m.body_text,
         m.amount_sats,
         canonical_boost_posts.records AS canonical_boost_posts,
-        COALESCE(
-          canonical_work_attachments.attached_credit_events,
-          '[]'::jsonb
-        ) AS attached_credit_events,
-        canonical_work_attachments.mail_batch_candidates AS mail_batch_candidates,
         canonical_work_mail_batch_parents.parent_candidates AS mail_batch_parents,
         COALESCE(
-          jsonb_agg(
-            jsonb_build_object(
-              'address', ep.address,
-              'role', ep.role,
-              'powid', ep.powid
+          (
+            SELECT jsonb_agg(
+              jsonb_build_object(
+                'address', ep.address,
+                'role', ep.role,
+                'powid', ep.powid
+              )
+              ORDER BY ep.role, ep.address
             )
-            ORDER BY ep.role, ep.address
-          ) FILTER (WHERE ep.address IS NOT NULL),
+            FROM proof_indexer.event_participants ep
+            WHERE ep.event_id = e.event_id
+              AND ep.address IS NOT NULL
+          ),
           '[]'::jsonb
         ) AS participants
       FROM proof_indexer.events e
       JOIN proof_indexer.mail_items m
         ON m.network = e.network
        AND m.txid = e.txid
-      LEFT JOIN proof_indexer.event_participants ep
-        ON ep.event_id = e.event_id
       LEFT JOIN canonical_work_mail_batch_parents
         ON canonical_work_mail_batch_parents.network = e.network
        AND canonical_work_mail_batch_parents.txid = e.txid
-      LEFT JOIN canonical_work_attachments
-        ON canonical_work_attachments.network = e.network
-       AND canonical_work_attachments.txid = e.txid
       LEFT JOIN canonical_boost_posts
         ON canonical_boost_posts.network = e.network
        AND canonical_boost_posts.txid = e.txid
@@ -42740,40 +42987,84 @@ export async function proofIndexAddressMailPayload(network, address) {
         AND e.valid = true
         AND e.kind = ANY($3::text[])
         AND e.status IN ('pending', 'confirmed', 'dropped', 'orphaned')
-      GROUP BY
-        e.payload,
-        e.kind,
-        e.status,
-        e.event_time,
-        e.block_time,
-        e.created_at,
-        e.block_height,
-        e.txid,
-        e.event_id,
-        m.subject,
-        m.sender_address,
-        m.parent_txid,
-        m.body_text,
-        m.amount_sats,
-        canonical_boost_posts.records,
-        canonical_work_attachments.attached_credit_events,
-        canonical_work_attachments.mail_batch_candidates,
-        canonical_work_mail_batch_parents.parent_candidates
       ORDER BY
         COALESCE(e.event_time, e.block_time, e.created_at) DESC,
         e.txid DESC,
         e.event_id DESC
     `,
-    [network, addressCandidates, ADDRESS_MAIL_EVENT_KINDS, WORK_TOKEN_ID],
+    [network, addressCandidates, ADDRESS_MAIL_EVENT_KINDS],
   );
 
-  const mailBatchCandidates = new Map();
-  for (const row of rowsResult.rows) {
-    for (const event of [...(row.mail_batch_candidates ?? []), ...(row.mail_batch_parents ?? [])]) {
-      mailBatchCandidates.set(String(event.event_id), event);
+  // The WORK transfers of these mails, each read once. Joined to the rows above,
+  // every mail would put the transfers of all of them together again.
+  const { rows: attachments } = await pool.query(
+    `
+      /* canonical_work_attachments */
+      SELECT transfer_event.txid, transfer_event.event_id,
+        transfer_event.short_payload AS payload, transfer_event.row_version,
+        ${mailBatchPayload("transfer_event")} AS mail_batch,
+        jsonb_build_object(
+          'blockHash', transfer_transaction.block_hash,
+          'blockHeight', transfer_event.block_height,
+          'blockIndex', transfer_event.block_index,
+          'canonicalBlockHash', transfer_block.block_hash,
+          'canonicalPositionRequired',
+            transfer_event.block_height >= ${WORK_AMO_V5_ACTIVATION_HEIGHT},
+          'eventId', transfer_event.event_id,
+          'protocolVout', transfer_event.op_return_vout,
+          'recordOrdinal', transfer_event.record_ordinal,
+          'transactionBlockHeight', transfer_transaction.block_height,
+          'transactionBlockIndex', transfer_transaction.block_index
+        ) AS place
+      FROM ${workBatchEventsSql("transfer_event")}
+      JOIN proof_indexer.transactions transfer_transaction
+        ON transfer_transaction.network = transfer_event.network
+       AND transfer_transaction.txid = transfer_event.txid
+       AND transfer_transaction.status = 'confirmed'
+       AND transfer_event.block_height = transfer_transaction.block_height
+       AND transfer_event.block_index = transfer_transaction.block_index
+      JOIN proof_indexer.blocks transfer_block
+        ON transfer_block.network = transfer_transaction.network
+       AND transfer_block.block_hash = transfer_transaction.block_hash
+       AND transfer_block.height = transfer_transaction.block_height
+       AND transfer_block.canonical = true
+      WHERE transfer_event.network = $1
+        AND transfer_event.txid = ANY($2::text[])
+        AND transfer_event.protocol = 'pwt1'
+        AND transfer_event.kind = 'token-transfer'
+        AND transfer_event.status = 'confirmed'
+        AND transfer_event.valid = true
+        AND (
+          transfer_event.block_height < ${WORK_AMO_V5_ACTIVATION_HEIGHT}
+          OR (
+            transfer_event.op_return_vout IS NOT NULL
+            AND transfer_event.record_ordinal IS NOT NULL
+          )
+        )
+        AND COALESCE(transfer_event.read_payload->>'transferVersion', '') <> 'batch1'
+        AND lower(COALESCE(transfer_event.read_payload->>'tokenId', '')) = $3
+      ORDER BY transfer_event.op_return_vout, transfer_event.record_ordinal, transfer_event.event_id
+    `,
+    [network, [...new Set(rowsResult.rows.map((row) => row.txid))], WORK_TOKEN_ID],
+  );
+  const mailBatchRows = attachments.filter((row) => row.mail_batch);
+  const mailBatchEvidence = new Map();
+  await verifiedWorkMailBatchEventIds(pool, mailBatchRows, network, mailBatchEvidence);
+  for (const { event_id: eventId } of [...mailBatchRows, ...rowsResult.rows.flatMap((row) => row.mail_batch_parents ?? [])]) {
+    if (!mailBatchEvidence.has(Number(eventId))) {
+      throw new Error("Canonical WORK Mail batch row has no accepted parent.");
     }
   }
-  await verifiedWorkMailBatchEventIds(pool, [...mailBatchCandidates.values()], network);
+  const attachedByTxid = new Map(rowsResult.rows.map((row) => [row.txid, []]));
+  for (const { event_id: eventId, mail_batch: mailBatch, payload, place, txid } of attachments) {
+    attachedByTxid.get(txid).push({
+      ...(mailBatch ? mailBatchEvidence.get(Number(eventId)) : payload),
+      ...place,
+    });
+  }
+  for (const row of rowsResult.rows) {
+    row.attached_credit_events = attachedByTxid.get(row.txid);
+  }
 
   const inboxMessages = [];
   const sentMessages = [];
@@ -42906,18 +43197,20 @@ async function notificationAdditiveDnsMatches(client, network, address, checkpoi
 async function notificationTransactionGroups(client, network, txids) {
   if (txids.length === 0) return [];
   const result = await client.query(`
-    SELECT e.*, t.status AS transaction_status, t.status AS effective_status,
+    SELECT e.event_id, e.network, e.event_key, e.txid, e.op_return_vout, e.protocol, e.kind, e.status, e.valid,
+      e.validation_errors, e.amount_sats, e.data_bytes, e.block_height, e.block_index, e.record_ordinal,
+      e.block_time, e.event_time, e.raw_payload, e.short_payload AS payload, e.created_at, e.updated_at,
+      t.status AS transaction_status, t.status AS effective_status,
       t.block_height AS transaction_block_height, t.block_index AS transaction_block_index,
       t.block_hash, cb.block_hash AS canonical_block_hash,
       t.first_seen_at AS transaction_first_seen_at,
       (e.status = 'confirmed' AND e.block_height >= ${WORK_AMO_V5_ACTIVATION_HEIGHT}) AS canonical_position_required,
       t.fee_sats AS transaction_fee_sats,
-      CASE WHEN e.kind = 'token-event-invalid' THEN t.raw_tx ELSE NULL END AS transaction_raw_tx,
       COALESCE((SELECT jsonb_agg(jsonb_build_object('address', p.address, 'role', p.role, 'powid', p.powid)
         ORDER BY p.role, p.address) FROM proof_indexer.event_participants p WHERE p.event_id = e.event_id), '[]'::jsonb) AS notification_participants,
       COALESCE((SELECT jsonb_agg(jsonb_build_object('refType', r.ref_type, 'refValue', r.ref_value)
         ORDER BY r.ref_type, r.ref_value) FROM proof_indexer.event_refs r WHERE r.event_id = e.event_id), '[]'::jsonb) AS notification_refs
-    FROM proof_indexer.events e
+    FROM ${workBatchEventsSql("e")}
     JOIN proof_indexer.transactions t ON t.network = e.network AND t.txid = e.txid AND t.status = e.status
     LEFT JOIN proof_indexer.blocks cb ON cb.network = t.network AND cb.height = t.block_height
       AND cb.block_hash = t.block_hash AND cb.canonical = true
@@ -42927,7 +43220,8 @@ async function notificationTransactionGroups(client, network, txids) {
     LIMIT 10001`, [network, txids]);
   if (result.rows.length > 10000) throw Object.assign(new Error("Notification transaction evidence exceeds the bounded page budget."), { statusCode: 503 });
   const groups = new Map(txids.map(txid => [txid, { txid, firstSeenAt: null, events: [] }]));
-  for (const row of result.rows) {
+  const rows = await rowsWithUnstoredMinerFees(client, network, result.rows, row => row.kind === "token-event-invalid");
+  for (const row of rows) {
     const item = normalizeHistoryEventItem(eventRowPayload(row, network), network);
     if (!item) throw Object.assign(new Error("Notification evidence cannot be represented exactly."), { statusCode: 503 });
     item.valid = row.valid === true;
@@ -42988,8 +43282,10 @@ export async function proofIndexEventHistoryPayload(network, searchParams, optio
     throw Object.assign(new Error("Choose one notification address or ID scope."), { statusCode: 400 });
   }
   const notificationMode = Boolean(notificationAddress || notificationIdScope);
+  const withoutTransfers = options.withoutCreditTransfers === true;
   let idMatches = [];
-  const baseFingerprint = eventHistoryFilterFingerprint(network, searchParams, request);
+  const requestFingerprint = eventHistoryFilterFingerprint(network, searchParams, request);
+  const baseFingerprint = withoutTransfers ? historyV2Sha256({ requestFingerprint, withoutTransfers }) : requestFingerprint;
   let filterFingerprint = notificationMode
     ? historyV2Sha256({ baseFingerprint, notificationAddress, notificationIdScope, model: NOTIFICATION_QUERY_MODEL })
     : baseFingerprint;
@@ -43006,7 +43302,12 @@ export async function proofIndexEventHistoryPayload(network, searchParams, optio
   try {
     await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
     transactionOpen = true;
-    if (notificationMode) await client.query("SET LOCAL statement_timeout = '15000ms'");
+    if (notificationMode) {
+      await client.query("SET LOCAL statement_timeout = '15000ms'");
+      // The notification count and page independently plan the same large
+      // set of conditions. Avoid compiling it twice within a short read.
+      await client.query("SET LOCAL jit = off");
+    }
     const snapshot = await (options.readSnapshot ?? strictEventHistoryLedgerSnapshot)(
       client,
       network,
@@ -43067,6 +43368,7 @@ export async function proofIndexEventHistoryPayload(network, searchParams, optio
     );
     values.push(checkpointHeight);
     const checkpointParam = `$${values.length}`;
+    if (withoutTransfers) filters.push("e.kind NOT IN ('token-transfer', 'token-transfer-batch')");
     if (notificationAddress) {
       const dnsSupplemental = await notificationAdditiveDnsMatches(client, network, notificationAddress, checkpointHeight);
       const related = Array.isArray(relatedResult) ? relatedResult : relatedResult?.txids;
@@ -43325,11 +43627,7 @@ export async function proofIndexEventHistoryPayload(network, searchParams, optio
           ) AS canonical_position_required,
           e.txid,
           e.event_id,
-          t.fee_sats AS transaction_fee_sats,
-          CASE
-            WHEN e.kind = 'token-event-invalid' THEN t.raw_tx
-            ELSE NULL
-          END AS transaction_raw_tx
+          t.fee_sats AS transaction_fee_sats
         FROM proof_indexer.events e
         LEFT JOIN proof_indexer.transactions t
           ON t.network = e.network
@@ -43352,7 +43650,12 @@ export async function proofIndexEventHistoryPayload(network, searchParams, optio
       rowValues,
     );
     const hasMore = rowsResult.rows.length > request.limit;
-    const pageRows = rowsResult.rows.slice(0, request.limit);
+    const pageRows = await rowsWithUnstoredMinerFees(
+      client,
+      network,
+      rowsResult.rows.slice(0, request.limit),
+      (row) => row.kind === "token-event-invalid",
+    );
     const items = exactHistoryEventItemsFromRows(pageRows, network);
     const end = emitted + items.length;
     if (

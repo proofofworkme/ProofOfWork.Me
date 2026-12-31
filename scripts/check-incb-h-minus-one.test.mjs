@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import vm from "node:vm";
 import {readFileSync} from "node:fs";
-import {createHash} from "node:crypto";
+import {createHash,randomBytes} from "node:crypto";
 import * as bitcoin from "bitcoinjs-lib";
 import {createOwnerOutputCommitmentFixture,signOwnerOutputCommitmentPsbt} from "../tests/fixtures/ownerOutputCommitment.mjs";
 import {canonicalRawProtocolRecordSetFromTransaction} from "../server/canonical-op-return.mjs";
@@ -171,8 +172,47 @@ test("snapshot pruning protects both mint and transition oracle references",()=>
  const start=source.indexOf("async function pruneLedgerSnapshots(");assert(start>=0);
  const query=source.slice(start,source.indexOf("RETURNING",source.indexOf("deleted AS (",start)));
  assert.match(query,/SELECT DISTINCT payload->>'issuanceValueSnapshotId' AS snapshot_id/);
- assert.match(query,/SELECT DISTINCT payload->'inceptionHMinusOneWitness'->>'snapshotId' AS snapshot_id\s+FROM proof_indexer\.work_amo_block_transitions\s+WHERE network = \$1\s+AND block_height >= 975611/);
+ assert.match(query,/COALESCE\(payload->>'issuanceValueSnapshotId', ''\) <> ''/);
+ assert.match(query,/SELECT DISTINCT payload->'inceptionHMinusOneWitness'->>'snapshotId' AS snapshot_id\s+FROM proof_indexer\.work_amo_block_transitions\s+LEFT JOIN \([^()]+kind IN \('inception-bond', 'token-mint'\)\s+\) bond ON bond_height = block_height\s+WHERE network = \$1\s+AND block_height >= 975611/);
  assert.match(query,/payload->'inceptionHMinusOneWitness'->>'model' =\s+'canonical-incb-h-minus-one-summary-witness-v1'/);
  assert.match(query,/COALESCE\(payload->'inceptionHMinusOneWitness'->>'snapshotId', ''\) <> ''/);
  assert.match(query,/AND NOT EXISTS \(\s+SELECT 1\s+FROM referenced\s+WHERE referenced\.snapshot_id = snapshot\.snapshot_id\s+\)/);
+});
+// Run with an empty disposable database:
+// POW_TEST_DATABASE_URL=postgres://... node --test scripts/check-incb-h-minus-one.test.mjs
+test("PostgreSQL: snapshot pruning keeps the oracle of every mint and seal, whatever the size of its row",
+ {skip:!process.env.POW_TEST_DATABASE_URL},async()=>{
+ const source=readFileSync(new URL("./backfill-proof-indexer.mjs",import.meta.url),"utf8");
+ const start=source.indexOf("async function pruneLedgerSnapshots("),end=source.indexOf("\n}\n",start)+2;
+ const prune=vm.runInNewContext(`(${source.slice(start,end)})`,{NETWORK:"livenet",WORK_TOKEN_ID,LEDGER_CANONICAL_SUMMARY_RETENTION:4096,
+  LEDGER_CANONICAL_SUMMARY_LOGICAL_BYTE_BUDGET:1,LEDGER_SCAN_SNAPSHOT_RETENTION:1,CANONICAL_SUMMARY_SNAPSHOT_MAX_BYTES:1,
+  CANONICAL_REBUILD_META_KEY:"rebuild",INCB_RANGE_REPLAY_WITNESS_MANIFEST_MODEL:"manifest",WORK_MARKET_V2_AUTH_VERSION:"pwt-sale-v3",
+  WORK_MARKET_V4_AUTH_VERSION:"pwt-sale-v4",WORK_AMO_V5_AUTH_VERSION:"pwt-sale-v5"});
+ const {default:pg}=await import("pg"),client=new pg.Client({connectionString:process.env.POW_TEST_DATABASE_URL});
+ await client.connect();
+ try{
+  await client.query(`BEGIN; CREATE SCHEMA proof_indexer;
+   CREATE TABLE proof_indexer.meta (key text PRIMARY KEY, value jsonb);
+   CREATE TABLE proof_indexer.events (network text, txid text, block_height int, kind text, status text, valid boolean, payload jsonb);
+   CREATE TABLE proof_indexer.transactions (network text, txid text, status text, block_hash text, block_height int);
+   CREATE TABLE proof_indexer.blocks (network text, height int, block_hash text, canonical boolean);
+   CREATE TABLE proof_indexer.ledger_snapshots (network text, snapshot_id text, indexed_through_block int, generated_at timestamptz,
+    source_hashes jsonb, consistency jsonb, payload jsonb);
+   CREATE TABLE proof_indexer.work_transfer_projection_pages (network text, snapshot_id text, payload bytea);
+   CREATE TABLE proof_indexer.work_amo_block_transitions (network text, block_height int, payload jsonb)`);
+  const seal=(height,snapshotId,bytes)=>client.query("INSERT INTO proof_indexer.work_amo_block_transitions VALUES ('livenet',$1,$2)",
+   [height,{inceptionHMinusOneWitness:{model:"canonical-incb-h-minus-one-summary-witness-v1",snapshotId},records:randomBytes(bytes).toString("hex")}]);
+  const event=(height,kind,payload)=>client.query("INSERT INTO proof_indexer.events VALUES ('livenet','tx',$1,$2,'confirmed',true,$3)",[height,kind,payload]);
+  await seal(975700,"large-seal",1500000);await event(975700,"inception-bond",{});
+  await seal(975701,"small-seal",10);
+  await event(975702,"token-mint",{issuanceValueSnapshotId:"mint",records:randomBytes(100000).toString("hex")});
+  await event(975703,"token-transfer-batch",{records:randomBytes(100000).toString("hex")});
+  for(const [day,id] of ["large-seal","small-seal","mint","unused-1","unused-2","newest"].entries())
+   await client.query("INSERT INTO proof_indexer.ledger_snapshots VALUES ('livenet',$1,$2,$3,'{}','{}','{}')",[id,975700+day,`2026-12-0${day+1}`]);
+  const {rows:[{large}]}=await client.query("SELECT max(pg_column_size(payload)) > 1048576 AS large FROM proof_indexer.work_amo_block_transitions");
+  assert.equal(large,true);
+  await prune(client,{scanSnapshotLimit:1});
+  const {rows}=await client.query("SELECT snapshot_id FROM proof_indexer.ledger_snapshots ORDER BY generated_at");
+  assert.deepEqual(rows.map(row=>row.snapshot_id),["large-seal","small-seal","mint","newest"]);
+ }finally{await client.query("ROLLBACK").catch(()=>{});await client.end();}
 });

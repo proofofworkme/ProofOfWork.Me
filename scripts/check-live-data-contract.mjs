@@ -1737,7 +1737,7 @@ expectAll("API address app reads stay first-party", server, [
   /async function fetchAddressTransactions\([\s\S]*?if \(!includeExternal\) \{[\s\S]*?throw error;[\s\S]*?\}/,
   /proofIndexAddressMailPayload/,
   /async function nodeMailPayload\(address,\s*network,\s*options = \{\}\)[\s\S]*?let scanError = ""[\s\S]*?MAIL_ADDRESS_TX_PAGES[\s\S]*?includeExternal:\s*options\.includeExternal !== false[\s\S]*?preferExternal:\s*options\.preferExternal === true[\s\S]*?Mail scan failed[\s\S]*?scanFailed: Boolean\(scanError\)/,
-  /async function indexedMailPayload\(address,\s*network\)[\s\S]*?proofIndexReadFeatureEnabled\("address-mail,mail,event-history,events"\)[\s\S]*?proofIndexAddressMailPayload\(network,\s*address\)/,
+  /async function indexedMailPayload\(address,\s*network\)[\s\S]*?proofIndexReadFeatureEnabled\("address-mail,mail,event-history,events"\)[\s\S]*?proofIndexAddressMailPayload\(network,\s*address,\s*\{\s*timeoutMs: MAIL_INDEXED_LOOKUP_WAIT_MS/,
   /async function reconcileMailPayloadStatuses\(payload,\s*network\)[\s\S]*?txStatusPayload\(txid,\s*network\)[\s\S]*?status\?\.status === "dropped"[\s\S]*?return \[\]/,
   /function mailActivityItemFromTransaction\(tx,\s*network\)[\s\S]*?memo: protocolMessage\.memo[\s\S]*?subject: protocolMessage\.subject/,
   /function mailPayloadHasMessages\(payload\)/,
@@ -2726,7 +2726,7 @@ expectAll(
   confirmedIdRecordsFromCurrentTablesSource +
     currentIdRegistryEventStateSource,
   [
-    /candidate_event\.kind = 'id-register'[\s\S]*?candidate_event\.status = 'confirmed'[\s\S]*?candidate_event\.valid = true[\s\S]*?lower\(COALESCE\(candidate_event\.payload->>'id', ''\)\) = r\.id_lower[\s\S]*?\) e/,
+    /lower\(COALESCE\(candidate_event\.payload->>'id', ''\)\) AS registered_id[\s\S]*?candidate_event\.kind = 'id-register'[\s\S]*?candidate_event\.status = 'confirmed'[\s\S]*?candidate_event\.valid = true[\s\S]*?SELECT r\.id_lower AS registered_id\s+UNION\s+SELECT lower\(r\.display_id\)[\s\S]*?ON e\.txid = r\.registration_txid\s+AND e\.registered_id = record_id\.registered_id/,
     /t\.status IN \('confirmed', 'pending'\)[\s\S]*?t\.status = 'confirmed'[\s\S]*?e\.status = 'confirmed'[\s\S]*?t\.status = 'pending'[\s\S]*?e\.status = 'pending'/,
   ],
 );
@@ -2752,12 +2752,13 @@ expectAll(
     /t\.block_hash AS registration_block_hash/,
     /t\.block_height AS registration_transaction_block_height/,
     /t\.block_index AS registration_transaction_block_index/,
-    /e\.block_height AS registration_block_height/,
-    /e\.block_index AS registration_block_index/,
-    /e\.op_return_vout AS registration_protocol_vout/,
-    /e\.record_ordinal AS registration_record_ordinal/,
-    /COUNT\(\*\) OVER \(\) AS registration_event_match_count/,
-    /candidate_event\.protocol = 'pwid1'[\s\S]*?candidate_event\.kind = 'id-register'[\s\S]*?candidate_event\.status = 'confirmed'[\s\S]*?candidate_event\.valid = true[\s\S]*?lower\(COALESCE\(candidate_event\.payload->>'id', ''\)\) = r\.id_lower[\s\S]*?\) e/,
+    /'block_height'\)::integer AS registration_block_height/,
+    /'block_index'\)::integer AS registration_block_index/,
+    /'op_return_vout'\)::integer\s+AS registration_protocol_vout/,
+    /'record_ordinal'\)::integer\s+AS registration_record_ordinal/,
+    /registrations_by_id\.items->r\.id_lower AS item/,
+    /COUNT\(\*\) OVER \(PARTITION BY r\.id_lower\) AS registration_event_match_count/,
+    /candidate_event\.protocol = 'pwid1'[\s\S]*?candidate_event\.kind = 'id-register'[\s\S]*?candidate_event\.status = 'confirmed'[\s\S]*?candidate_event\.valid = true[\s\S]*?ON e\.txid = r\.registration_txid\s+AND e\.registered_id = record_id\.registered_id[\s\S]*?WHERE e\.registration_event_rank = 1/,
     /registration_block\.block_hash = t\.block_hash[\s\S]*?registration_block\.height = t\.block_height[\s\S]*?registration_block\.canonical = true/,
     /registration_event\.registration_block_index DESC NULLS LAST,[\s\S]*?registration_event\.registration_protocol_vout DESC NULLS LAST,[\s\S]*?registration_event\.registration_record_ordinal DESC NULLS LAST,[\s\S]*?registration_event\.registration_event_id DESC NULLS LAST/,
     /const records = result\.rows\.map\(\(row\) =>[\s\S]*?confirmedIdRecordFromRow\(row, network\)[\s\S]*?records\.some\(\(record\) => !record\)[\s\S]*?Confirmed ID registration projection is incomplete or noncanonical/,
@@ -2970,7 +2971,7 @@ expectAll("public Log SQL counts valid confirmed or pending actions only", proof
 expectAll("canonical ledger can read direct proof-index event rows", proofIndexReader, [
   /export async function proofIndexCanonicalActivityPayload\(\s*network,\s*options = \{\},?\s*\)/,
   /FROM proof_indexer\.events e/,
-  /normalizeHistoryEventRows\(result\.rows,\s*network\)/,
+  /const rows = rowsWithSharedRawTransactions\(result\.rows\);[\s\S]*?normalizeHistoryEventRows\(rows,\s*network\)/,
   /source:\s*"proof-indexer-events"/,
 ]);
 expectAll("bond-family mail normalization spans DB reads", proofIndexReader, [

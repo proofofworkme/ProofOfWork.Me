@@ -13,6 +13,7 @@ import { verifiedBoostTicketClosures } from "../server/boost-marketplace-proof.m
 import { boostTextMatchesTag } from "../src/shared/protocol/boostText.mjs";
 import { boostGrowthObservedAction, createBoostGrowthObservation } from "../server/boost-growth.mjs";
 import { decimalValueToQ8, formatWorkSubatoms, q8ToCanonicalDecimal, q8ToNumber, WORK_SUBATOM_UNIT_SCALE } from "../server/work-units.mjs";
+import { workAmoV5WholeText } from "../server/work-amo-v5.mjs";
 
 const { normalizePublishArticleMetadata, publishArticleMetadataFromPayload, publishArticleBodyBytes,
   publishArticleBodyFromRecords, publishArticleDataCarrierBytes, PUBLISH_ARTICLE_VERIFICATION, publishArticleVerification } = articleProtocol;
@@ -79,13 +80,13 @@ const indexerSource = await readFile(new URL("./backfill-proof-indexer.mjs", imp
 const parserStart = indexerSource.indexOf("function boostPostItemFromJson(");
 const parserEnd = indexerSource.indexOf("\nfunction boostItemFromMessage(", parserStart);
 function indexer() {
-  const context = vm.createContext({ ...articleProtocol, createHash, boostTweetForIndex,
+  const context = vm.createContext({ ...articleProtocol, createHash, boostTweetForIndex, workAmoV5WholeText,
     BOOST_ACTION_REGISTRY_FEE_SATS: 546, BOOST_POST_MAX_CHARS: 140,
     baseProtocolItem: (tx, message, kind) => ({ txid: tx.txid, kind, protocolVout: message.voutIndex }),
     senderAddressFromTx: () => address, boostText: value => String(value ?? "").trim(),
     boostMediaPointer: value => value ?? null, boostTxidText: () => "", boostSignalSats: () => 546,
     canonicalWorkSubatomsText: value => /^[1-9]\d*$/u.test(String(value)) ? String(value) : "",
-    boostSelfSend: () => true, protocolMessagesFromTx: records,
+    boostSelfSend: () => true, paymentOutputsBeforeProtocol: () => [], protocolMessagesFromTx: records, transactionFact: (_tx, _name, read) => read(),
     invalidProtocolItem: (item, reason) => ({ ...item, valid: false, reason }),
     validBoostSocialItem: item => ({ ...item, valid: true }),
   });

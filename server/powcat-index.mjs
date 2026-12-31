@@ -53,11 +53,14 @@ export async function resolveIndexedPowcatFile(tx, position, rpc, { includeEvide
       try { actual = Transaction.fromHex(raw.hex).getId(); } catch { /* transport/evidence failure */ }
       need(actual === id, "powcat part raw TXID differs");
       if (!raw.blockhash && !(raw.confirmations > 0)) throw new Error("unconfirmed part");
-      need(hash(raw.blockhash) && Number.isSafeInteger(raw.confirmations) && raw.confirmations > 0, "powcat part chain changed");
+      need(hash(raw.blockhash) && Number.isSafeInteger(raw.confirmations) && raw.confirmations >= 0, "powcat part chain changed");
       let header;
       try { header = await rpc("getblockheader", [raw.blockhash, true]); }
       catch { throw new IndexUnavailable("powcat part block unavailable"); }
-      need(header?.hash === raw.blockhash && header.confirmations > 0 && Number.isSafeInteger(header.height)
+      // Core keeps a transaction whose block left the active chain, with that
+      // block's hash and no confirmation. It is as unconfirmed as a waiting one.
+      if (raw.confirmations === 0 && header?.hash === raw.blockhash && header.confirmations === -1) throw new Error("unconfirmed part");
+      need(raw.confirmations > 0 && header?.hash === raw.blockhash && header.confirmations > 0 && Number.isSafeInteger(header.height)
         && (!checked.has(header.height) || checked.get(header.height) === header.hash), "powcat part position changed");
       checked.set(header.height, header.hash);
       dependencies.push({ txid: id, blockHeight: header.height, blockHash: header.hash });

@@ -107,13 +107,14 @@ import { completeWorkBatchDeclarationDiscovery, discoverWorkBatchDeclaration, ve
 import { buildWorkMailBatchPayload, parseWorkMailBatchPayload, workMailBatchEnvelopeMatches, WORK_MAIL_BATCH_PROTOCOL_PREFIX } from "../src/shared/protocol/workMailBatch.mjs";
 import { workMailBatchConfiguration, resolveWorkMailBatchReadConfiguration, loadWorkMailBatchActivation, workMailBatchPublicStatus } from "./work-mail-batch-runtime.mjs";
 import { WORK_MAIL_BATCH_MIN_DECLARATION_BLOCK_HEIGHT, workMailBatchDeclarationCommitment, workMailBatchDeclarationEvidenceFromTransaction, workMailBatchDeclarationPaymentOrderValid } from "./work-mail-batch-declaration.mjs";
-import { validateWorkMailBatchV1RawTransaction } from "./work-mail-batch-transaction.mjs";
+import { validateWorkMailBatchV1RawTransaction, withoutRecipientEnvelopes } from "./work-mail-batch-transaction.mjs";
 import { completeWorkMailBatchDeclarationDiscovery, discoverWorkMailBatchDeclaration, verifyWorkMailBatchDeclarationSelection } from "./work-mail-batch-selection.mjs";
 import { verifyBitcoinMessageSignature } from "./bitcoin-message-verifier.mjs";
 import {
   CANONICAL_OP_RETURN_SCRIPT_MALFORMED,
   CANONICAL_OP_RETURN_TEXT_STORAGE_INVALID,
   CANONICAL_OP_RETURN_UTF8_INVALID,
+  CANONICAL_PROTOCOL_PREFIXES,
   canonicalRawProtocolRecordSetFromTransaction,
   canonicalProtocolCandidateFromOutput,
 } from "./canonical-op-return.mjs";
@@ -317,9 +318,11 @@ import {
   workAmoV5FrozenTermsMatch,
   workAmoV5MovementValueAtNetworkQ8,
   workAmoV5NetworkValueQ8FromSufficientState,
+  workAmoV5PaymentClaims,
   workAmoV5StatusFromEvidence,
   workAmoV5UnitTerms,
   workAmoV5HasNoTextStorageNul,
+  workAmoV5WholeText,
   workAmoV5WorkStateWithoutLegacyListingReservations,
 } from "./work-amo-v5.mjs";
 import {
@@ -335,6 +338,7 @@ import {
   workAmoV5RawGenericStateCommitment,
   workAmoV5RawBlockDiscoveryEnvelope,
   workAmoV5RawIdStateCommitment,
+  workAmoV5ReplayRecordsWithDerived,
 } from "./work-amo-v5-raw.mjs";
 import {
   canonicalWorkAmoV5HMinusOneSeedEvidence,
@@ -8842,7 +8846,14 @@ async function bitcoinRpcWithBusyRetry(
   );
   let response = null;
   for (let attempt = 0; attempt <= retryLimit; attempt += 1) {
-    response = await request(method, params);
+    response = await request(method, params).catch((error) => {
+      // Core closes a connection that was idle for 30 seconds. After a long
+      // calculation this process can still try to use one.
+      if (!["ECONNRESET", "EPIPE", "UND_ERR_SOCKET"].includes(error?.cause?.code)) {
+        throw error;
+      }
+      return request(method, params);
+    });
     if (
       !bitcoinRpcWorkQueueBusy(response) ||
       attempt >= retryLimit
@@ -8918,25 +8929,54 @@ async function bitcoinRpcDispatch(
   });
 }
 
+// Like AbortSignal.timeout, but time in which this process was too busy to read
+// an answer does not count.
+function responsiveTimeout(limitMs) {
+  const stepMs = 500;
+  const controller = new AbortController();
+  let steps = Math.ceil(limitMs / stepMs);
+  const timer = setInterval(() => {
+    steps -= 1;
+    if (steps <= 0) {
+      clearInterval(timer);
+      controller.abort(
+        new DOMException(
+          "The operation was aborted due to timeout",
+          "TimeoutError",
+        ),
+      );
+    }
+  }, stepMs);
+  timer.unref();
+  return { end: () => clearInterval(timer), signal: controller.signal };
+}
+
 async function bitcoinRpcOnce(method, params) {
   const authorization = Buffer.from(
     `${BITCOIN_RPC_USER}:${BITCOIN_RPC_PASSWORD}`,
   ).toString("base64");
-  const response = await fetch(BITCOIN_RPC_URL, {
-    body: JSON.stringify({
-      id: "proofofwork-broadcast-diagnostic",
-      jsonrpc: "1.0",
-      method,
-      params,
-    }),
-    headers: {
-      Authorization: `Basic ${authorization}`,
-      "Content-Type": "application/json",
-    },
-    method: "POST",
-    signal: AbortSignal.timeout(10_000),
-  });
-  const responseText = await response.text().catch(() => "");
+  const timeout = responsiveTimeout(10_000);
+  let response;
+  let responseText;
+  try {
+    response = await fetch(BITCOIN_RPC_URL, {
+      body: JSON.stringify({
+        id: "proofofwork-broadcast-diagnostic",
+        jsonrpc: "1.0",
+        method,
+        params,
+      }),
+      headers: {
+        Authorization: `Basic ${authorization}`,
+        "Content-Type": "application/json",
+      },
+      method: "POST",
+      signal: timeout.signal,
+    });
+    responseText = await response.text().catch(() => "");
+  } finally {
+    timeout.end();
+  }
   const payload = parseMaybeJson(responseText);
   if (!response.ok || payload?.error) {
     return {
@@ -18058,15 +18098,27 @@ function decodeHex(hex) {
 function decodedOpReturnMessages(vout) {
   return vout
     .filter((output) => output.scriptpubkey_type === "op_return")
-    .map((output) => String(output.scriptpubkey_asm ?? ""))
-    .map((asm) =>
-      asm
-        .split(" ")
-        .slice(1)
+    .map((output) => {
+      const tokens = String(output.scriptpubkey_asm ?? "").split(" ").slice(1);
+      const text = tokens
         .filter((token) => /^[0-9a-fA-F]+$/u.test(token))
         .map(decodeHex)
-        .join(""),
-    )
+        .join("");
+      if (tokens.length < 2 || !output.scriptpubkey) {
+        return text;
+      }
+      // Core prints a push of four bytes or less as a number and names an
+      // opcode that is no push. Whether a script of several words holds a
+      // record, and which one, is therefore read from its raw bytes.
+      const record = canonicalProtocolCandidateFromOutput(output);
+      if (record?.decodeValid) {
+        return record.text;
+      }
+      return !record &&
+        CANONICAL_PROTOCOL_PREFIXES.some((prefix) => text.startsWith(prefix))
+        ? ""
+        : text;
+    })
     .filter(Boolean);
 }
 
@@ -18416,7 +18468,50 @@ function samePaymentAddress(left, right) {
   return isBech32 && leftLower === rightLower;
 }
 
-function attachedWorkCreditsFromVout(vout, recipients, network) {
+// Two addresses have the same key exactly when samePaymentAddress holds.
+function paymentAddressKey(address) {
+  const text = String(address ?? "").trim();
+  const lower = text.toLowerCase();
+  return /^(bc1|tb1|bcrt1)/u.test(lower) ? lower : text;
+}
+
+function groupedByPaymentAddress(items, addressOf) {
+  const groups = new Map();
+  for (const item of items) {
+    const key = paymentAddressKey(addressOf(item));
+    if (key) {
+      groups.set(key, groups.get(key) ?? []);
+      groups.get(key).push(item);
+    }
+  }
+  return groups;
+}
+
+// A bond can pay many thousands of addresses. Each of its mints looks up its own.
+const bondRecipientGroups = new WeakMap();
+
+function bondRecipientsForAddress(bond, address) {
+  const recipients = Array.isArray(bond?.recipients) ? bond.recipients : [];
+  let groups = bondRecipientGroups.get(recipients);
+  if (groups?.length !== recipients.length) {
+    groups = {
+      byAddress: groupedByPaymentAddress(
+        recipients,
+        (recipient) => recipient?.address,
+      ),
+      length: recipients.length,
+    };
+    bondRecipientGroups.set(recipients, groups);
+  }
+  return groups.byAddress.get(paymentAddressKey(address)) ?? [];
+}
+
+function declaredWorkCreditsFromVout(
+  vout,
+  recipients,
+  network,
+  { trimFields = false } = {},
+) {
   if (network !== "livenet" || !Array.isArray(recipients) || recipients.length === 0) {
     return [];
   }
@@ -18424,9 +18519,17 @@ function attachedWorkCreditsFromVout(vout, recipients, network) {
   const recipientAddresses = recipients.map((recipient) =>
     String(recipient?.address ?? "").trim(),
   );
-  const credits = vout.flatMap((output, protocolVout) =>
+  return vout.flatMap((output, protocolVout) =>
     decodedProtocolMessages([output], TOKEN_PROTOCOL_PREFIX).flatMap((message) => {
-      const parsed = parseTokenPayload(message, network);
+      const parsed = parseTokenPayload(
+        trimFields
+          ? message
+              .split(":")
+              .map((field) => field.trim())
+              .join(":")
+          : message,
+        network,
+      );
       if (
         parsed?.kind !== "send" ||
         parsed.tokenId !== WORK_TOKEN_ID ||
@@ -18468,7 +18571,10 @@ function attachedWorkCreditsFromVout(vout, recipients, network) {
       ];
     }),
   );
+}
 
+function attachedWorkCreditsFromVout(vout, recipients, network) {
+  const credits = declaredWorkCreditsFromVout(vout, recipients, network);
   const registryPaidSats = tokenPaymentAmountBeforeProtocol(
     vout,
     WORK_TOKEN_DEFAULT_REGISTRY_ADDRESS,
@@ -19020,7 +19126,7 @@ function economicTokenTransfersFromState(state) {
       const recipient = parent?.recipients?.[index];
       if (!parent || item.transferVersion !== parent.transferVersion ||
           item.amountVersion !== parent.amountVersion ||
-          (parent.transferVersion === "mailbatch1" &&
+          (parent.transferVersion === "mailbatch1" && item.mailEnvelope !== parent.mailEnvelope &&
             workAmoV5CanonicalPayloadCommitment(item.mailEnvelope).sha256 !==
               workAmoV5CanonicalPayloadCommitment(parent.mailEnvelope).sha256) ||
           !Number.isSafeInteger(index) || index < 0 || !recipient ||
@@ -27699,7 +27805,12 @@ function saleAuthorizationMessage(authorization) {
 
 function parseSaleAuthorizationJson(value, network) {
   const parsed = JSON.parse(value);
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+  if (
+    !parsed ||
+    typeof parsed !== "object" ||
+    Array.isArray(parsed) ||
+    !workAmoV5HasNoTextStorageNul(parsed)
+  ) {
     throw new Error("Sale authorization must be a JSON object.");
   }
 
@@ -29343,7 +29454,9 @@ function indexedThroughBlockFromItems(items) {
   const heights = (Array.isArray(items) ? items : [])
     .map((item) => Number(item?.blockHeight))
     .filter((height) => Number.isSafeInteger(height) && height > 0);
-  return heights.length > 0 ? Math.max(...heights) : undefined;
+  return heights.length > 0
+    ? heights.reduce((highest, height) => Math.max(highest, height))
+    : undefined;
 }
 
 function indexedThroughBlockFromTransactions(txs) {
@@ -29351,7 +29464,9 @@ function indexedThroughBlockFromTransactions(txs) {
     .filter(transactionConfirmed)
     .map(transactionBlockHeight)
     .filter((height) => Number.isSafeInteger(height) && height > 0);
-  return heights.length > 0 ? Math.max(...heights) : undefined;
+  return heights.length > 0
+    ? heights.reduce((highest, height) => Math.max(highest, height))
+    : undefined;
 }
 
 function isBrowserHtmlMessageBody(value) {
@@ -30232,6 +30347,9 @@ function inceptionAttachmentMatchesForBond(ledger, bond) {
     }
     const matchIndex = available.findIndex(({ transfer }) => {
       const transferVout = canonicalEventOrdinal(transfer.protocolVout);
+      if (transferVout !== declaredVout) {
+        return false;
+      }
       const transferSubatoms = workSubatomsBigIntFromRecord(
         transfer,
         { convertLegacyAtoms: true },
@@ -30241,8 +30359,6 @@ function inceptionAttachmentMatchesForBond(ledger, bond) {
         { convertLegacyAtoms: true },
       );
       return (
-        transferVout !== null &&
-        transferVout === declaredVout &&
         transferSubatoms !== null &&
         creditSubatoms !== null &&
         transferSubatoms === creditSubatoms &&
@@ -30880,10 +30996,7 @@ function inceptionMintHasCanonicalBondBinding(mint, bond) {
   const txid = String(mint.txid ?? "").trim().toLowerCase();
   const bondTxid = String(bond?.txid ?? "").trim().toLowerCase();
   const minterAddress = String(mint.minterAddress ?? "").trim();
-  const recipients = (Array.isArray(bond?.recipients) ? bond.recipients : [])
-    .filter((candidate) =>
-      samePaymentAddress(candidate?.address, minterAddress),
-    );
+  const recipients = bondRecipientsForAddress(bond, minterAddress);
   const recipientAmountSats = recipients.reduce(
     (total, recipient) => total + numericValue(recipient?.amountSats),
     0,
@@ -32730,6 +32843,20 @@ function inceptionMintsWithLiveIssuance(
     );
     return alreadyBound ? mint : { ...mint, ...identity };
   };
+  // Every mint of a bond has the same attachments.
+  const attachmentsByBond = new Map();
+  const attachmentForBond = (bond) => {
+    let attachment = attachmentsByBond.get(bond);
+    if (!attachment) {
+      attachment = inceptionAttachmentMatchesForBond(ledger, bond);
+      attachment.matchesByAddress = groupedByPaymentAddress(
+        attachment.matches,
+        (match) => match.recipientAddress,
+      );
+      attachmentsByBond.set(bond, attachment);
+    }
+    return attachment;
+  };
 
   return mints.map((seedMint) => {
     let mint = seedMint;
@@ -32756,15 +32883,15 @@ function inceptionMintsWithLiveIssuance(
         return mint;
       }
       if (storedPreRangeMint) {
-        const attachment = inceptionAttachmentMatchesForBond(ledger, bond);
-        const attachedWorkAmountAtoms = attachment.matches
-          .filter(({ recipientAddress }) =>
-            samePaymentAddress(recipientAddress, mint.minterAddress),
-          )
-          .reduce((total, match) => {
-            const atoms = workAtomsBigIntFromRecord(match);
-            return atoms === null ? total : total + atoms;
-          }, 0n);
+        const attachment = attachmentForBond(bond);
+        const attachedWorkAmountAtoms = (
+          attachment.matchesByAddress.get(
+            paymentAddressKey(mint.minterAddress),
+          ) ?? []
+        ).reduce((total, match) => {
+          const atoms = workAtomsBigIntFromRecord(match);
+          return atoms === null ? total : total + atoms;
+        }, 0n);
         const storedAttachedWorkAmountAtoms = workAtomsBigIntFromRecord(
           {
             amount: mint.attachedWorkAmount,
@@ -32859,7 +32986,7 @@ function inceptionMintsWithLiveIssuance(
     ) {
       return mint;
     }
-    const attachment = inceptionAttachmentMatchesForBond(ledger, bond);
+    const attachment = attachmentForBond(bond);
     if (attachment.unmatchedActions > 0) {
       return mint;
     }
@@ -32879,12 +33006,7 @@ function inceptionMintsWithLiveIssuance(
     const attachedWorkLiveFloorAtSendQ8 =
       snapshotWorkNetworkValueQ8 / BigInt(WORK_TOKEN_MAX_SUPPLY);
     const minterAddress = String(mint.minterAddress ?? "").trim();
-    const bondRecipients = (Array.isArray(bond?.recipients)
-      ? bond.recipients
-      : []
-    ).filter((recipient) =>
-      samePaymentAddress(recipient?.address, minterAddress),
-    );
+    const bondRecipients = bondRecipientsForAddress(bond, minterAddress);
     if (bondRecipients.length === 0) {
       return mint;
     }
@@ -32898,9 +33020,8 @@ function inceptionMintsWithLiveIssuance(
         bond.recipients.indexOf(recipient) ?? index,
       )
       .sort((left, right) => left - right)[0];
-    const matchedAttachments = attachment.matches.filter(({ recipientAddress }) =>
-      samePaymentAddress(recipientAddress, minterAddress),
-    );
+    const matchedAttachments =
+      attachment.matchesByAddress.get(paymentAddressKey(minterAddress)) ?? [];
     const nativeQ16Attachment =
       ledger?.workTokenState?.amountStorageModel ===
         WORK_SUBATOM_PROJECTION_MODEL;
@@ -33430,7 +33551,10 @@ function bondAttachedWorkValueDetails(
         bondAttachedAmountSubatoms ||
       !storedFrozenValueQ8 ||
       exactFrozenValueQ8 === null ||
-      BigInt(storedFrozenValueQ8) !== exactFrozenValueQ8
+      // Each mint rounds its own recipient's WORK down once.
+      BigInt(storedFrozenValueQ8) > exactFrozenValueQ8 ||
+      BigInt(storedFrozenValueQ8) + BigInt(issuance.confirmedMints) <=
+        exactFrozenValueQ8
     ) {
       attachedWorkUnvaluedActions += Math.max(
         1,
@@ -33438,7 +33562,7 @@ function bondAttachedWorkValueDetails(
       );
       continue;
     }
-    const frozenValueQ8 = exactFrozenValueQ8;
+    const frozenValueQ8 = BigInt(storedFrozenValueQ8);
     const liveValueQ8 = frozenValueQ8;
     attachedWorkActions += attachment.matches.length;
     attachedWorkAmountSubatoms += bondAttachedAmountSubatoms;
@@ -34541,7 +34665,11 @@ function tokenActivityItemsFromStateForCanonicalLedger(
 }
 
 function addActivityAddress(addresses, address, network) {
-  if (typeof address === "string" && isValidBitcoinAddress(address, network)) {
+  if (
+    typeof address === "string" &&
+    !addresses.has(address) &&
+    isValidBitcoinAddress(address, network)
+  ) {
     addresses.add(address);
   }
 }
@@ -35577,7 +35705,7 @@ function idRegistryStateFromTransactions(
   const initialConfirmedState = options.initialConfirmedState
     ? normalizeWorkAmoV5RawIdState(options.initialConfirmedState)
     : { listings: [], records: [] };
-  const registryPaymentOutputsByTxid = new Map();
+  const registryClaimsByTxid = new Map();
   const events = txs.flatMap((tx) => {
     const vin = Array.isArray(tx.vin) ? tx.vin : [];
     const vout = Array.isArray(tx.vout) ? tx.vout : [];
@@ -35591,11 +35719,13 @@ function idRegistryStateFromTransactions(
       vout,
       protocolPrefix,
     );
-    const registryPaymentOutputs = paymentOutputsBeforeVout(
-      vout,
-      paymentCutoffVout,
-    ).filter((output) => output.address === registryAddress);
-    registryPaymentOutputsByTxid.set(txid, registryPaymentOutputs);
+    registryClaimsByTxid.set(
+      txid,
+      workAmoV5PaymentClaims(
+        paymentOutputsBeforeVout(vout, paymentCutoffVout),
+        { address: registryAddress, role: registryRole },
+      ),
+    );
 
     const eventRecords = vout.flatMap((output, protocolVout) => {
       const candidate = canonicalProtocolCandidateFromOutput(output);
@@ -35629,6 +35759,9 @@ function idRegistryStateFromTransactions(
     }
 
     const blockTime = tokenTransactionTime(tx);
+    // A transaction can hold thousands of records: its own facts are read once.
+    const eventDataBytes = proofProtocolDataBytesForVout(vout);
+    const eventInputAddresses = inputAddresses(vin);
     const eventSpentOutpoints = spentOutpoints(vin);
     // Preserve the historical resolver cutoff at the first registry carrier,
     // including a malformed earlier carrier. The actual accepted record vout
@@ -35657,9 +35790,9 @@ function idRegistryStateFromTransactions(
       blockIndex: transactionBlockIndex(tx),
       confirmed: transactionConfirmed(tx),
       createdAt: new Date(blockTime).toISOString(),
-      dataBytes: proofProtocolDataBytesForVout(vout),
+      dataBytes: eventDataBytes,
       dropped: false,
-      inputAddresses: inputAddresses(vin),
+      inputAddresses: eventInputAddresses,
       network,
       paymentOutputs: eventPaymentOutputs,
       payload: protocolMessage,
@@ -35825,33 +35958,15 @@ function idRegistryStateFromTransactions(
   );
   const confirmedSales = [];
   const acceptedActivityEvents = [];
-  const claimedRegistryPaymentVoutsByTxid = new Map();
 
   function claimRegistryPayment(event) {
-    const txid = transactionTxid(event);
-    const assignment = assignWorkAmoV5EconomicOutputs(
-      registryPaymentOutputsByTxid.get(txid) ?? [],
-      [{
-        address: registryAddress,
-        candidateVouts: [],
-        claimAll: false,
-        requireBeforeProtocol: true,
-        requiredSats: String(idEventMinimumPaymentSats(event.kind)),
-        role: registryRole,
-      }],
-      {
-        claimedVouts: claimedRegistryPaymentVoutsByTxid.get(txid) ?? [],
+    const claim = registryClaimsByTxid.get(transactionTxid(event));
+    return Boolean(
+      claim?.({
         protocolVout: event.protocolVout,
-      },
+        requiredSats: idEventMinimumPaymentSats(event.kind),
+      }),
     );
-    if (!assignment || assignment.economicOutputs.length === 0) {
-      return false;
-    }
-    claimedRegistryPaymentVoutsByTxid.set(
-      txid,
-      assignment.claimedVouts,
-    );
-    return true;
   }
 
   function invalidateListingsForId(id) {
@@ -37266,24 +37381,40 @@ async function registryPayload(network) {
 }
 
 
+// What all records of one transaction share, read once for all of them. More
+// than one record of a family is refused by its count alone, so such records
+// name no inputs and outputs: their size grows with their number and not with
+// its square.
+const dnsTransactionFacts = new WeakMap();
+function dnsTransactionFact(transaction, name, read) {
+  const facts = dnsTransactionFacts.get(transaction) ?? new Map();
+  dnsTransactionFacts.set(transaction, facts);
+  if (!facts.has(name)) facts.set(name, read());
+  return facts.get(name);
+}
+
 function dnsSubdomainEnvelope(record, transaction) {
   const txid = transactionTxid(transaction);
   const confirmed = transactionConfirmed(transaction);
   const part = record.rawRecordParts?.[0];
+  const carriers = dnsTransactionFact(transaction, "subdomains", () =>
+    dnsSubdomainCandidates(canonicalRawProtocolRecordSetFromTransaction(transaction).records).length);
   return {
     payload: part?.decodeValid === true ? part.text : DNS_SUBDOMAIN_PREFIX,
+    // Bytes that hold no text stay available for the exact comparison.
+    ...(part?.decodeValid === true ? {} : { rawPayloadHex: part?.payloadHex ?? "", decodeValid: false }),
     txid,
     blockHeight: confirmed ? transactionBlockHeight(transaction) : null,
     txIndex: confirmed ? transactionBlockIndex(transaction) : null,
     protocolVout: record.protocolVout,
     recordOrdinal: record.recordOrdinal,
-    subdomainCarrierCount: dnsSubdomainCandidates(canonicalRawProtocolRecordSetFromTransaction(transaction).records).length,
+    subdomainCarrierCount: carriers,
     // Unknown and coinbase inputs remain in place; filtering them would invent
     // complete owner authority from a partial input set.
-    inputAddresses: (transaction.vin ?? []).map(input =>
+    inputAddresses: carriers !== 1 ? [] : (transaction.vin ?? []).map(input =>
       input?.prevout?.scriptpubkey_address ?? null),
     hasCoinbaseInput: (transaction.vin ?? []).some(input => input?.is_coinbase === true || input?.coinbase !== undefined),
-    outputs: (transaction.vout ?? []).map((output, vout) => ({
+    outputs: carriers !== 1 ? [] : (transaction.vout ?? []).map((output, vout) => ({
       vout, address: output.scriptpubkey_address ?? null, valueSats: output.value,
     })),
   };
@@ -37340,6 +37471,8 @@ function dnsPageLinkEnvelope(record, transaction) {
   const txid = transactionTxid(transaction);
   const confirmed = transactionConfirmed(transaction);
   const part = record.rawRecordParts?.[0];
+  const carriers = dnsTransactionFact(transaction, "pages", () =>
+    dnsPageLinkCandidates(canonicalRawProtocolRecordSetFromTransaction(transaction).records).length);
   return {
     payload: part?.decodeValid === true ? part.text : DNS_PAGE_LINK_PREFIX,
     rawPayloadHex: part?.payloadHex ?? "", decodeValid: part?.decodeValid === true,
@@ -37348,13 +37481,13 @@ function dnsPageLinkEnvelope(record, transaction) {
     txIndex: confirmed ? transactionBlockIndex(transaction) : null,
     protocolVout: record.protocolVout,
     recordOrdinal: record.recordOrdinal,
-    pageLinkCarrierCount: dnsPageLinkCandidates(canonicalRawProtocolRecordSetFromTransaction(transaction).records).length,
+    pageLinkCarrierCount: carriers,
     // Unknown and coinbase inputs remain in place; filtering them would invent
     // complete owner authority from a partial input set.
-    inputAddresses: (transaction.vin ?? []).map(input =>
+    inputAddresses: carriers !== 1 ? [] : (transaction.vin ?? []).map(input =>
       input?.prevout?.scriptpubkey_address ?? null),
     hasCoinbaseInput: (transaction.vin ?? []).some(input => input?.is_coinbase === true || input?.coinbase !== undefined),
-    outputs: (transaction.vout ?? []).map((output, vout) => ({
+    outputs: carriers !== 1 ? [] : (transaction.vout ?? []).map((output, vout) => ({
       vout, address: output.scriptpubkey_address ?? null, valueSats: output.value,
     })),
   };
@@ -37407,18 +37540,20 @@ const discoverDnsPageLinks = createDnsPageLinkDiscovery({
   },
 });
 
-function dnsSubdomainPageLinkEnvelope(record, transaction) {
+function dnsSubdomainPageLinkEvidence(transaction) {
   // Only exact Core hydration can supply trusted spent-output scripts/values.
   // The child replay independently verifies executed owner signatures from raw
   // spend bytes; this envelope does not assert transaction authority.
   const rawTransactionHex = String(transaction?.hex ?? "").trim().toLowerCase();
   let rawTransaction;
   try { rawTransaction = bitcoin.Transaction.fromHex(rawTransactionHex); } catch {}
+  // A block's own payout spends no output: its record is refused by that input.
+  const coinbase = rawTransaction?.isCoinbase() === true && Boolean(transaction?.vin?.[0]?.coinbase);
   if (transaction?._powCanonicalRpcHydration !== true || !transactionHasCompleteCanonicalPrevouts(transaction) ||
       !/^(?:[0-9a-f]{2})+$/u.test(rawTransactionHex) || !rawTransaction ||
       rawTransaction.getId() !== transactionTxid(transaction) ||
       rawTransaction.ins.length !== transaction.vin.length || rawTransaction.outs.length !== transaction.vout.length ||
-      rawTransaction.ins.some((input, index) => {
+      !coinbase && rawTransaction.ins.some((input, index) => {
         const hydrated = transaction.vin[index];
         return Buffer.from(input.hash).reverse().toString("hex") !== hydrated.txid ||
           input.index !== hydrated.vout || (hydrated.sequence !== undefined && input.sequence !== hydrated.sequence) ||
@@ -37428,6 +37563,7 @@ function dnsSubdomainPageLinkEnvelope(record, transaction) {
         return Buffer.from(output.script).toString("hex") !== hydrated.scriptpubkey ||
           String(output.value) !== String(hydrated.value);
       })) throw new Error("DNS subdomain page-link raw transaction does not bind exact Core hydration.");
+  if (coinbase) return null;
   const prevouts = transaction.vin.map(input => {
     const scriptPubKeyHex = String(input.prevout?.scriptpubkey ?? "").toLowerCase();
     const value = input.prevout?.value;
@@ -37439,6 +37575,14 @@ function dnsSubdomainPageLinkEnvelope(record, transaction) {
     }
     return { txid: input.txid, vout: input.vout, scriptPubKeyHex, valueSats: String(value) };
   });
+  return { rawTransactionHex, prevouts };
+}
+
+function dnsSubdomainPageLinkEnvelope(record, transaction) {
+  const transactionEvidence = dnsTransactionFact(transaction, "childPageEvidence", () =>
+    dnsSubdomainPageLinkEvidence(transaction));
+  const carriers = dnsTransactionFact(transaction, "childPages", () =>
+    dnsSubdomainPageLinkCandidates(canonicalRawProtocolRecordSetFromTransaction(transaction).records).length);
   const prefixHex = Buffer.from(DNS_SUBDOMAIN_PAGE_LINK_PREFIX).toString("hex");
   const part = record.rawRecordParts?.find(part => String(part.payloadHex ?? "").startsWith(prefixHex));
   const confirmed = transactionConfirmed(transaction);
@@ -37448,11 +37592,11 @@ function dnsSubdomainPageLinkEnvelope(record, transaction) {
     txid: transactionTxid(transaction), blockHeight: confirmed ? transactionBlockHeight(transaction) : null,
     txIndex: confirmed ? transactionBlockIndex(transaction) : null,
     protocolVout: record.protocolVout, recordOrdinal: record.recordOrdinal,
-    subdomainPageLinkCarrierCount: dnsSubdomainPageLinkCandidates(canonicalRawProtocolRecordSetFromTransaction(transaction).records).length,
-    transactionEvidence: { rawTransactionHex, prevouts },
-    inputAddresses: (transaction.vin ?? []).map(input => input?.prevout?.scriptpubkey_address || null),
+    subdomainPageLinkCarrierCount: carriers,
+    ...(carriers === 1 && transactionEvidence ? { transactionEvidence } : {}),
+    inputAddresses: carriers !== 1 ? [] : (transaction.vin ?? []).map(input => input?.prevout?.scriptpubkey_address || null),
     hasCoinbaseInput: (transaction.vin ?? []).some(input => input?.is_coinbase === true || input?.coinbase !== undefined),
-    outputs: (transaction.vout ?? []).map((output, vout) => ({ vout, address: output.scriptpubkey_address || null, valueSats: output.value })),
+    outputs: carriers !== 1 ? [] : (transaction.vout ?? []).map((output, vout) => ({ vout, address: output.scriptpubkey_address || null, valueSats: output.value })),
   };
 }
 
@@ -37611,6 +37755,12 @@ async function dnsPayloadWithSubdomains(payload, state, checkpoint, network) {
   const replay = replayDnsSubdomains({ rootEvents, subdomainEvents: discovery.events,
     activationHeight, validateAddress: address => isValidBitcoinAddress(address, network) });
   const roots = new Map(replay.roots.map(root => [root.parent, root]));
+  // The replay keeps each record's place only. Its text, or its bytes when they
+  // hold no text, comes from the record itself, as for the page links.
+  const carriers = new Map(discovery.events.map(event => [`${event.txid}:${event.protocolVout}:${event.recordOrdinal}`,
+    { payload: event.payload, ...(event.decodeValid === false ? { rawPayloadHex: event.rawPayloadHex, decodeValid: false } : {}) }]));
+  const publicEvent = event => dnsSubdomainPublicEvent({ ...event,
+    ...carriers.get(`${event.txid}:${event.protocolVout}:${event.recordOrdinal}`) }, network, roots.get(event.record?.parent));
   const records = (payload.records ?? []).map(record => {
     const root = record.confirmed === true ? roots.get(record.id) : null;
     return root ? { ...record, ownershipEpoch: root.ownershipEpoch,
@@ -37622,8 +37772,8 @@ async function dnsPayloadWithSubdomains(payload, state, checkpoint, network) {
   }
   return { ...payload, records,
     subdomains: unavailableReason ? [] : replay.records.map(record => dnsSubdomainPublicRecord(record, network, roots.get(record.parent))),
-    subdomainEvents: unavailableReason ? [] : replay.history.map(event => dnsSubdomainPublicEvent(event, network, roots.get(event.record?.parent))),
-    subdomainPendingEvents: unavailableReason ? [] : replay.pendingEvents.map(event => dnsSubdomainPublicEvent(event, network, roots.get(event.record?.parent))),
+    subdomainEvents: unavailableReason ? [] : replay.history.map(publicEvent),
+    subdomainPendingEvents: unavailableReason ? [] : replay.pendingEvents.map(publicEvent),
     subdomainHistoricalRecords: unavailableReason ? [] : replay.historicalRecords.map(record => dnsSubdomainPublicRecord(record, network, roots.get(record.parent))),
     subdomainCoverage: { ...discovery.coverage, complete: !unavailableReason && discovery.coverage.complete === true },
     subdomainAdmission: { ...baseAdmission, ready: !unavailableReason,
@@ -37923,12 +38073,12 @@ async function logPayloadWithDnsSubdomainAuthority(payload, network, options = {
   }
 }
 
-function notificationBoostQualification(candidates, registryItems, closures, network) {
+function notificationBoostQualification(candidates, registryItems, closures, network, history = candidates) {
   // Owner-independent registry fees are checked before a transfer can affect
   // any social payment. Rejected attempts get an observation-only marker: it
   // records the target owner at that position without creating an asset.
   const mutationKinds = new Set(["boost-hide", "boost-transfer", "boost-list", "boost-seal", "boost-delist", "boost-buy"]);
-  let accepted = qualifyBoostPaidActions(candidates, registryItems).accepted;
+  let accepted = qualifyBoostPaidActions(candidates, registryItems, new Map(), history).accepted;
   const feeAdmittedMutations = new Set(accepted.filter(item => mutationKinds.has(item.kind)).map(item => String(item.eventId)));
   const signatures = new Set();
   for (let pass = 0; pass < 16; pass += 1) {
@@ -37945,7 +38095,7 @@ function notificationBoostQualification(candidates, registryItems, closures, net
         protocolVout: item.protocolVout, recordOrdinal: item.recordOrdinal, createdAt: item.createdAt, targetTxid }] : [];
     });
     const ownership = boostOwnershipState(timeline, closures, network);
-    const result = qualifyBoostPaidActions(candidates, registryItems, ownership.actionOwners);
+    const result = qualifyBoostPaidActions(candidates, registryItems, ownership.actionOwners, history);
     result.accepted = result.accepted.filter(item => {
       if (item.confirmed !== true || !mutationKinds.has(item.kind) || ownership.appliedMutationIds.has(String(item.eventId))) return true;
       result.rejected.push({ eventId: item.eventId, txid: item.txid, applied: false, reason: "boost-asset-mutation-not-applied" });
@@ -37968,7 +38118,7 @@ async function notificationBoostProjection(network, checkpoint) {
   const registry = boostNeedsRegistryHistory(candidates)
     ? await readBoostRegistryHistory(network, proofIndexEventHistoryPayload, boostHistory) : null;
   const closures = await verifiedBoostTicketClosures(candidates, item => boostCanonicalMarketTransaction(network, item));
-  const { ownership, result } = notificationBoostQualification(candidates, registry?.items ?? [], closures, network);
+  const { ownership, result } = notificationBoostQualification(candidates, registry?.items ?? [], closures, network, boostHistory.items);
   const authority = new Map([
     ...result.accepted.map(item => [String(item.eventId), { ready: true, valid: true,
       ...(ownership.appliedMutationIds.has(String(item.eventId)) ? { applied: true } : {}),
@@ -39039,6 +39189,65 @@ const TOKEN_SUMMARY_INVALID_EVENT_PREVIEW_KEYS = [
   "validationMode",
 ];
 
+// The summary has a fixed size limit, and its rows are only previews: the pages
+// hold every recipient, payment and input of a transaction. A row that would be
+// larger than this names the first of them and the start of a long text. All
+// its rows together then stay below that limit, whatever the records hold.
+const SUMMARY_PREVIEW_MAX_BYTES = 64 * 1024;
+const SUMMARY_MARKET_PREVIEW_MAX_BYTES = 16 * 1024;
+const SUMMARY_LABEL_MAX_BYTES = 1_024;
+// The browsing book copies the whole summary and allows 24 levels in all. No
+// field of a record nests half as deep.
+const SUMMARY_PREVIEW_MAX_DEPTH = 16;
+
+// The same value, or a copy that has null where it nests deeper.
+function summaryPreviewLevels(value, levels = SUMMARY_PREVIEW_MAX_DEPTH) {
+  if (!value || typeof value !== "object") {
+    return value;
+  }
+  if (levels === 0) {
+    return null;
+  }
+  const entries = Object.entries(value).map(([key, item]) => [
+    key,
+    summaryPreviewLevels(item, levels - 1),
+  ]);
+  if (entries.every(([key, item]) => item === value[key])) {
+    return value;
+  }
+  return Array.isArray(value)
+    ? entries.map(([, item]) => item)
+    : Object.fromEntries(entries);
+}
+
+function summaryPreviewValue(source, maxBytes = SUMMARY_PREVIEW_MAX_BYTES) {
+  const value = summaryPreviewLevels(source);
+  const bytes = (item) => Buffer.byteLength(JSON.stringify(item) ?? "", "utf8");
+  if (bytes(value) <= maxBytes) {
+    return value;
+  }
+  if (typeof value === "string") {
+    return `${workAmoV5WholeText(value.slice(0, maxBytes / 8))}…`;
+  }
+  if (maxBytes < 64) {
+    return null;
+  }
+  const isList = Array.isArray(value);
+  const entries = Object.entries(isList ? value.slice(0, 100) : value).map(
+    ([key, item]) => [key, summaryPreviewValue(item, maxBytes / 8)],
+  );
+  // Short fields come first, so that no long one takes their room.
+  const sizes = entries.map((entry) => [entry[0], bytes(entry)]);
+  let room = maxBytes;
+  const kept = new Set(
+    (isList ? sizes : sizes.sort(([, left], [, right]) => left - right))
+      .filter(([, size]) => (room -= size) >= 0)
+      .map(([key]) => key),
+  );
+  const shown = entries.filter(([key]) => kept.has(key));
+  return isList ? shown.map(([, item]) => item) : Object.fromEntries(shown);
+}
+
 function tokenSummaryPreviewRecord(record, keys) {
   if (!record || typeof record !== "object" || Array.isArray(record)) {
     return record;
@@ -39049,7 +39258,7 @@ function tokenSummaryPreviewRecord(record, keys) {
       preview[key] = record[key];
     }
   }
-  return preview;
+  return summaryPreviewValue(preview, SUMMARY_MARKET_PREVIEW_MAX_BYTES);
 }
 
 function tokenSummaryMarketPreviewRecord(
@@ -47363,6 +47572,7 @@ const CANONICAL_SUMMARY_ITEM_OMITTED_KEYS = new Set([
   "actionAuthorization",
   "listing",
   "listingAuthorization",
+  "mailEnvelope",
   "parsed",
   "payload",
   "rawPayload",
@@ -47376,9 +47586,11 @@ function canonicalSummaryItemPreview(record) {
   if (!record || typeof record !== "object" || Array.isArray(record)) {
     return record;
   }
-  return Object.fromEntries(
-    Object.entries(record).filter(
-      ([key]) => !CANONICAL_SUMMARY_ITEM_OMITTED_KEYS.has(key),
+  return summaryPreviewValue(
+    Object.fromEntries(
+      Object.entries(record).filter(
+        ([key]) => !CANONICAL_SUMMARY_ITEM_OMITTED_KEYS.has(key),
+      ),
     ),
   );
 }
@@ -48809,6 +49021,9 @@ function growthDeltaForProofIndexEvents(events) {
   for (const event of Array.isArray(events) ? events : []) {
     const kind = String(event?.kind ?? "");
     if (BOOST_EVENT_KINDS.has(kind)) {
+      continue;
+    }
+    if (kind.startsWith("dns-subdomain-")) {
       continue;
     }
     if (
@@ -51807,7 +52022,11 @@ function growthSummaryPayloadFromLedger(ledger) {
     tokenMints,
     tokenTransfers,
     tokenSales,
-  ).slice(0, SUMMARY_ACTIVITY_LIMIT);
+  )
+    .slice(0, SUMMARY_ACTIVITY_LIMIT)
+    .map((event) =>
+      summaryPreviewValue(event, SUMMARY_MARKET_PREVIEW_MAX_BYTES),
+    );
   const confirmedTokenSales = tokenSales.filter((sale) => sale.confirmed).length;
 
   return {
@@ -55008,7 +55227,7 @@ async function buildIndexedCanonicalLedgerPayload(
         "Rejected " + label + ": exact replay WORK table projection is not conserved.",
       );
     }
-    const historicalNonWorkHolders = [];
+    let historicalNonWorkHolders = [];
     for (const token of Array.isArray(tokenState?.tokens)
       ? tokenState.tokens
       : []) {
@@ -55025,8 +55244,8 @@ async function buildIndexedCanonicalLedgerPayload(
           "Rejected " + label + ": bounded non-WORK token balances are not conserved.",
         );
       }
-      historicalNonWorkHolders.push(
-        ...(Array.isArray(scoped.holders) ? scoped.holders : []),
+      historicalNonWorkHolders = historicalNonWorkHolders.concat(
+        Array.isArray(scoped.holders) ? scoped.holders : [],
       );
     }
     tokenState = {
@@ -58472,6 +58691,7 @@ async function projectedBoostFeedPayload(network, searchParams, fresh = false) {
     rawSourceItems,
     registryHistory?.items ?? [],
     rawOwnership.actionOwners,
+    indexedPayload.items,
   );
   const needsIdentities = Boolean(detail || connections) || boostHasIdentityClaims(qualification.accepted) ||
     (profile && !(boostLooksLikeAddress(profile) && isValidBitcoinAddress(profile, network)));
@@ -63071,6 +63291,14 @@ function btcUsdResponseMetadata(quote) {
 }
 
 function isBrowserActivityItem(item) {
+  // The block replay already decided the class of a mail it accepted.
+  if (
+    item._workAmoV5ReplayBound === true &&
+    item.protocol === "pwm1" &&
+    item.classification?.contributionField
+  ) {
+    return item.classification.contributionField === "browserFlowSats";
+  }
   if (item.kind === "file" && powcatPointerFromAttachment(item.attachment)) return false;
   const tags = Array.isArray(item.tags) ? item.tags : [];
   const searchText = [
@@ -63127,7 +63355,18 @@ function marketplaceMutationPaymentSats(item) {
       return sats;
     }
   }
-  return 0;
+  return unnamedCreditSealPaymentSats(item);
+}
+
+// A credit Seal pays its own 546 proofs. Older rows from the V5 rules on do not
+// name them when the List was bought or delisted in the same block.
+function unnamedCreditSealPaymentSats(item) {
+  return item?.kind === "token-listing-sealed" &&
+    item?.confirmed !== false &&
+    item?.valid !== false &&
+    Number(item?.blockHeight) >= WORK_AMO_V5_ACTIVATION_HEIGHT
+    ? TOKEN_MIN_MUTATION_PRICE_SATS
+    : 0;
 }
 
 function marketplaceMutationPaymentSatsBigInt(item) {
@@ -63141,7 +63380,7 @@ function marketplaceMutationPaymentSatsBigInt(item) {
       return sats;
     }
   }
-  return 0n;
+  return BigInt(unnamedCreditSealPaymentSats(item));
 }
 
 function marketplaceMutationPaymentIdentity(item) {
@@ -63172,7 +63411,18 @@ function marketplaceMutationPaymentIdentity(item) {
   )
     .trim()
     .toLowerCase();
-  return `${family}:${txid}:${registryAddress}`;
+  const position = [item?.protocolVout, item?.recordOrdinal];
+  // From the V5 rules on, every ID and credit record pays an output of its own.
+  const paidByRecord =
+    family !== "dns" &&
+    Number(item?.blockHeight) >= WORK_AMO_V5_ACTIVATION_HEIGHT &&
+    position.every((value) => /^\d+$/u.test(String(value ?? "")));
+  return [
+    family,
+    txid,
+    ...(paidByRecord ? position : []),
+    registryAddress,
+  ].join(":");
 }
 
 function uniqueMarketplaceMutationActivity(
@@ -63266,6 +63516,8 @@ function activityKindHasDedicatedGrowthBucket(item) {
   return (
     BOOST_EVENT_KINDS.has(item.kind) ||
     DNS_REGISTRY_ACTIVITY_KINDS.has(item.kind) ||
+    // A subdomain action pays its own author and adds no network value.
+    String(item.kind).startsWith("dns-subdomain-") ||
     MARKETPLACE_MUTATION_KINDS.has(item.kind) ||
     item.kind === "mail" ||
     item.kind === "reply" ||
@@ -65520,15 +65772,15 @@ function growthActualBaseNetworkValueEvents(
         addEvent(item, "dnsRegistrations", 1);
       }
       addEvent(item, "dnsRegistryFlowSats", sats);
-    } else if (
-      DNS_MARKETPLACE_MUTATION_KINDS.has(item.kind) &&
-      countedMarketplaceMutationActivity.has(item)
-    ) {
-      addEvent(
-        item,
-        "dnsMarketplaceFeeSats",
-        marketplaceMutationPaymentSatsBigInt(item),
-      );
+    } else if (DNS_MARKETPLACE_MUTATION_KINDS.has(item.kind)) {
+      if (countedMarketplaceMutationActivity.has(item)) {
+        addEvent(
+          item,
+          "dnsMarketplaceFeeSats",
+          marketplaceMutationPaymentSatsBigInt(item),
+        );
+      }
+      // One transaction's payments count once, but every sale has its price.
       if (item.kind === "dns-buy") {
         addEvent(
           item,
@@ -66346,7 +66598,7 @@ function growthActualValuePoints(
   for (const { createdMs, label } of compactGrowthEventTimes(eventTimes)) {
     const valueSats = totalSatsAt(createdMs);
     points.push({
-      label,
+      label: summaryPreviewValue(label, SUMMARY_LABEL_MAX_BYTES),
       sats: valueSats,
       usd: growthSatsToUsdAtYears(
         valueSats,
@@ -67831,10 +68083,13 @@ async function mailPayloadWithIndexedEventOverlay(payload, address, network) {
     limit: String(Math.max(1, MAIL_INDEXED_EVENT_OVERLAY_LIMIT)),
     status: "confirmed",
   });
+  // No Mail is made from a credit transfer, and a WORK Mail batch stores one for
+  // every recipient.
   const eventPage = await readCompleteEventHistoryPages(
     network,
     searchParams,
-    proofIndexEventHistoryPayload,
+    (pageNetwork, pageParams) => proofIndexEventHistoryPayload(
+      pageNetwork, pageParams, { withoutCreditTransfers: true }),
     {
       maxPages: 1_000,
       pageSize: Math.max(1, Math.min(500, MAIL_INDEXED_EVENT_OVERLAY_LIMIT)),
@@ -68053,7 +68308,12 @@ async function indexedMailPayload(address, network) {
 
   try {
     const payload = await payloadWithFallbackAfterMs(
-      proofIndexAddressMailPayload(network, address),
+      withPrivatePhaseTimings(
+        () => proofIndexAddressMailPayload(network, address, {
+          timeoutMs: MAIL_INDEXED_LOOKUP_WAIT_MS,
+        }),
+        () => {},
+      ),
       null,
       MAIL_INDEXED_LOOKUP_WAIT_MS,
     );
@@ -69160,6 +69420,11 @@ const INTERNAL_VERIFIER_STATE_TTL_MS = Math.max(
   1_000,
   Number(process.env.POW_INTERNAL_VERIFIER_STATE_TTL_MS ?? 10_000),
 );
+// One exact block and its replay serve every transaction of that block.
+const INTERNAL_VERIFIER_BLOCK_STATE_TTL_MS = Math.max(
+  INTERNAL_VERIFIER_STATE_TTL_MS,
+  5 * 60_000,
+);
 const INTERNAL_VERIFIER_TOKEN = String(
   process.env.POW_INTERNAL_VERIFIER_TOKEN ?? "",
 ).trim();
@@ -69193,7 +69458,8 @@ function pruneInternalVerifierStateCache(activeBlockHeight = 0) {
   while (INTERNAL_VERIFIER_STATE_CACHE.size >= 16) {
     const settledEntries = [...INTERNAL_VERIFIER_STATE_CACHE].filter(
       ([key, entry]) =>
-        entry?.settled && !key.startsWith("canonical-context:"),
+        entry?.settled && !key.startsWith("canonical-context:") &&
+        !key.startsWith("work-amo-v5-block:"),
     );
     // Shared pending replay state is expensive to hydrate and is reused across
     // many mempool txids. Prefer evicting one-shot confirmed/per-tx states so a
@@ -69233,7 +69499,10 @@ async function cachedInternalVerifierState(key, loader) {
         !value.snapshot;
       entry.expiresAt = exactInceptionSnapshotUnavailable
         ? 0
-        : Date.now() + INTERNAL_VERIFIER_STATE_TTL_MS;
+        : key.startsWith("canonical-context:") ||
+            key.startsWith("work-amo-v5-block:")
+          ? Date.now() + INTERNAL_VERIFIER_BLOCK_STATE_TTL_MS
+          : Date.now() + INTERNAL_VERIFIER_STATE_TTL_MS;
       entry.settled = true;
       return value;
     });
@@ -69682,10 +69951,15 @@ async function canonicalTokenListingScopeEvidenceFromCore(
         };
   }
   const raw = transactionResponse.result;
+  if (!raw || typeof raw !== "object") {
+    // The answer was cut off. It says nothing about the List.
+    return {
+      reason: "canonical-listing-lookup-failed",
+      status: "unresolved",
+    };
+  }
   const blockHash = String(raw?.blockhash ?? "").trim().toLowerCase();
   if (
-    !raw ||
-    typeof raw !== "object" ||
     Number(raw?.confirmations ?? 0) <= 0 ||
     !/^[0-9a-f]{64}$/u.test(blockHash)
   ) {
@@ -69770,6 +70044,31 @@ async function canonicalTokenListingScopeEvidenceFromCore(
   };
 }
 
+// One answer per block and List: many records, also of several transactions,
+// can name the same List. Only a look-up that failed is asked again.
+const TOKEN_LISTING_SCOPE_EVIDENCE = new WeakMap();
+
+function tokenListingScopeEvidence(context, network, listingId) {
+  const known = TOKEN_LISTING_SCOPE_EVIDENCE.get(context) ?? new Map();
+  TOKEN_LISTING_SCOPE_EVIDENCE.set(context, known);
+  if (!known.has(listingId)) {
+    known.set(
+      listingId,
+      canonicalTokenListingScopeEvidenceFromCore(
+        context,
+        network,
+        listingId,
+      ).then((evidence) => {
+        if (evidence.status === "unresolved" && !evidence.tokenIds) {
+          known.delete(listingId);
+        }
+        return evidence;
+      }),
+    );
+  }
+  return known.get(listingId);
+}
+
 async function confirmedTokenVerifierScopeFromContext(
   context,
   network,
@@ -69826,6 +70125,10 @@ async function confirmedTokenVerifierScopeFromContext(
     };
   }
 
+  // From V5 on the block replay decides every record, and one transaction may
+  // name several credits. Before it, only one credit is unambiguous.
+  const severalCredits =
+    Number(context?.coverageHeight ?? 0) >= WORK_AMO_V5_ACTIVATION_HEIGHT;
   const tokenIds = new Set();
   let deterministicallyInvalidMessages = 0;
   let unresolvedMessages = 0;
@@ -69835,12 +70138,21 @@ async function confirmedTokenVerifierScopeFromContext(
       tokenIds.add(tokenId);
     }
   };
+  const earlierListings = new Set(
+    parsedTargetMessages
+      .filter(({ kind }) => kind === "buy" || kind === "delist")
+      .map(({ listingId }) => String(listingId ?? "").trim().toLowerCase())
+      .filter((listingId) => !transactionsByTxid.has(listingId)),
+  );
+  await mapWithConcurrency([...earlierListings], 4, (listingId) =>
+    tokenListingScopeEvidence(context, network, listingId),
+  );
   for (const parsed of parsedTargetMessages) {
     if (parsed.kind === "create") {
       addTokenId(normalizedTargetTxid);
       continue;
     }
-    if (parsed.kind === "mint" || parsed.kind === "send") {
+    if (["mint", "send", "batch", "mail-batch"].includes(parsed.kind)) {
       addTokenId(parsed.tokenId);
       continue;
     }
@@ -69854,11 +70166,15 @@ async function confirmedTokenVerifierScopeFromContext(
     const listingId = String(parsed.listingId ?? "").trim().toLowerCase();
     const listingTransaction = transactionsByTxid.get(listingId);
     if (!listingTransaction) {
-      const evidence = await canonicalTokenListingScopeEvidenceFromCore(
+      const evidence = await tokenListingScopeEvidence(
         context,
         network,
         listingId,
       );
+      if (severalCredits && evidence.tokenIds) {
+        evidence.tokenIds.forEach(addTokenId);
+        continue;
+      }
       if (evidence.status === "unresolved") {
         return evidence;
       }
@@ -69881,11 +70197,14 @@ async function confirmedTokenVerifierScopeFromContext(
       deterministicallyInvalidMessages += 1;
       continue;
     }
-    if (listingTokenIds.size > 1) {
+    if (listingTokenIds.size > 1 && !severalCredits) {
       unresolvedMessages += 1;
       continue;
     }
-    addTokenId([...listingTokenIds][0]);
+    listingTokenIds.forEach(addTokenId);
+  }
+  if (severalCredits && tokenIds.size > 1) {
+    return { scopes: [...tokenIds].sort(), status: "resolved" };
   }
   if (unresolvedMessages > 0 || tokenIds.size > 1) {
     return {
@@ -72406,6 +72725,80 @@ async function workAmoV8ReplayInputsForBlock(
   return value;
 }
 
+// The database holds one block's replay in a value of at most 256 MiB. In a block
+// with more records than this, each fact is stored once: the records that a
+// governed record derives stand in its own list only, and a trace leaves out the
+// parts that the replay record at its position holds as well. The records whose
+// payment is looked up by its trace, a valid pwt1 record or the only one of its
+// transaction, always keep them.
+// Keep the stored descriptor of eight full WORK batches (one parent and
+// 256 recipients each) byte-for-byte reproducible on replay.
+const WORK_AMO_V5_FULL_REPLAY_RECORDS_MAX = 2_056;
+// The full form also repeats the Mail envelope of a WORK mail five times for every
+// recipient. When that and the closing states take more JSON than this, the block
+// is stored in the short form as well, and a batch record holds its envelope once.
+// The database's own form of such JSON is about a quarter larger.
+const WORK_AMO_V5_FULL_REPLAY_JSON_MAX = 160_000_000;
+
+function workMailEnvelopesFillReplay(records, closingStates) {
+  const repeated = records.reduce((sum, { derived, output }) =>
+    output?.transferVersion === "mailbatch1" && derived.length > 0
+      ? sum + 5 * derived.length * JSON.stringify(output.mailEnvelope).length
+      : sum, 0);
+  return repeated > WORK_AMO_V5_FULL_REPLAY_JSON_MAX / 20 &&
+    closingStates.reduce((sum, state) => sum + JSON.stringify(state).length, repeated) >
+      WORK_AMO_V5_FULL_REPLAY_JSON_MAX;
+}
+
+function storedWorkAmoV5ReplayRecords(records, envelopesOnce = false) {
+  if (!envelopesOnce && records.length <= WORK_AMO_V5_FULL_REPLAY_RECORDS_MAX) return records;
+  return records.filter(({ rawCandidate }) => rawCandidate).map((record) => {
+    if (envelopesOnce && record.protocol === "pwt1") return withoutRecipientEnvelopes(record);
+    if (record.protocol !== "pwm1" || record.derived.length === 0) return record;
+    const { derived, ...projection } = record.output.projection;
+    return { ...record, output: { ...record.output, projection } };
+  });
+}
+
+function storedWorkAmoV5Traces(traces, records, envelopesOnce = false) {
+  if (!envelopesOnce && records.length <= WORK_AMO_V5_FULL_REPLAY_RECORDS_MAX) return traces;
+  const governedRecords = records.filter(({ rawCandidate }) => rawCandidate);
+  const pwtRecords = new Map();
+  for (const { protocol, txid } of governedRecords) {
+    if (protocol === "pwt1") pwtRecords.set(txid, (pwtRecords.get(txid) ?? 0) + 1);
+  }
+  let index = 0;
+  return traces.map((trace) => {
+    if (trace.kind !== "protocol-record") return trace;
+    const { outcome, protocol, txid } = governedRecords[index];
+    index += 1;
+    if (protocol === "pwt1" && (outcome.valid || pwtRecords.get(txid) === 1)) {
+      return envelopesOnce ? withoutRecipientEnvelopes(trace) : trace;
+    }
+    const { output, rawWitness, stateDelta, ...rest } = trace;
+    return rest;
+  });
+}
+
+// Every later block carries the WORK history on. Each recipient row of a WORK mail
+// repeats the Mail envelope that its batch row holds, so the stored history leaves
+// it out there.
+function storedWorkAmoV5WorkProjection(projection) {
+  const batchKey = ({ protocolVout, txid }) => `${txid}:${protocolVout}`;
+  const envelopes = new Map((projection.transferBatches ?? []).map((batch) => [batchKey(batch), batch.mailEnvelope]));
+  if (envelopes.size === 0) return projection;
+  return {
+    ...projection,
+    transfers: projection.transfers.map((transfer) => {
+      if (!transfer.mailEnvelope || !isDeepStrictEqual(transfer.mailEnvelope, envelopes.get(batchKey(transfer)))) {
+        return transfer;
+      }
+      const { mailEnvelope, ...recipient } = transfer;
+      return recipient;
+    }),
+  };
+}
+
 async function completeWorkAmoV5BlockProjection(
   context,
   network,
@@ -72650,78 +73043,19 @@ async function completeWorkAmoV5BlockProjection(
       txid: record.txid,
     };
   });
-  const derivedReplayRecords = rawReplayRecords.flatMap((parent) =>
-    (Array.isArray(parent.derived) ? parent.derived : []).map(
-      (derived) => {
-        const derivedProtocol = [
-          "pwid1",
-          "pwt1",
-        ].includes(derived.protocol)
-          ? derived.protocol
-          : "pwt1";
-        const projection = {
-          ...derived,
-          derived: true,
-          kind: derived.kind,
-          position: derived.projectionPosition,
-          protocol: derivedProtocol,
-          reasonCode: "",
-          txid: parent.txid,
-          valid: true,
-        };
-        return {
-          chargesTransactionFee: false,
-          derived: true,
-          outcome: {
-            kind: workAmoV5ConsensusEventKind(
-              derivedProtocol,
-              true,
-            ),
-            reasonCode: "",
-            semanticKind: derived.kind,
-            valid: true,
-          },
-          output: {
-            projection,
-          },
-          parentPosition: parent.position,
-          position: derived.projectionPosition,
-          protocol: derivedProtocol,
-          rawCandidate: false,
-          rawWitness: {
-            descriptor: derived,
-            model: "canonical-work-amo-v5-derived-child-v1",
-            parentPosition: parent.position,
-            parentProtocol: parent.protocol,
-          },
-          parentTransitionChainCommitmentAfter:
-            derived.parentTransitionChainCommitmentAfter,
-          stateDelta: {
-            baseContributions: [],
-            creditFixedQ8: "0",
-            creditFixedSats: "0",
-            economicOutputs: [],
-          },
-          transactionMinerFeeSats:
-            parent.transactionMinerFeeSats,
-          transactionProtocolRecordCount:
-            parent.transactionProtocolRecordCount,
-          txid: parent.txid,
-        };
-      },
-    ),
+  const replayRecords =
+    workAmoV5ReplayRecordsWithDerived(rawReplayRecords);
+  const workProjection = projectWorkAmoV5RawEvents(
+    opening.workProjection ?? opening.workState,
+    replay.events,
+    replay.workState,
   );
-  const replayRecords = [
-    ...rawReplayRecords,
-    ...derivedReplayRecords,
-  ].sort((left, right) =>
-    compareCanonicalProtocolPositionForAmo(
-      left.position,
-      right.position,
-    ),
-  );
+  const closingWorkProjection = storedWorkAmoV5WorkProjection(workProjection);
+  const envelopesOnce = workMailEnvelopesFillReplay(rawReplayRecords,
+    [replay.genericState, replay.idState, replay.workState, closingWorkProjection]);
+  const storedReplayRecords = storedWorkAmoV5ReplayRecords(replayRecords, envelopesOnce);
   const replayDescriptorCommitment =
-    workAmoV5CanonicalPayloadCommitment(replayRecords);
+    workAmoV5CanonicalPayloadCommitment(storedReplayRecords);
   const eventSetCommitment = workAmoV5EventSetCommitment(
     replayRecords.map((record) => ({
       kind: record.outcome.kind,
@@ -72783,11 +73117,6 @@ async function completeWorkAmoV5BlockProjection(
       });
     }
   }
-  const closingWorkProjection = projectWorkAmoV5RawEvents(
-    opening.workProjection ?? opening.workState,
-    replay.events,
-    replay.workState,
-  );
   const openingStateCommitment =
     workAmoV5CanonicalStateCommitment(opening.state);
   const transition = {
@@ -72824,7 +73153,7 @@ async function completeWorkAmoV5BlockProjection(
     protocolRecordCount: replay.protocolRecordCount,
     rawProtocolCandidateCount: replay.rawProtocolCandidateCount,
     replayDescriptorCommitment,
-    replayRecords,
+    replayRecords: storedReplayRecords,
     ...(replay.expandedLiquidity ? { expandedLiquidity: replay.expandedLiquidity } : {}),
     ...(workBatchV1 ? { workBatchV1: replay.workBatchV1 } : {}),
     ...(workMailBatchV1 ? { workMailBatchV1: replay.workMailBatchV1 } : {}),
@@ -72866,16 +73195,17 @@ async function completeWorkAmoV5BlockProjection(
           seedWorkProjection: opening.workProjection,
         }
       : {}),
-    traces,
+    traces: storedWorkAmoV5Traces(traces, replayRecords, envelopesOnce),
     transitionChainCommitment: replay.transitionChainCommitment,
     transitionChainModel: replay.transitionChainModel,
     transactionCount: replay.transactionCount,
   };
   return {
     closingState: replay.economicState,
+    replayRecords,
     transition,
     workState: {
-      ...closingWorkProjection,
+      ...workProjection,
       workAmoV5BlockTransition: transition,
     },
   };
@@ -73005,11 +73335,18 @@ function workAmoV5GenericVerifierStateFromProjection(
   projection,
   scope,
 ) {
-  const transition = projection?.transition ?? {};
+  const transition = {
+    ...projection?.transition,
+    replayRecords:
+      projection?.replayRecords ?? projection?.transition?.replayRecords,
+  };
   const closing = transition.closingGenericTokenState ?? {};
-  const normalizedScope = String(scope ?? "").trim().toLowerCase();
+  // One credit, or a list of them.
+  const scopes = new Set(
+    [scope].flat().map((tokenId) => String(tokenId ?? "").trim().toLowerCase()),
+  );
   const tokenMatches = (tokenId) =>
-    String(tokenId ?? "").trim().toLowerCase() === normalizedScope;
+    scopes.has(String(tokenId ?? "").trim().toLowerCase());
   const tokens = (Array.isArray(closing.tokens)
     ? closing.tokens
     : []
@@ -73041,7 +73378,7 @@ function workAmoV5GenericVerifierStateFromProjection(
       ...listing,
       amount: listing.amount,
       confirmed: true,
-      tokenId: normalizedScope,
+      tokenId: String(listing.tokenId).trim().toLowerCase(),
       txid: listing.listingId,
     }));
   const state = {
@@ -73052,6 +73389,7 @@ function workAmoV5GenericVerifierStateFromProjection(
     invalidEvents: [],
     listings,
     mints: [],
+    otherSeals: [],
     sales: [],
     tokens,
     transfers: [],
@@ -73104,7 +73442,7 @@ function workAmoV5GenericVerifierStateFromProjection(
         attemptedKind: parsed.kind ?? event.kind,
         kind: "token-event-invalid",
         reasonCode: record?.outcome?.reasonCode,
-        tokenId: normalizedScope,
+        tokenId: eventTokenId,
       });
       continue;
     }
@@ -73114,10 +73452,11 @@ function workAmoV5GenericVerifierStateFromProjection(
         ...base,
         confirmedSupply:
           event.definition?.confirmedSupplyAtoms ?? "0",
-        tokenId: normalizedScope,
+        creationFeeSats: TOKEN_CREATION_PRICE_SATS,
+        tokenId: eventTokenId,
       };
       const index = state.tokens.findIndex(
-        (token) => token.tokenId === normalizedScope,
+        (token) => token.tokenId === eventTokenId,
       );
       if (index < 0) {
         state.tokens.push(definition);
@@ -73132,7 +73471,7 @@ function workAmoV5GenericVerifierStateFromProjection(
         ...base,
         amount: event.amount,
         minterAddress: event.recipientAddress,
-        tokenId: normalizedScope,
+        tokenId: eventTokenId,
       });
     } else if (event.kind === "token-transfer") {
       state.transfers.push({
@@ -73140,14 +73479,14 @@ function workAmoV5GenericVerifierStateFromProjection(
         amount: event.amount,
         recipientAddress: event.recipientAddress,
         senderAddress: event.senderAddress,
-        tokenId: normalizedScope,
+        tokenId: eventTokenId,
       });
     } else if (event.kind === "token-listing") {
       const listing = {
         ...event.listing,
         ...base,
         amount: event.listing?.amount,
-        tokenId: normalizedScope,
+        tokenId: eventTokenId,
       };
       listingById.set(
         String(listing.listingId ?? "").trim().toLowerCase(),
@@ -73158,25 +73497,37 @@ function workAmoV5GenericVerifierStateFromProjection(
         event.listing?.listingId ?? parsed.listingId ?? "",
       ).toLowerCase();
       const listing = listingById.get(listingId);
-      if (listing) {
-        Object.assign(listing, {
-          saleAuthorization:
-            event.listing?.saleAuthorization ??
-            listing.saleAuthorization,
-          sealBlockHeight: base.blockHeight,
-          sealBlockIndex: base.blockIndex,
-          sealConfirmed: true,
-          sealProtocolVout: base.protocolVout,
-          sealRecordOrdinal: base.recordOrdinal,
-          sealTxid: base.txid,
+      const seal = {
+        saleAuthorization:
+          event.listing?.saleAuthorization ??
+          listing?.saleAuthorization,
+        sealBlockHeight: base.blockHeight,
+        sealBlockIndex: base.blockIndex,
+        sealConfirmed: true,
+        sealProtocolVout: base.protocolVout,
+        sealRecordOrdinal: base.recordOrdinal,
+        sealTxid: base.txid,
+      };
+      // A listing names its last Seal. An earlier one of this block, and one
+      // whose listing closed later in it, are answered from a copy.
+      if (!listing) {
+        state.otherSeals.push({
+          ...event.listing,
+          ...seal,
+          tokenId: eventTokenId,
         });
+      } else {
+        if (listing.sealTxid) {
+          state.otherSeals.push({ ...listing });
+        }
+        Object.assign(listing, seal);
       }
     } else if (event.kind === "token-sale") {
       state.sales.push({
         ...event.listing,
         ...base,
         buyerAddress: event.buyerAddress,
-        tokenId: normalizedScope,
+        tokenId: eventTokenId,
       });
     } else if (event.kind === "token-listing-closed") {
       state.closedListings.push({
@@ -73188,7 +73539,7 @@ function workAmoV5GenericVerifierStateFromProjection(
         closedProtocolVout: base.protocolVout,
         closedRecordOrdinal: base.recordOrdinal,
         closedTxid: base.txid,
-        tokenId: normalizedScope,
+        tokenId: eventTokenId,
       });
     }
   }
@@ -73252,6 +73603,43 @@ async function workAmoInceptionHMinusOneWitness(context, opening, network, accep
     expectedPreviousBlockHash: context.previousBlockHash});
 }
 
+// The block replay decides which outputs pay an accepted bond and which WORK
+// sends it attaches.
+function inceptionBondFromReplay(bond, record, replayRecords, vout) {
+  const recipients = record.output.recipients.map((recipient) => ({
+    address: recipient.address,
+    amountSats: Number(recipient.amountSats),
+    display: recipient.address,
+    vout: recipient.vout,
+  }));
+  const attachedVouts = new Set(
+    replayRecords
+      .filter(
+        (child) =>
+          child?.txid === record.txid &&
+          child.rawCandidate === false &&
+          child.output?.projection?.workSendPosition,
+      )
+      .map((child) => child.output.projection.workSendPosition.protocolVout),
+  );
+  const attachedCredits = declaredWorkCreditsFromVout(
+    vout,
+    recipients,
+    "livenet",
+    // The replay reads every field of a record without the spaces around it.
+    { trimFields: true },
+  ).filter((credit) => attachedVouts.has(credit.protocolVout));
+  return {
+    ...bond,
+    amountSats: recipients.reduce(
+      (total, recipient) => total + recipient.amountSats,
+      0,
+    ),
+    attachedCredits: attachedCredits.length > 0 ? attachedCredits : undefined,
+    recipients,
+  };
+}
+
 async function workAmoV5InceptionVerifierStateFromProjection(
   projection,
   context,
@@ -73261,7 +73649,11 @@ async function workAmoV5InceptionVerifierStateFromProjection(
     projection,
     INCB_TOKEN_ID,
   );
-  const transition = projection?.transition ?? {};
+  const transition = {
+    ...projection?.transition,
+    replayRecords:
+      projection?.replayRecords ?? projection?.transition?.replayRecords,
+  };
   const fail = (reason) => {
     const error = new Error(
       `The canonical post-V5 Inception mint projection is unavailable: ${reason}.`,
@@ -73274,7 +73666,7 @@ async function workAmoV5InceptionVerifierStateFromProjection(
     };
     throw error;
   };
-  const acceptedBondTxids = new Set(
+  const acceptedBondRecords = new Map(
     (Array.isArray(transition.replayRecords)
       ? transition.replayRecords
       : []
@@ -73285,23 +73677,32 @@ async function workAmoV5InceptionVerifierStateFromProjection(
         record?.outcome?.valid === true &&
         record?.output?.classification?.kind === INCEPTION_BOND_KIND
       )
-      .map((record) => String(record.txid ?? "").trim().toLowerCase()),
+      .map((record) => [
+        String(record.txid ?? "").trim().toLowerCase(),
+        record,
+      ]),
   );
-  const bondTransactions = (Array.isArray(context?.transactions)
-    ? context.transactions
-    : []
-  ).filter((tx) =>
-    acceptedBondTxids.has(transactionTxid(tx))
+  const bondTransactions = new Map(
+    (Array.isArray(context?.transactions) ? context.transactions : [])
+      .filter((tx) => acceptedBondRecords.has(transactionTxid(tx)))
+      .map((tx) => [transactionTxid(tx), tx]),
   );
   const bonds = mailActivityItemsFromTransactions(
-    bondTransactions,
+    [...bondTransactions.values()],
     network,
   ).filter((item) =>
     item?.confirmed === true &&
     isInceptionBondActivityItem(item) &&
-    acceptedBondTxids.has(String(item.txid ?? "").trim().toLowerCase())
+    acceptedBondRecords.has(String(item.txid ?? "").trim().toLowerCase())
+  ).map((item) =>
+    inceptionBondFromReplay(
+      item,
+      acceptedBondRecords.get(item.txid),
+      transition.replayRecords,
+      bondTransactions.get(item.txid).vout,
+    )
   );
-  if (bonds.length !== acceptedBondTxids.size) {
+  if (bonds.length !== acceptedBondRecords.size) {
     fail("accepted PWM bond parents do not match the confirmed transactions");
   }
   if (bonds.length === 0) {
@@ -73484,7 +73885,11 @@ async function workAmoV5InceptionVerifierStateFromProjection(
 }
 
 function workAmoV5IdVerifierStateFromProjection(projection) {
-  const transition = projection?.transition ?? {};
+  const transition = {
+    ...projection?.transition,
+    replayRecords:
+      projection?.replayRecords ?? projection?.transition?.replayRecords,
+  };
   const closing = transition.closingIdState ?? {};
   const state = {
     activity: [],
@@ -73539,6 +73944,54 @@ function workAmoV5IdVerifierStateFromProjection(projection) {
   return state;
 }
 
+function joinedTokenVerifierState(states) {
+  if (states.length === 1) {
+    return states[0];
+  }
+  const joined = Object.assign({}, ...states);
+  for (const name of [
+    "closedListings",
+    "holders",
+    "invalidEvents",
+    "listings",
+    "mints",
+    "otherSeals",
+    "sales",
+    "tokens",
+    "transferBatches",
+    "transfers",
+  ]) {
+    joined[name] = states.flatMap((state) => state?.[name] ?? []);
+  }
+  return joined;
+}
+
+// The replay reads some tickets that the parser of this API refuses, such as
+// one with spaces around a word. A record it accepted still names its credit.
+function creditsOfAcceptedRecords(projection, txid) {
+  const replayRecords =
+    projection.replayRecords ?? projection.transition?.replayRecords ?? [];
+  return replayRecords.flatMap((record) => {
+    if (
+      record.protocol !== "pwt1" ||
+      record.rawCandidate !== true ||
+      record.outcome?.valid !== true ||
+      record.txid !== txid
+    ) {
+      return [];
+    }
+    const event = record.output?.projection ?? {};
+    const listing = event.listing ?? event.closedListing;
+    return (
+      event.tokenId ??
+      event.definition?.tokenId ??
+      listing?.tokenId ??
+      listing?.saleAuthorization?.tokenId ??
+      []
+    );
+  });
+}
+
 async function completeTokenVerifierState(
   network,
   tokenScope,
@@ -73584,7 +74037,21 @@ async function completeTokenVerifierState(
     throw error;
   }
   const scope = scopeResolution.scope ?? "";
-  if (!scope) {
+  const credits = new Set(scopeResolution.scopes ?? (scope ? [scope] : []));
+  const projection =
+    requiredBlockHeight >= WORK_AMO_V5_ACTIVATION_HEIGHT
+      ? await cachedWorkAmoV5BlockProjection(
+          context,
+          network,
+          requiredBlockHeight,
+        )
+      : null;
+  if (projection && !requestedScope) {
+    creditsOfAcceptedRecords(projection, targetTxid).forEach((tokenId) =>
+      credits.add(tokenId),
+    );
+  }
+  if (credits.size === 0) {
     return {
       ...emptyTokenState(),
       ...context,
@@ -73592,27 +74059,27 @@ async function completeTokenVerifierState(
       source: "canonical-block-scan-db-core-verifier",
     };
   }
-  if (requiredBlockHeight >= WORK_AMO_V5_ACTIVATION_HEIGHT) {
-    const projection = await cachedWorkAmoV5BlockProjection(
-      context,
-      network,
-      requiredBlockHeight,
-    );
-    const state =
-      scope === WORK_TOKEN_ID
-        ? projection.workState
-        : scope === INCB_TOKEN_ID
-          ? await workAmoV5InceptionVerifierStateFromProjection(
-              projection,
-              context,
-              network,
-            )
-          : workAmoV5GenericVerifierStateFromProjection(
-              projection,
-              scope,
-            );
+  if (projection) {
+    const states = [];
+    if (credits.delete(WORK_TOKEN_ID)) {
+      states.push(projection.workState);
+    }
+    if (credits.delete(INCB_TOKEN_ID)) {
+      states.push(
+        await workAmoV5InceptionVerifierStateFromProjection(
+          projection,
+          context,
+          network,
+        ),
+      );
+    }
+    if (credits.size > 0) {
+      states.push(
+        workAmoV5GenericVerifierStateFromProjection(projection, [...credits]),
+      );
+    }
     return {
-      ...state,
+      ...joinedTokenVerifierState(states),
       ...context,
       scopeResolution,
       source: "canonical-block-scan-db-core-amo-v5-verifier",
@@ -73749,7 +74216,7 @@ async function completeTokenVerifierState(
     );
   }
   const bondSeedTokens = [];
-  const bondSeedMints = [];
+  let bondSeedMints = [];
   for (const config of BOND_TOKEN_CONFIGS) {
     const record = (Array.isArray(idState?.records) ? idState.records : []).find(
       (candidate) =>
@@ -73764,8 +74231,8 @@ async function completeTokenVerifierState(
     bondSeedTokens.push(
       canonicalBondTokenDefinition(config, network, registryAddress),
     );
-    bondSeedMints.push(
-      ...bondMintsFromActivity(
+    bondSeedMints = bondSeedMints.concat(
+      bondMintsFromActivity(
         verifierBondActivity,
         registryAddress,
         network,
@@ -74184,10 +74651,31 @@ function tokenVerifierItemsFromState(state, txid, options = {}) {
       );
     }
   }
+  for (const listing of state?.otherSeals ?? []) {
+    if (String(listing?.sealTxid ?? "").toLowerCase() === normalizedTxid) {
+      add(
+        listing,
+        "token-listing-sealed",
+        true,
+        "sealConfirmed",
+        "sealBlockHeight",
+        "sealBlockIndex",
+        "sealProtocolVout",
+        "sealRecordOrdinal",
+        "sealBlockHash",
+      );
+    }
+  }
+  // A List that closed in its own block has its answer above. The closed copy
+  // stands at the place of the record that closed it.
+  const answeredKinds = new Set(items.map((item) => item.kind));
   for (const listing of Array.isArray(state?.closedListings)
     ? state.closedListings
     : []) {
-    if (String(listing?.listingId ?? "").toLowerCase() === normalizedTxid) {
+    if (
+      !answeredKinds.has("token-listing") &&
+      String(listing?.listingId ?? "").toLowerCase() === normalizedTxid
+    ) {
       add(listing, "token-listing");
     }
     if (String(listing?.sealTxid ?? "").toLowerCase() === normalizedTxid) {
@@ -75706,6 +76194,14 @@ function startPendingBaseValidationWorker(port, validate) {
   });
 }
 
+function jsonNumbersAreSafeIntegers(value) {
+  return typeof value === "number"
+    ? Number.isSafeInteger(value)
+    : !value ||
+        typeof value !== "object" ||
+        Object.values(value).every(jsonNumbersAreSafeIntegers);
+}
+
 function pendingWorkVerifierStageConfirmedBase(
   payload,
   tip,
@@ -75967,7 +76463,11 @@ function pendingWorkVerifierStageConfirmedBase(
     closedListings,
     confirmedSupplySubatoms: supplyText,
     holders,
-    invalidEvents,
+    // A refused record keeps the values it states, and one of them may have no
+    // canonical form, such as a fraction. Its JSON text stands for it then.
+    invalidEvents: invalidEvents.map((item) =>
+      jsonNumbersAreSafeIntegers(item) ? item : { json: JSON.stringify(item) },
+    ),
     listings,
     mints,
     model: "canonical-work-q16-confirmed-base-v1",
@@ -78744,12 +79244,6 @@ async function tokenVerifierPayload(network, tokenScope, txid, options = {}) {
   }
   return {
     ...(balanceSnapshot ? { balanceSnapshot } : {}),
-    ...(requireConfirmed && state?.workAmoV5BlockTransition
-      ? {
-          workAmoV5BlockTransition:
-            state.workAmoV5BlockTransition,
-        }
-      : {}),
     ...(requireConfirmed
       ? {
           blockHash: String(state?.blockHash ?? "").trim().toLowerCase(),
@@ -78789,20 +79283,42 @@ async function idVerifierStateBundle(network) {
 
 function idVerifierItemsFromState(state, txid, options = {}) {
   const normalizedTxid = String(txid ?? "").trim().toLowerCase();
+  // From AMO V5 on, a confirmed answer holds the records of this transaction
+  // and not the later steps of its List.
+  const ownRecordsOnly =
+    options.requireConfirmed === true &&
+    Number(options.requiredBlockHeight) >= WORK_AMO_V5_ACTIVATION_HEIGHT;
   const activity = (Array.isArray(state?.activity) ? state.activity : []).filter(
     (item) =>
-      [
-        item?.txid,
-        item?.eventTxid,
-        item?.listingId,
-        item?.sealTxid,
-        item?.closedTxid,
-        item?.saleTxid,
-      ].some(
+      (ownRecordsOnly
+        ? [item?.txid]
+        : [
+            item?.txid,
+            item?.eventTxid,
+            item?.listingId,
+            item?.sealTxid,
+            item?.closedTxid,
+            item?.saleTxid,
+          ]
+      ).some(
         (value) =>
           String(value ?? "").trim().toLowerCase() === normalizedTxid,
       ),
   );
+  const listingById = new Map();
+  for (const candidate of [
+    ...(Array.isArray(state?.listings) ? state.listings : []),
+    ...(Array.isArray(state?.activity) ? state.activity : []).filter(
+      (item) => item?.kind === "id-list",
+    ),
+  ]) {
+    const key = String(
+      candidate?.listingId ?? candidate?.txid ?? "",
+    ).toLowerCase();
+    if (!listingById.has(key)) {
+      listingById.set(key, candidate);
+    }
+  }
   return activity.map((item) => {
     const listingId = String(item?.listingId ?? "").toLowerCase();
     const itemPosition = canonicalVerifierItemPosition(item, {}, options);
@@ -78845,16 +79361,7 @@ function idVerifierItemsFromState(state, txid, options = {}) {
             );
           })
         : undefined;
-    const listing = [
-      ...(Array.isArray(state?.listings) ? state.listings : []),
-      ...(Array.isArray(state?.activity) ? state.activity : []).filter(
-        (candidate) => candidate?.kind === "id-list",
-      ),
-    ].find(
-      (candidate) =>
-        String(candidate?.listingId ?? candidate?.txid ?? "").toLowerCase() ===
-        listingId,
-    );
+    const listing = listingById.get(listingId);
     const merged = {
       ...(listing ?? {}),
       ...(sale ?? {}),

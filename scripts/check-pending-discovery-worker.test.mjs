@@ -302,13 +302,15 @@ test("an unchanged pending row keeps its id and creation time across the stage r
   const persist = fromWorker("persistPreparedProtocolItems", {
     BOND_TAGS: [], protocolIntegrityItemForPersistence: async (_client, item) => item,
     seedCanonicalBondDefinition: async () => false, sourceLabelForProtocolItem: () => "token-listings",
-    upsertEvent: async (...args) => { calls.push(args); return { skipped: false }; },
+    upsertReadableEvent: fromWorker("upsertReadableEvent", {
+      upsertEvent: async (...args) => { calls.push(args); return { skipped: false }; },
+    }),
   });
   const item = { kind: "token-listing", txid: id(1) };
   await persist({}, [{ item }], { restoreIdentity: identities });
   await persist({}, [{ item }]);
   assert.equal(calls[0][3].restoreIdentity, identities);
-  assert.equal(calls[1].length, 3, "every other caller writes events exactly as before");
+  assert.equal("restoreIdentity" in calls[1][3], false, "every other caller writes events exactly as before");
 
   const upsert = /^async function upsertEvent\([\s\S]*?^\}/mu.exec(source)[0];
   assert.match(upsert, /restoreIdentity\s*\? takePriorPendingEventIdentity\(restoreIdentity, eventKey, status\)\s*: null/u);

@@ -19,6 +19,10 @@ test("notification SQL uses current-status eligible leaders and exact address se
   assert.doesNotMatch(sql, /lower\(np.address\) = lower\(/u);
   assert.match(sql, /ns.block_height <= \$2/u);
   assert.match(sql, /prior.block_height <= \$2/u);
+  // The first event of a transaction is found before any other of its events is
+  // read, so that a transaction with thousands of events is read only once.
+  assert.match(sql, /^CASE WHEN EXISTS \(SELECT 1 FROM proof_indexer\.events earlier\s[^?]*?\)\)?\s+THEN false ELSE \(e\.txid = ANY\(\$4/u);
+  assert.match(sql, /\) END$/u);
 });
 
 const pglitePath = process.env.POW_NOTIFICATION_TEST_PGLITE;
@@ -32,7 +36,9 @@ test("real PostgreSQL executes transaction grouping, relations, scope and snapsh
         block_hash text,first_seen_at timestamptz,updated_at timestamptz,fee_sats bigint,raw_tx jsonb);
       CREATE TABLE proof_indexer.events(event_id bigint PRIMARY KEY,network text,txid text,protocol text,kind text,status text,
         valid boolean,block_height integer,block_index integer,op_return_vout integer,record_ordinal integer,
-        event_time timestamptz,block_time timestamptz,created_at timestamptz,updated_at timestamptz,payload jsonb);
+        event_time timestamptz,block_time timestamptz,created_at timestamptz,updated_at timestamptz,payload jsonb,
+        event_key text,validation_errors text[],amount_sats bigint,data_bytes integer,raw_payload text);
+      CREATE TABLE proof_indexer.meta(key text PRIMARY KEY,value jsonb);
       CREATE TABLE proof_indexer.event_participants(event_id bigint,address text,role text,powid text);
       CREATE TABLE proof_indexer.tx_inputs(network text,txid text,address text);
       CREATE TABLE proof_indexer.tx_outputs(network text,txid text,address text);
@@ -87,6 +93,8 @@ test("real PostgreSQL executes transaction grouping, relations, scope and snapsh
     assert.equal(all.notificationGroups.find(group=>group.txid===hash("a")).events.length,2);
     assert.ok(all.notificationGroups.every(group=>group.firstSeenAt));
     assert.ok(queries.some(sql=>sql.includes("REPEATABLE READ READ ONLY")));
+    assert.ok(queries.some(sql=>sql.includes("SET LOCAL statement_timeout = '15000ms'")));
+    assert.ok(queries.some(sql=>sql.includes("SET LOCAL jit = off")));
     const changedCase = await proofIndexEventHistoryPayload("livenet",new URLSearchParams({status:"all"}),{...options,notificationAddress:AUTHOR.toLowerCase()});
     assert.equal(changedCase.totalCount,0);
     await assert.rejects(proofIndexEventHistoryPayload("livenet",new URLSearchParams({status:"all",cursor:first.nextCursor}),{...options,notificationAddress:OTHER}),error=>error.statusCode===409);
@@ -126,6 +134,24 @@ test("real PostgreSQL executes transaction grouping, relations, scope and snapsh
     assert.equal(clientsHeld,0);
     await db.query("UPDATE proof_indexer.events SET updated_at='2026-10-23T13:00:00Z' WHERE event_id=$1",[original]);
     await assert.rejects(proofIndexEventHistoryPayload("livenet",new URLSearchParams({status:"all",cursor:first.nextCursor}),options),error=>error.statusCode===409);
+
+    const boundary = nextId;
+    await event(hash("3"), { height: 61, payload: { quoteTxid: hash("a") } });
+    await event(hash("4"), { height: 62, payload: { pageTxid: hash("a") } });
+    await event(hash("5"), { height: 63, payload: { record: { pageTxid: hash("a") } } });
+    await event(hash("6"), { height: 64, payload: { metadata: { sourceTxid: hash("a") } } });
+    await event(hash("7"), { height: 68, payload: { record: null, metadata: { other: hash("a") } } });
+    const prior = await event(hash("8"), { height: 66 }, [[AUTHOR, "recipient"]]);
+    const later = await event(hash("9"), { height: 67 });
+    const earlier = await event(hash("e"), { height: 65 });
+    for (const id of [prior, later, earlier]) {
+      await db.query("INSERT INTO proof_indexer.event_refs VALUES ($1,'job-txid',$2)", [id, hash("0")]);
+    }
+    const related = await db.query(`SELECT e.txid FROM proof_indexer.events e
+      WHERE e.network = $1 AND e.event_id > $5 AND ${notificationTransactionSql("$3", "$2", "$4")}
+      ORDER BY e.event_id`, ["livenet", 100, AUTHOR, [], boundary]);
+    assert.deepEqual(related.rows.map(row => row.txid), ["3", "4", "5", "6", "8", "9"].map(hash));
+
     await db.query("UPDATE proof_indexer.blocks SET block_hash=$1 WHERE height=100",[hash("0")]);
     await assert.rejects(proofIndexEventHistoryPayload("livenet",new URLSearchParams({status:"all"}),options),error=>error.statusCode===409);
   } finally { await db.close(); }
