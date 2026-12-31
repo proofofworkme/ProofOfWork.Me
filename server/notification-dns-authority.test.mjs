@@ -153,6 +153,23 @@ test("child lifecycle and child Page carriers qualify independently without pref
   }
 });
 
+test("an older receipt names a refused record without text by its prefix alone", () => {
+  const older = (change = {}) => {
+    const f = fixture("subdomain");
+    f.event = { ...f.event, valid: false, status: "rejected", reason: RAW_REASON, payload: "pwdns1:sub1:", record: null, state: null, ...change };
+    for (const name of ["rawPayloadHex", "decodeValid"]) if (!(name in change)) delete f.event[name];
+    f.dns.subdomainEvents = [f.event]; f.dns.subdomains = [];
+    f.item.payload = { rawRecordParts: [{ payloadHex: `${Buffer.from("pwdns1:sub1:x").toString("hex")}00` }] };
+    return f;
+  };
+  const { kind, reason, valid } = result(older());
+  assert.deepEqual([kind, reason, valid], ["dns-subdomain-invalid", RAW_REASON, false]);
+  // A receipt that names more, or an accepted record, still has to match its bytes.
+  for (const change of [{ payload: "pwdns1:sub1:y" }, { rawPayloadHex: Buffer.from("pwdns1:sub1:").toString("hex"), decodeValid: false }, { valid: true }]) {
+    assert.throws(() => result(older(change)), error => error.statusCode === 503 && /bytes/u.test(error.message));
+  }
+});
+
 test("only exact network, checkpoint, position, bytes and ready complete replay can override a decoder", () => {
   const mutations = [
     f => { f.dns.network = "testnet"; }, f => { delete f.item.network; },

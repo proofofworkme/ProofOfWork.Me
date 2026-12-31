@@ -90,7 +90,8 @@ test("real SQL ID pages use registration identity, exact carrier matches and all
     await db.exec(`CREATE SCHEMA proof_indexer;
       CREATE TABLE proof_indexer.blocks(network text,height integer,block_hash text,canonical boolean);
       CREATE TABLE proof_indexer.transactions(network text,txid text,status text,block_height integer,block_index integer,block_hash text,first_seen_at timestamptz,updated_at timestamptz,fee_sats bigint,raw_tx jsonb);
-      CREATE TABLE proof_indexer.events(event_id bigint PRIMARY KEY,network text,txid text,protocol text,kind text,status text,valid boolean,block_height integer,block_index integer,op_return_vout integer,record_ordinal integer,event_time timestamptz,block_time timestamptz,created_at timestamptz,updated_at timestamptz,raw_payload text,payload jsonb);
+      CREATE TABLE proof_indexer.events(event_id bigint PRIMARY KEY,network text,txid text,protocol text,kind text,status text,valid boolean,block_height integer,block_index integer,op_return_vout integer,record_ordinal integer,event_time timestamptz,block_time timestamptz,created_at timestamptz,updated_at timestamptz,raw_payload text,payload jsonb,event_key text,validation_errors text[],amount_sats bigint,data_bytes integer);
+      CREATE TABLE proof_indexer.meta(key text PRIMARY KEY,value jsonb);
       CREATE TABLE proof_indexer.event_participants(event_id bigint,address text,role text,powid text);
       CREATE TABLE proof_indexer.event_refs(event_id bigint,ref_type text,ref_value text);`);
     const rows=[root,row(2,`pwid1:t:${encoded("alice")}:nextOwner:nextReceiver`,{kind:"id-transfer"}),

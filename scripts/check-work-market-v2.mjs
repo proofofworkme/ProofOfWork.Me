@@ -1663,7 +1663,7 @@ assert.match(migrationSource, /event_id = ANY\(\$1::bigint\[\]\)/u);
 assert.match(migrationSource, /alreadyMigratedCount/u);
 assert.match(
   backfillSource,
-  /const saleAuthorization = decodeBase64UrlJson\(parts\[4\]\)/u,
+  /const saleAuthorization = readTicket\(decodeBase64UrlJson\(parts\[4\]\)\)/u,
 );
 assert.match(
   backfillSource,

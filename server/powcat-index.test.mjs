@@ -54,6 +54,12 @@ test("linker valid only with exact earlier confirmed part and complete txindex a
     return rpc(method, args);
   };
   assert.equal((await powcatObservations(linker, position, missing))[0].reason, "invalid-dependencies");
+  // A part whose block left the active chain is unconfirmed; anything between is not decided yet.
+  const detached = (confirmations, headerConfirmations) => (method, args) => method === "getrawtransaction" ? { ...part, blockhash: parent, confirmations }
+    : method === "getblockheader" ? { hash: parent, height: 4, confirmations: headerConfirmations } : rpc(method, args);
+  assert.equal((await powcatObservations(linker, position, detached(0, -1)))[0].reason, "invalid-dependencies");
+  await assert.rejects(powcatObservations(linker, position, detached(0, 2)), /position changed/);
+  await assert.rejects(powcatObservations(linker, position, detached(-1, -1)), /chain changed/);
   const timeout = (method, args) => method === "getrawtransaction" ? Promise.reject(Error("timeout")) : rpc(method, args);
   await assert.rejects(powcatObservations(linker, position, timeout), /unavailable/);
   const wrongBytes = (method, args) => method === "getrawtransaction" ? {...part, hex:linker.hex,blockhash:parent,confirmations:2} : rpc(method, args);

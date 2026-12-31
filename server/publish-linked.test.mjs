@@ -144,7 +144,7 @@ test("exact production indexer parser requires private admission evidence and st
     baseProtocolItem:(tx,m,kind)=>({txid:tx.txid,kind,blockHeight:tx.height,blockHash:tx._powBlockHash,protocolVout:m.voutIndex}),
     senderAddressFromTx:()=>"author",boostText:v=>String(v??"").trim(),boostMediaPointer:v=>v??null,
     boostTxidText:()=>"",boostSignalSats:()=>546,canonicalWorkSubatomsText:()=>"0",
-    boostSelfSend:()=>true,protocolMessagesFromTx:records,invalidProtocolItem:(item,reason)=>({...item,valid:false,reason}),
+    boostSelfSend:()=>true,paymentOutputsBeforeProtocol:()=>[],protocolMessagesFromTx:records,transactionFact:(_tx,_name,read)=>read(),invalidProtocolItem:(item,reason)=>({...item,valid:false,reason}),
     validBoostSocialItem:item=>({...item,valid:true})});
   vm.runInContext(source.slice(start,end)+"\nthis.parse=boostPostItemFromJson;",context);
   const f=fixture(),post={v:1,text:f.article.title,article:f.article};

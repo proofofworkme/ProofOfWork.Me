@@ -1,3 +1,4 @@
+import { workBatchEventsSql } from "./db/work-batch-reader.mjs";
 import { verifiedWorkMailBatchEventIds } from "./db/work-mail-batch-reader.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -82,6 +83,7 @@ function readerRuntime(rows) {
     "mergeMailProjectionMessage", "compareMailMessages", "dedupeMailProjectionMessages",
     "proofIndexAddressMailPayload"], {
     normalizeEventPayload: value => value, canonicalEventPayload: value => value, verifiedWorkMailBatchEventIds,
+    workBatchEventsSql,
     canonicalMailAttachedCreditsFromRow: () => [], historicalDroppedMailOutboxWitnessesForAddress: () => [],
     bondTagForKind: () => null,
     WORK_AMO_V5_ACTIVATION_HEIGHT: 0, WORK_TOKEN_ID: "c".repeat(64),

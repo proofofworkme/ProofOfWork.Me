@@ -29,9 +29,14 @@ export const BOOST_GROWTH_EXACT_FIELDS = Object.freeze([
   "attachedWorkSubatoms", "attributedMailSats", "attributedWorkSubatoms",
 ]);
 
+// An object can stand where text belongs, and not every object has a text form.
+function plainText(value) {
+  try { return String(value ?? ""); } catch { return ""; }
+}
+
 function integer(value) {
   if (typeof value === "number" && !Number.isSafeInteger(value)) return null;
-  const text = String(value ?? "");
+  const text = plainText(value);
   return INTEGER.test(text) ? BigInt(text) : null;
 }
 
@@ -60,7 +65,7 @@ export function boostGrowthObservedAction(payload) {
     if (action === "reply" && !target(parts[2])) return null;
     const post = jsonField(parts.at(-1));
     if (!post) return null;
-    const text = String(post.text ?? post.body ?? post.message ?? "").trim();
+    const text = plainText(post.text ?? post.body ?? post.message).trim();
     const media = post.media ?? post.attachment;
     const hasMedia = media && typeof media === "object" && !Array.isArray(media) &&
       (target(media.txid) || target(media.sha256) ||
@@ -75,8 +80,8 @@ export function boostGrowthObservedAction(payload) {
     if (parts.length !== 3) return null;
     const value = jsonField(parts[2]);
     if (!value) return null;
-    if (action !== "profile" && !String(
-      value.targetAddress ?? value.followedAddress ?? value.address ?? value.target ?? "",
+    if (action !== "profile" && !plainText(
+      value.targetAddress ?? value.followedAddress ?? value.address ?? value.target,
     ).trim()) return null;
     return action;
   }
@@ -113,6 +118,7 @@ export function unavailableBoostGrowth(checkpoint, reason) {
 function outputAddress(output) {
   const script = output?.scriptpubkey ?? output?.scriptPubKey?.hex ?? output?.scriptPubKeyHex;
   if (typeof script === "string") {
+    if (/^6a/iu.test(script)) return "";
     try { return bitcoinAddress.fromOutputScript(Buffer.from(script, "hex"), networks.bitcoin); }
     catch { return ""; }
   }
@@ -249,27 +255,28 @@ export function createBoostGrowthObservation(checkpoint) {
         return;
       }
       // Only original self-send outputs have unambiguous signal evidence today.
-      const proofOutputs = new Set();
+      // Each output counts once, for the first original post behind it.
+      const sender = outputAddress(tx.vin?.[0]?.prevout);
+      let vout = 0;
       for (const { action, event } of observed) {
         if (action !== "post") {
           if (!paid) failMetric("directProofSignalSats", "This Boost action has no verified signal-output attribution.");
           continue;
         }
-        const sender = outputAddress(tx.vin?.[0]?.prevout);
         if (!sender) {
           failMetric("directProofSignalSats", "The original-post sender prevout is unavailable.");
           continue;
         }
-        for (let vout = 0; vout < event.op_return_vout; vout += 1) {
+        for (; vout < event.op_return_vout; vout += 1) {
           const output = tx.vout[vout];
           const amount = integer(output?.value);
-          if (!outputAddress(output)) continue;
-          if (outputAddress(output) !== sender || amount === null) {
+          const address = outputAddress(output);
+          if (!address) continue;
+          if (address !== sender || amount === null) {
             failMetric("directProofSignalSats", "Original-post outputs cannot be isolated from other payments.");
             continue;
           }
-          if (!proofOutputs.has(vout)) totals.directProofSignalSats += amount;
-          proofOutputs.add(vout);
+          totals.directProofSignalSats += amount;
         }
       }
       const mailOutputs = new Set();

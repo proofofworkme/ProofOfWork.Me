@@ -7,7 +7,10 @@ import {
   assertDnsSubdomainRawBlockCoverage, createDnsSubdomainDiscovery,
   dnsSubdomainCoreBlockWitness, dnsSubdomainCandidates, qualifyDnsSubdomainLogPayload,
 } from "./dns-subdomain-discovery.mjs";
+import { dnsPageLinkCandidates } from "./dns-page-link-discovery.mjs";
+import { qualifyNotificationDns } from "./notification-dns-authority.mjs";
 import { workAmoV5CanonicalPayloadCommitment as commit } from "./work-amo-v5.mjs";
+import { DNS_PAGE_LINK_PREFIX, buildDnsPageLinkPayload, replayDnsPageLinks } from "../src/shared/protocol/dnsPages.mjs";
 
 const HASH = "11".repeat(32), PREV = "22".repeat(32), TXID = "33".repeat(32);
 const height = 1_000_000;
@@ -368,6 +371,8 @@ test("indexer adapter binds exact txid/ordinal and all input evidence for the ne
     baseProtocolItem: (tx, message, kind) => ({ txid: tx.txid, protocolVout: 1, recordOrdinal: 0,
       blockHeight: height, confirmed: true, kind, recipients: [{ vout: 0, address: owner, amountSats: "546" }] }),
     invalidProtocolItem: (item, reason) => ({ ...item, valid: false, reason }),
+    paymentOutputsBeforeProtocol: () => [{ vout: 0, address: owner, amountSats: 546n }],
+    transactionFact: (_tx, _name, read) => read(),
   });
   vm.runInContext(backfillHelper, context);
   const [event] = context.protocolItemsFromTx(tx, { prefix: "pwdns1:", text: payload });
@@ -582,4 +587,63 @@ test("resumable Core prefix matches the actual read-only index reader rolling wi
   assert.deepEqual(result.events, chain.map(value => value.event));
   assert.deepEqual(starts, [height, height + 1, height + 2, height + 3]);
   assert.equal(runtimes.at(-1).released(), true);
+});
+
+test("a person's notifications find the exact text or bytes of each subdomain record in the public events", async () => {
+  const registration = rootEvent("register", 1), epoch = shared.dnsOwnershipEpoch(registration);
+  const start = apiSource.indexOf("const dnsTransactionFacts ="), envelopes = vm.createContext({ canonicalRawProtocolRecordSetFromTransaction,
+    dnsSubdomainCandidates, DNS_SUBDOMAIN_PREFIX: shared.DNS_SUBDOMAIN_PREFIX, transactionBlockHeight: tx => tx.height,
+    transactionBlockIndex: () => 1, transactionConfirmed: () => true, transactionTxid: tx => tx.txid });
+  vm.runInContext(apiSource.slice(start, apiSource.indexOf("const discoverDnsSubdomains =", start)), envelopes);
+  const created = childEvent(epoch, 2), texts = [created.payload, `${shared.DNS_SUBDOMAIN_PREFIX}x`, `${shared.DNS_SUBDOMAIN_PREFIX}x\0`];
+  const events = texts.map((text, index) => {
+    const bytes = Buffer.from(text), tx = { txid: (index + 200).toString(16).padStart(64, "0"), height: height - 8 + index,
+      vin: [{ prevout: { scriptpubkey_address: "alice" } }], vout: [{ scriptpubkey_address: "alice", scriptpubkey: "51", value: 546 },
+        { scriptpubkey: Buffer.concat([bytes.length < 76 ? Buffer.from([0x6a, bytes.length]) : bytes.length < 256 ? Buffer.from([0x6a, 76, bytes.length])
+          : Buffer.from([0x6a, 77, bytes.length & 255, bytes.length >> 8]), bytes]).toString("hex"), value: 0 }] };
+    return envelopes.dnsSubdomainEnvelope(canonicalRawProtocolRecordSetFromTransaction(tx).records[0], tx);
+  });
+  const runtime = apiRuntime({ discovery: { events, coverage: { complete: true } } });
+  const checkpoint = { network: "livenet", indexedThroughBlock: height, checkpointHash: HASH };
+  const dns = { ...checkpoint, ...await runtime.dnsPayloadWithSubdomains({}, { _powAuditEvents: [registration] }, { height, blockHash: HASH }, "livenet") };
+  const read = (change = {}) => qualifyNotificationDns({ ...checkpoint, items: events.map((event, index) => ({ txid: event.txid, network: "livenet",
+    protocol: "pwdns1", kind: "protocol-event-invalid", payload: event.payload, workAmoV5RawScriptWitness: { payloadHex: Buffer.from(texts[index]).toString("hex") },
+    blockHash: HASH, blockHeight: event.blockHeight, blockIndex: 1, protocolVout: 1, recordOrdinal: 0, confirmed: true, ...change[index] })) }, dns).items;
+  assert.deepEqual(read().map(({ kind, reason, valid }) => [kind, valid, reason]), [["dns-subdomain-create", true, null],
+    ["dns-subdomain-invalid", false, "invalid-payload"], ["dns-subdomain-invalid", false, "invalid-payload"]]);
+  assert.throws(() => read({ 1: { payload: texts[0] } }), /diverge/u);
+  assert.throws(() => read({ 2: { workAmoV5RawScriptWitness: { payloadHex: Buffer.from(texts[1]).toString("hex") } } }), /diverge/u);
+});
+
+test("records of one family that share a transaction stay small and are refused by their number", () => {
+  const source = (from, to) => { const start = apiSource.indexOf(from); return apiSource.slice(start, apiSource.indexOf(to, start)); };
+  let reads = 0;
+  const envelopes = vm.createContext({ dnsSubdomainCandidates, dnsPageLinkCandidates, DNS_SUBDOMAIN_PREFIX: shared.DNS_SUBDOMAIN_PREFIX,
+    DNS_PAGE_LINK_PREFIX, transactionBlockHeight: () => height, transactionBlockIndex: () => 1, transactionConfirmed: () => true, transactionTxid: tx => tx.txid,
+    canonicalRawProtocolRecordSetFromTransaction: tx => { reads += 1; return canonicalRawProtocolRecordSetFromTransaction(tx); } });
+  vm.runInContext(source("const dnsTransactionFacts =", "const discoverDnsSubdomains =") + source("function dnsPageLinkEnvelope(", "const discoverDnsPageLinks ="), envelopes);
+  const epoch = { txid: PREV, protocolVout: 1, recordOrdinal: 0 }, target = "44".repeat(32);
+  for (const [envelope, text, count, reason] of [
+    ["dnsSubdomainEnvelope", shared.buildDnsSubdomainPayload({ action: "create", parent: "alice", label: "app", epoch, resolver: null }), "subdomainCarrierCount", "multiple-subdomain-carriers"],
+    ["dnsPageLinkEnvelope", buildDnsPageLinkPayload({ action: "set", name: "alice", epoch, pageTxid: target }), "pageLinkCarrierCount", "multiple-page-link-carriers"],
+  ]) {
+    const bytes = Buffer.from(text), script = Buffer.concat([bytes.length < 76 ? Buffer.from([0x6a, bytes.length])
+      : bytes.length < 256 ? Buffer.from([0x6a, 76, bytes.length]) : Buffer.from([0x6a, 77, bytes.length & 255, bytes.length >> 8]), bytes]).toString("hex");
+    const events = number => { const tx = { txid: TXID, vin: [{ prevout: { scriptpubkey_address: "alice" } }],
+      vout: [{ scriptpubkey_address: "alice", scriptpubkey: "51", value: 546 }, ...Array.from({ length: number }, () => ({ scriptpubkey: script, value: 0 }))] };
+    return canonicalRawProtocolRecordSetFromTransaction(tx).records.map(record => envelopes[envelope](record, tx)); };
+    const [single] = events(1);
+    assert.equal(single[count], 1);
+    assert.deepEqual([[...single.inputAddresses], single.outputs.map(output => output.valueSats)], [["alice"], [546, 0]]);
+    reads = 0;
+    const many = events(400);
+    assert.equal(reads, 1, "one transaction is read once for all of its records");
+    assert.equal(many.every(event => event[count] === 400 && event.inputAddresses.length === 0 && event.outputs.length === 0), true);
+    assert.ok(Buffer.byteLength(JSON.stringify(many)) < 400 * 2_000);
+    const rules = { rootEvents: [{ ...epoch, action: "register", name: "alice", ownerAddress: "alice", resolverAddress: "alice", blockHeight: height - 5, txIndex: 0 }],
+      activationHeight: 1, validateAddress: value => value === "alice" };
+    const outcomes = list => [...new Set((envelope === "dnsSubdomainEnvelope" ? shared.replayDnsSubdomains({ ...rules, subdomainEvents: list })
+      : replayDnsPageLinks({ ...rules, pageLinkEvents: list })).history.map(event => event.reason))];
+    assert.deepEqual([outcomes([single]), outcomes(many)], [[null], [reason]]);
+  }
 });

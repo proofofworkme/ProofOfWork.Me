@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import test from "node:test";
 import { createHash } from "node:crypto";
+import { workBatchEventsSql } from "../server/db/work-batch-reader.mjs";
 const source = readFileSync(new URL("../server/db/proof-index-reader.mjs", import.meta.url), "utf8");
 const start = source.indexOf("export async function proofIndexCanonicalActivityPayload(");
 const body = source.slice(start, source.indexOf("\nfunction eventHistoryFilters(", start)).replace("export ", "");
@@ -24,6 +25,7 @@ async function capture(network, options) {
  const stop = new Error("capture only");
  const context = vm.createContext({
   WORK_AMO_V5_ACTIVATION_HEIGHT:959621,
+  workBatchEventsSql,
   measurePrivateStep:(name,run)=>run(),
   proofIndexPool:()=>({query:async(sql,params)=>{query={sql,params};throw stop;}}),
   PUBLIC_LOG_EVENT_KINDS:new Set(["mail","token-mint"]),
@@ -37,18 +39,26 @@ async function capture(network, options) {
  return query;
 }
 const sha = value=>createHash("sha256").update(value).digest("hex");
+// The contract reads the events table itself. A row now arrives from the expression that
+// adds the short form of a large payload and the row's version; no other text has changed.
+const wholePayload = sql => {
+ const parts=[["e.short_payload AS payload,\n          e.row_version,","e.payload,"],[workBatchEventsSql("e"),"proof_indexer.events e"],["        e.payload,\n        e.row_version,\n","        e.payload,\n"]];
+ for(const [short,whole] of parts) {assert.equal(sql.split(short).length,2);sql=sql.replace(short,()=>whole);}
+ return sql;
+};
 for(const [name,network,options] of scenarios) {
+ const factored=!["testnet","replay"].includes(name);
  test("fee factoring preserves dynamic "+name+" query contract",async()=>{
-  const {sql,params}=await capture(network,options);
+  const captured=await capture(network,options), params=captured.params, sql=wholePayload(captured.sql);
   const selected=sql.slice(sql.indexOf("WITH selected_events"),sql.indexOf("      selected_txids AS"));
   const main=sql.indexOf("\n      SELECT\n        e.payload");
-  const projection=sql.slice(main,name==="live" ? sql.indexOf("        CASE WHEN e.status",main) : sql.indexOf("        CASE\n          WHEN e.status = 'confirmed'",sql.indexOf("        e.record_ordinal,",main)));
-  assert.equal(sha(name === "live" ? selected.replace("selected_events AS NOT MATERIALIZED (", "selected_events AS (") : selected),golden[name].selected);
+  const projection=sql.slice(main,factored ? sql.indexOf("        CASE WHEN e.status",main) : sql.indexOf("        CASE\n          WHEN e.status = 'confirmed'",sql.indexOf("        e.record_ordinal,",main)));
+  assert.equal(sha(factored ? selected.replace("selected_events AS NOT MATERIALIZED (", "selected_events AS (") : selected),golden[name].selected);
   assert.equal(sha(projection),golden[name].projection);
   assert.equal(sha(sql.slice(sql.lastIndexOf("      ORDER BY"))),golden[name].tail);
   assert.deepEqual(JSON.parse(JSON.stringify(params)),golden[name].params);
-  if(name!=="live"){
-   assert.equal(sha(sql),golden[name].full,"non-live mode SQL must remain byte-for-byte original");
+  if(!factored){
+   assert.equal(sha(sql),golden[name].full,"replay and other-network SQL must remain byte-for-byte original");
    assert.equal((sql.match(/transaction_fee_evidence AS MATERIALIZED/g)||[]).length,0);
    return;
   }

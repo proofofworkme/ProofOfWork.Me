@@ -72,6 +72,12 @@ const cases=[
  {name:'ordinary image file',item:{kind:'file',detail:'image.png · image/png'},expected:'driveFlowSats'},
  {name:'HTML-looking file memo does not reclassify ordinary file',item:{kind:'file',memo:html,detail:'image.png · image/png'},expected:'driveFlowSats'},
 ];
+test('a mail bound to the block replay keeps the class the replay gave it', () => {
+  const mail=(contributionField,extra={})=>({kind:'mail',protocol:'pwm1',memo:'plain',classification:{contributionField},_workAmoV5ReplayBound:true,...extra});
+  assert.equal(helpers.isBrowserActivityItem(mail('browserFlowSats')),true);
+  assert.equal(helpers.isBrowserActivityItem(mail('mailFlowSats',{detail:html})),false);
+  assert.equal(helpers.isBrowserActivityItem(mail('mailFlowSats',{detail:html,_workAmoV5ReplayBound:undefined})),true);
+});
 function contribution(helper,item){
  const events=helper.growthActualBaseNetworkValueEvents([],[{txid:'b'.repeat(64),confirmed:true,valid:true,amountSats:'546',createdAt:'2026-10-08T13:55:10.000Z',blockHeight:970498,blockIndex:2789,protocolVout:1,recordOrdinal:0,...item}],[],[],[],[],[]);
  assert.equal(events.length,1);

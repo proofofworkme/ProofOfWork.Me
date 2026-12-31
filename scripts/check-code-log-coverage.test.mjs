@@ -137,7 +137,7 @@ test("Actual Code ingestion preserves the carrier payment separately and adds ze
   const payment = { value: 546, scriptpubkey: Buffer.from(bitcoin.address.toOutputScript(owner)).toString("hex") };
   const tx = { txid, vin: [{ prevout: payment }], vout: [payment, opReturn("pwm1:m:Repository"), opReturn(carrier)] };
   const run = isolatedFunction("../scripts/backfill-proof-indexer.mjs", "protocolItemsFromTx", {
-    bitcoin, NETWORK: "livenet", createHash, verifyCodeTransaction,
+    bitcoin, NETWORK: "livenet", createHash, verifyCodeTransaction, transactionFact: (_tx, _name, read) => read(),
     // Core amount decoding is outside this fixture; values here are exact proofs.
     exactCodeOutputProofs: item => String(item.value),
     baseProtocolItem: () => ({ ...position, confirmed: true, txid }),
@@ -164,7 +164,7 @@ test("Reference ingestion and sealed observations remain structural with zero ne
   const tx = { txid, vin: [{ prevout: payment }], vout: [payment, opReturn("pwm1:m:Reference"), opReturn(carrier)] };
   const activePosition = { ...position, blockHeight: CODE_REFERENCE_ACTIVATION_HEIGHT, blockTransactionIndex: 1 };
   const run = isolatedFunction("../scripts/backfill-proof-indexer.mjs", "protocolItemsFromTx", {
-    bitcoin, NETWORK: "livenet", createHash, verifyCodeTransaction,
+    bitcoin, NETWORK: "livenet", createHash, verifyCodeTransaction, transactionFact: (_tx, _name, read) => read(),
     exactCodeOutputProofs: item => String(item.value),
     baseProtocolItem: () => ({ ...activePosition, confirmed: true, txid }),
   });
@@ -177,6 +177,7 @@ test("Reference ingestion and sealed observations remain structural with zero ne
     exactTransactionOutputScript: item => item.scriptpubkey,
     outputAddress: item => { try { return bitcoin.address.fromOutputScript(Buffer.from(item.scriptpubkey, "hex")); } catch { return ""; } },
     emptyStateDelta: () => ({}), invalidOutcome: reasonCode => ({ valid: false, reasonCode }),
+    transactionRead: (_record, _name, read) => read(),
   });
   const observed = observe({ txid, position: activePosition, tx });
   assert.equal(observed.valid, true); assert.equal(observed.output.sourceVerification, "deferred");

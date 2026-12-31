@@ -1,9 +1,11 @@
 import { expandedBatchFamilies, expandedBatchIdentityColumns } from "./expanded-batch-parent.mjs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { workBatchDeclarationCommitment, WORK_BATCH_DECLARATION_ORDER_COMPATIBILITY, WORK_BATCH_MIN_DECLARATION_BLOCK_HEIGHT, WORK_BATCH_ACTIVATION_META_KEY, validateWorkBatchActivationMarker, normalizeWorkBatchDeclarationPins } from "../work-batch-declaration.mjs";
 import { isDeepStrictEqual } from "node:util";
 import { decodeCanonicalOpReturnOutput } from "../canonical-op-return.mjs";
+import { mailEnvelopeHolders } from "../work-mail-batch-transaction.mjs";
 import { parseWorkBatchPayload, WORK_BATCH_TOKEN_ID } from "../../src/shared/protocol/workBatch.mjs";
 
 
@@ -511,6 +513,173 @@ export async function withWorkBatchEvidence(pool, lane, qualify) {
   }
 }
 
+// Remembered checks. A complete check reads every row of a family and its block's
+// sealed replay. The indexer keeps, for each family that passed one, the version of
+// every row the check read and a digest of the code that made it. While both are
+// the same, a reader only compares row versions; anything else is a complete check.
+const BATCH_CHECK_CODE = (() => {
+  try {
+    const digest = createHash("sha256"), files = new Set();
+    const add = url => {
+      if (files.has(url.href)) return;
+      files.add(url.href);
+      const source = readFileSync(url, "utf8");
+      digest.update(source);
+      for (const [, name] of source.matchAll(/^(?:import|export)\b[^;"]*"(\.[^"]+)"/gmu)) add(new URL(name, url));
+    };
+    add(new URL("./work-mail-batch-reader.mjs", import.meta.url));
+    return digest.digest("hex");
+  } catch {
+    return ""; // Without its source files this code remembers and recalls nothing.
+  }
+})();
+
+// Names one stored version of a row: any later change of it gives another one.
+export const workBatchRowVersionSql = row => `concat_ws(':', ${row}.xmin, ${row}.ctid)`;
+
+const CHECKED_BATCH_KEY_SQL = "concat_ws(':', 'workBatchChecked', family.network, family.txid, family.op_return_vout)";
+// The chunked transition frames behind a row are bound to it by its own hash.
+const CHECKED_BATCH_VERSION_SQL = `(
+  SELECT encode(sha256(convert_to(string_agg(entry, ',' ORDER BY entry COLLATE "C"), 'UTF8')), 'hex')
+  FROM (
+    SELECT concat_ws(':', 'event', e.event_id, ${workBatchRowVersionSql("e")}) AS entry
+    FROM proof_indexer.events e WHERE e.network = family.network AND e.txid = family.txid
+    UNION ALL
+    SELECT concat_ws(':', 'transaction', ${workBatchRowVersionSql("t")})
+    FROM proof_indexer.transactions t WHERE t.network = family.network AND t.txid = family.txid
+    UNION ALL
+    SELECT concat_ws(':', 'block', b.block_hash, ${workBatchRowVersionSql("b")})
+    FROM proof_indexer.blocks b WHERE b.network = family.network AND b.height = family.block_height
+    UNION ALL
+    SELECT concat_ws(':', 'transition', s.block_hash, ${workBatchRowVersionSql("s")})
+    FROM proof_indexer.work_amo_block_transitions s
+    WHERE s.network = family.network AND s.block_height = family.block_height
+  ) source
+)`;
+
+// Every row of a WORK Mail batch repeats the whole Mail envelope, a large batch many
+// megabytes of it. The short form of such a row has null in each of those places.
+export const largeBatchRowSql = row => `${row}.kind IN ('token-transfer', 'token-transfer-batch') AND pg_column_size(${row}.payload) > 8192`;
+const shortBatchRowSql = row => `COALESCE(replace(${row}.payload::text,
+    '"mailEnvelope": ' || (${row}.payload->'mailEnvelope')::text, '"mailEnvelope": null')::jsonb, ${row}.payload)`;
+const SHORT_BATCH_ROW_KEY_SQL = row => `concat_ws(':', 'workBatchRow', ${row}.network, ${row}.event_id)`;
+
+// The events table for a reader, which selects `short_payload` and `row_version` for
+// the checks below. Making the short form unpacks the whole row, so a remembered family
+// has it ready for this version of each row. Conditions on a large row use `read_payload`.
+// Only a confirmed row passes those checks; any other one always comes whole.
+export const workBatchEventsSql = row => `(
+  SELECT event.*, ${workBatchRowVersionSql("event")} AS row_version,
+    COALESCE(ready.value->'payload', event.payload) AS read_payload,
+    CASE WHEN ready.key IS NULL AND event.status = 'confirmed' AND ${largeBatchRowSql("event")} THEN ${shortBatchRowSql("event")}
+      ELSE COALESCE(ready.value->'payload', event.payload) END AS short_payload
+  FROM proof_indexer.events event
+  LEFT JOIN proof_indexer.meta ready
+    ON ready.key = CASE WHEN ${largeBatchRowSql("event")} THEN ${SHORT_BATCH_ROW_KEY_SQL("event")} END
+   AND ready.value @> jsonb_build_object('code', '${BATCH_CHECK_CODE}', 'version', ${workBatchRowVersionSql("event")})
+) ${row}`;
+
+// The confirmed families without a remembered check, each with its present version.
+export async function uncheckedWorkBatchFamilies(queryable, network) {
+  const { rows } = await queryable.query(`
+    /* work_batch_unchecked_families */
+    WITH family AS MATERIALIZED (
+      SELECT event_id, network, txid, block_height, op_return_vout FROM proof_indexer.events
+      WHERE network = $1 AND protocol = 'pwt1' AND kind = 'token-transfer-batch'
+        AND status = 'confirmed' AND valid = true
+    ), present AS MATERIALIZED (
+      SELECT event_id, ${CHECKED_BATCH_KEY_SQL} AS key, ${CHECKED_BATCH_VERSION_SQL} AS version FROM family
+    )
+    SELECT present.*, parent.kind, parent.row_version, parent.short_payload AS payload
+    FROM present JOIN ${workBatchEventsSql("parent")} USING (event_id)
+    WHERE NOT EXISTS (SELECT 1 FROM proof_indexer.meta known WHERE known.key = present.key
+      AND known.value = jsonb_build_object('code', $2::text, 'version', present.version))
+    ORDER BY present.event_id
+  `, [network, BATCH_CHECK_CODE]);
+  return rows;
+}
+
+// `evidence` holds every row of these families after their complete check. A family
+// whose rows do not all repeat one Mail envelope is not remembered.
+export async function rememberCheckedWorkBatchFamilies(queryable, families, evidence) {
+  if (!BATCH_CHECK_CODE) return;
+  const parentOf = family => evidence.get(Number(family.event_id));
+  const envelopes = new Map(families.map(family => [parentOf(family).txid, parentOf(family).mailEnvelope]));
+  const differing = new Set();
+  for (const payload of evidence.values()) {
+    if (mailEnvelopeHolders(payload).some(({ mailEnvelope }) =>
+      !isDeepStrictEqual(mailEnvelope, envelopes.get(payload.txid)))) differing.add(payload.txid);
+  }
+  const checked = families.filter(family => !differing.has(parentOf(family).txid));
+  const repeating = [...evidence].filter(([, payload]) => payload.transferVersion === "mailbatch1" && !differing.has(payload.txid));
+  await queryable.query(`
+    INSERT INTO proof_indexer.meta (key, value, updated_at)
+    SELECT ${SHORT_BATCH_ROW_KEY_SQL("e")}, jsonb_build_object('code', $1::text,
+      'version', ${workBatchRowVersionSql("e")}, 'payload', ${shortBatchRowSql("e")}), now()
+    FROM proof_indexer.events e WHERE e.event_id = ANY($2::bigint[]) AND ${largeBatchRowSql("e")}
+    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()
+  `, [BATCH_CHECK_CODE, repeating.map(([id]) => id)]);
+  await queryable.query(`
+    INSERT INTO proof_indexer.meta (key, value, updated_at)
+    SELECT key, jsonb_build_object('code', $1::text, 'version', version), now()
+    FROM unnest($2::text[], $3::text[]) checked(key, version)
+    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()
+  `, [BATCH_CHECK_CODE, checked.map(({ key }) => key), checked.map(({ version }) => version)]);
+}
+
+// Rows of a remembered family, all still in the version it was checked in, only get
+// their Mail envelope back. `check` makes the complete check of every other row.
+export async function withCheckedWorkBatchRows(pool, network, rows, evidence, check) {
+  const byId = new Map(rows.filter(row => row.row_version).map(row => [Number(row.event_id), row]));
+  const ids = [...byId.keys()], verified = new Set();
+  for (let offset = 0; BATCH_CHECK_CODE && offset < ids.length; offset += BATCH_FAMILY_KEY_PAGE) {
+    const { rows: families } = await pool.query(`
+      /* work_batch_checked_families */
+      WITH family AS MATERIALIZED (
+        SELECT DISTINCT network, txid, block_height, block_index, op_return_vout FROM proof_indexer.events
+        WHERE network = $1 AND event_id = ANY($2::bigint[])
+      ), checked AS MATERIALIZED (
+        SELECT * FROM family WHERE EXISTS (SELECT 1 FROM proof_indexer.meta known WHERE known.key = ${CHECKED_BATCH_KEY_SQL}
+          AND known.value = jsonb_build_object('code', $3::text, 'version', ${CHECKED_BATCH_VERSION_SQL}))
+      )
+      SELECT json_object_agg(member.event_id, ${workBatchRowVersionSql("member")}) AS versions,
+        (jsonb_agg(member.payload->'mailEnvelope') FILTER (WHERE member.record_ordinal = 1))->0 AS envelope
+      FROM checked JOIN proof_indexer.events member USING (network, txid, block_height, block_index, op_return_vout)
+      GROUP BY txid, op_return_vout
+    `, [network, ids.slice(offset, offset + BATCH_FAMILY_KEY_PAGE), BATCH_CHECK_CODE]);
+    for (const { envelope, versions } of families) {
+      const members = Object.entries(versions).map(([id, version]) => ({ id: Number(id), row: byId.get(Number(id)), version }));
+      if (members.some(({ row, version }) => row && row.row_version !== version)) continue;
+      for (const { id, row } of members) {
+        for (const holder of mailEnvelopeHolders(row?.payload)) holder.mailEnvelope = envelope;
+        if (row) verified.add(id);
+        evidence?.set(id, row?.payload ?? null);
+      }
+    }
+  }
+  const rest = rows.filter(row => !verified.has(Number(row.event_id)));
+  await completeWorkBatchRows(pool, network, rest);
+  if (rest.length) for (const id of await check(rest)) verified.add(id);
+  return verified;
+}
+
+// Every row that is still in short form gets its stored payload.
+export async function completeWorkBatchRows(pool, network, rows) {
+  const incomplete = rows.filter(row => row.row_version && row.payload?.mailEnvelope === null);
+  if (!incomplete.length) return;
+  const stored = await pool.query(`
+    /* work_batch_complete_rows */
+    SELECT event_id, payload, ${workBatchRowVersionSql("event")} AS row_version FROM proof_indexer.events event
+    WHERE network = $1 AND event_id = ANY($2::bigint[])
+  `, [network, incomplete.map(row => Number(row.event_id))]);
+  const complete = new Map(stored.rows.map(row => [Number(row.event_id), row]));
+  for (const row of incomplete) {
+    const { payload, row_version: version } = complete.get(Number(row.event_id)) ?? {};
+    if (version !== row.row_version) throw new Error("Canonical WORK batch rows changed while they were read.");
+    row.payload = payload;
+  }
+}
+
 // This read qualifies derived rows against their unique accepted parent from
 // the same canonical sealed block. A batch-looking transfer cannot authorize
 // itself merely by declaring a transferVersion or copying a child descriptor.
@@ -527,9 +696,10 @@ export async function verifiedWorkBatchEventIds(pool, rows, network, evidence = 
   if (candidateIds.some(id => !Number.isSafeInteger(id) || id < 1) || new Set(candidateIds).size !== candidateIds.length) {
     throw new Error("Canonical WORK batch history has no unique event identity.");
   }
-  if (evidence) return qualifiedWorkBatchEventIds(pool, network, candidates, candidateIds, evidence);
-  return withWorkBatchEvidence(pool, "batch1", (evidence, timing) =>
-    qualifiedWorkBatchEventIds(pool, network, candidates, candidateIds, evidence, timing));
+  return withCheckedWorkBatchRows(pool, network, candidates, evidence, rows => evidence
+    ? qualifiedWorkBatchEventIds(pool, network, rows, evidence)
+    : withWorkBatchEvidence(pool, "batch1", (evidence, timing) =>
+      qualifiedWorkBatchEventIds(pool, network, rows, evidence, timing)));
 }
 
 const WORK_BATCH_FAMILY_KEY_SQL = `
@@ -542,7 +712,8 @@ const WORK_BATCH_FAMILY_KEY_SQL = `
   ORDER BY child.event_id
 `;
 
-async function qualifiedWorkBatchEventIds(pool, network, candidates, candidateIds, evidence, timing) {
+async function qualifiedWorkBatchEventIds(pool, network, candidates, evidence, timing) {
+  const candidateIds = candidates.map(row => Number(row.event_id));
   const verified = new Set();
   if (timing) timing.candidates += candidates.length;
   // Complete families are qualified once per evidence map; families already in

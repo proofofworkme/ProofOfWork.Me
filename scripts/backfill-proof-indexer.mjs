@@ -19,7 +19,7 @@ import {
   validateWorkMailBatchActivationMarker,
   workMailBatchActivationMarkerFromTransition,
 } from "../server/work-mail-batch-declaration.mjs";
-import { verifiedWorkBatchEventIds, assertNoSealedWorkBatchAuthority } from "../server/db/work-batch-reader.mjs";
+import { assertNoSealedWorkBatchAuthority, rememberCheckedWorkBatchFamilies, uncheckedWorkBatchFamilies, verifiedWorkBatchEventIds, workBatchEventsSql, workBatchRowVersionSql } from "../server/db/work-batch-reader.mjs";
 import { validateWorkBatchV1PendingDecision } from "../server/work-batch-transaction.mjs";
 import {
   WORK_BATCH_ACTIVATION_META_KEY,
@@ -81,6 +81,8 @@ import {
   proofIndexCanonicalEventRelationParity,
   proofIndexEventParticipantsForItem,
   proofIndexEventRefsForItem,
+  proofIndexEventRelationValueIsLong,
+  PROOF_INDEX_LONG_ID_KEY_SQL,
   proofIndexMailParticipantAliasesForItem,
 } from "../server/proof-index-event-relations.mjs";
 import {
@@ -179,6 +181,7 @@ import {
   validateWorkAmoV5SufficientState,
   validateWorkAmoV5FrozenTerms,
   validateWorkAmoV5ReferencedAuthorization,
+  parseWorkAmoV5PwmMessages,
   parseWorkAmoV5RawPwdnsRecord,
   isWorkAmoV5LivenetAddress,
   workAmoCanonicalPositionPrecedes,
@@ -186,6 +189,9 @@ import {
   workAmoV5CanonicalStateCommitment,
   workAmoV5ConsensusEventKind,
   workAmoV5EventSetCommitment,
+  workAmoV5HasNoTextStorageNul,
+  workAmoV5JsonHasText,
+  workAmoV5WholeText,
 } from "../server/work-amo-v5.mjs";
 import {
   WORK_AMO_V5_H_MINUS_ONE_SEED_EVIDENCE_MODEL,
@@ -199,6 +205,7 @@ import {
   normalizeInceptionHMinusOneWitness,
   workAmoV5RawGenericStateCommitment,
   workAmoV5RawIdStateCommitment,
+  workAmoV5ReplayRecordsWithDerived,
 } from "../server/work-amo-v5-raw.mjs";
 import {
   normalizedWorkAmoV5Bip141Witness,
@@ -3844,6 +3851,9 @@ async function readJson(requestedUrl, options = {}) {
         ...(options.body === undefined
           ? {}
           : { "content-type": "application/json" }),
+        // The API closes a connection that is idle for a few seconds, and the
+        // work between two verifier calls can take longer.
+        ...(internalVerifier ? { connection: "close" } : {}),
       };
       if (
         internalVerifier &&
@@ -4020,6 +4030,49 @@ async function bitcoinRpc(method, params = []) {
     }
   }
   throw lastError;
+}
+
+// Many posts and files of one block can name the same parts. What Core answers
+// for a confirmed transaction and its block is asked once per run. The callers
+// still check, at every use, that those blocks are on the active chain.
+const LINKED_FILE_READ_CHARACTERS_MAX = 64_000_000;
+const linkedFileReads = new Map();
+let linkedFileReadCharacters = 0;
+
+async function linkedFileRpc(method, params = []) {
+  const key =
+    ["getblockheader", "getrawtransaction"].includes(method) &&
+    params.length === 2 &&
+    params[1] === true
+      ? `${method}:${params[0]}`
+      : "";
+  if (linkedFileReads.has(key)) {
+    return { ...linkedFileReads.get(key) };
+  }
+  const answer = await bitcoinRpc(method, params);
+  if (!key || !(answer?.confirmations > 0)) {
+    return answer;
+  }
+  const { blockhash, confirmations, hash, height, hex, previousblockhash, txid } =
+    answer;
+  linkedFileReads.set(key, {
+    blockhash,
+    confirmations,
+    hash,
+    height,
+    hex,
+    previousblockhash,
+    txid,
+  });
+  linkedFileReadCharacters += 200 + String(hex ?? "").length;
+  for (const [oldest, { hex: oldestHex }] of linkedFileReads) {
+    if (linkedFileReadCharacters <= LINKED_FILE_READ_CHARACTERS_MAX) {
+      break;
+    }
+    linkedFileReads.delete(oldest);
+    linkedFileReadCharacters -= 200 + String(oldestHex ?? "").length;
+  }
+  return answer;
 }
 
 const RAW_TRANSACTION_CACHE = new Map();
@@ -4341,12 +4394,10 @@ function protocolMessagesFromTx(tx, binaryCandidates) {
 }
 
 function protocolMessagesContainInceptionBond(messages) {
-  return (Array.isArray(messages) ? messages : []).some((message) => {
-    const text = String(
-      typeof message === "string" ? message : message?.text ?? "",
-    ).trim().toLowerCase();
-    return text === "pwm1:m:incb";
-  });
+  const texts = (Array.isArray(messages) ? messages : []).map((message) =>
+    typeof message === "string" ? message : message?.text ?? "",
+  );
+  return parseWorkAmoV5PwmMessages(texts)?.tokenFamily === "INCB";
 }
 
 function satsFromVoutValue(value) {
@@ -4387,19 +4438,103 @@ function addressFromVout(vout) {
   );
 }
 
+// What a whole transaction says, read once for all of its records.
+const transactionFacts = new WeakMap();
+
+function transactionFact(tx, name, read) {
+  if (!tx || typeof tx !== "object") {
+    return read();
+  }
+  const facts = transactionFacts.get(tx) ?? new Map();
+  transactionFacts.set(tx, facts);
+  if (!facts.has(name)) {
+    facts.set(name, read());
+  }
+  return facts.get(name);
+}
+
 function paymentOutputsBeforeProtocol(tx, protocolIndex) {
-  return (tx?.vout ?? [])
-    .filter((_vout, index) =>
-      Number.isSafeInteger(Number(protocolIndex))
-        ? index < Number(protocolIndex)
-        : true,
-    )
-    .map((vout) => ({
-      address: addressFromVout(vout),
-      amountSats: satsFromVout(vout),
-      vout: Number(vout.n ?? 0),
-    }))
-    .filter((output) => output.address && output.amountSats > 0n);
+  const payments = transactionFact(tx, "payments", () =>
+    (tx?.vout ?? [])
+      .map((vout, index) => ({
+        address: addressFromVout(vout),
+        amountSats: satsFromVout(vout),
+        index,
+        vout: Number(vout.n ?? 0),
+      }))
+      .filter((output) => output.address && output.amountSats > 0n),
+  );
+  return Number.isSafeInteger(Number(protocolIndex))
+    ? payments.filter(({ index }) => index < Number(protocolIndex))
+    : payments;
+}
+
+// A record lists the payments before it. When the records of one transaction
+// would list more than this many together, each lists the ones since the record
+// before it. Boost needs the full prefix for payment checks. Keep totals by
+// address when small, otherwise partition the outputs between Boost records.
+// The complete Boost history can then verify each prefix in output order.
+const LISTED_PAYMENTS_MAX = 1_000;
+
+function listedPayments(tx, message, payments) {
+  if (message?.prefix === "pwm1:") {
+    return payments;
+  }
+  const shortened = transactionFact(tx, "shortenedLists", () => {
+    const paid = paymentOutputsBeforeProtocol(tx);
+    const previousRecords = new Map();
+    const addresses = new Set();
+    let last = -1;
+    let before = 0;
+    let listed = 0;
+    let listedAddresses = 0;
+    for (const { prefix, voutIndex } of protocolMessagesFromTx(tx)) {
+      if (prefix !== "pwm1:") {
+        for (; paid[before]?.index < voutIndex; before += 1) {
+          addresses.add(paid[before].address);
+        }
+        listed += before;
+        listedAddresses += prefix === "pwb1:" ? addresses.size : 0;
+        previousRecords.set(voutIndex, last);
+        last = voutIndex;
+      }
+    }
+    return listed > LISTED_PAYMENTS_MAX
+      ? { byAddress: listedAddresses <= Math.min(LISTED_PAYMENTS_MAX, outputBytes(tx)), previousRecords }
+      : null;
+  });
+  if (!shortened) {
+    return payments;
+  }
+  if (message?.prefix === "pwb1:" && shortened.byAddress) {
+    return paymentsByAddress(payments);
+  }
+  const previous = shortened.previousRecords.get(message?.voutIndex) ?? -1;
+  return payments.filter(({ index }) => index > previous);
+}
+
+// One entry for each address: what it got together, at its first output.
+function paymentsByAddress(payments) {
+  const paid = new Map();
+  for (const payment of payments) {
+    const entry = paid.get(payment.address);
+    if (entry) {
+      entry.amountSats += payment.amountSats;
+    } else {
+      paid.set(payment.address, { ...payment });
+    }
+  }
+  return [...paid.values()];
+}
+
+function outputBytes(tx) {
+  return (tx?.vout ?? []).reduce(
+    (bytes, vout) =>
+      bytes +
+      9 +
+      String(vout?.scriptPubKey?.hex ?? vout?.scriptpubkey ?? "").length / 2,
+    0,
+  );
 }
 
 function senderAddressFromTx(tx) {
@@ -4483,22 +4618,6 @@ function decodeBase64UrlText(value) {
   }
 }
 
-function canonicalJsonValueContainsU0000(value) {
-  if (typeof value === "string") {
-    return value.includes("\u0000");
-  }
-  if (Array.isArray(value)) {
-    return value.some(canonicalJsonValueContainsU0000);
-  }
-  if (value && typeof value === "object") {
-    return Object.entries(value).some(
-      ([key, entry]) =>
-        key.includes("\u0000") || canonicalJsonValueContainsU0000(entry),
-    );
-  }
-  return false;
-}
-
 function decodeBase64UrlJson(value) {
   try {
     const normalized = String(value ?? "").replace(/-/gu, "+").replace(/_/gu, "/");
@@ -4507,9 +4626,18 @@ function decodeBase64UrlJson(value) {
       "=",
     );
     const decoded = JSON.parse(Buffer.from(padded, "base64").toString("utf8"));
-    return canonicalJsonValueContainsU0000(decoded) ? null : decoded;
+    return workAmoV5HasNoTextStorageNul(decoded) ? decoded : null;
   } catch {
     return null;
+  }
+}
+
+// The credit a sale ticket names, or nothing when that is not text.
+function saleTicketTokenId(encoded) {
+  try {
+    return String(decodeBase64UrlJson(encoded)?.tokenId ?? "").toLowerCase();
+  } catch {
+    return "";
   }
 }
 
@@ -4544,7 +4672,7 @@ function decodeCanonicalBase64UrlJsonObject(value) {
     return decoded &&
       typeof decoded === "object" &&
       !Array.isArray(decoded) &&
-      !canonicalJsonValueContainsU0000(decoded)
+      workAmoV5HasNoTextStorageNul(decoded)
       ? decoded
       : null;
   } catch {
@@ -4591,7 +4719,7 @@ function baseProtocolItem(tx, message, kind) {
     protocol: message.prefix.replace(/:$/u, ""),
     protocolVout: Number(message?.voutIndex),
     recordOrdinal: 0,
-    recipients: payments.map((output) => ({
+    recipients: listedPayments(tx, message, payments).map((output) => ({
       address: output.address,
       amountSats: output.amountSats.toString(),
       vout: output.vout,
@@ -4695,7 +4823,7 @@ function aggregatePwmProtocolItem(tx, messages) {
     }
     if (!attachmentAccumulator) {
       attachmentAccumulator = {
-        chunks: Array.from({ length: total }, () => ""),
+        chunks: new Map(),
         mime,
         name,
         sha256,
@@ -4709,21 +4837,25 @@ function aggregatePwmProtocolItem(tx, messages) {
       attachmentAccumulator.sha256 !== sha256 ||
       attachmentAccumulator.size !== size ||
       attachmentAccumulator.total !== total ||
-      attachmentAccumulator.chunks[index]
+      attachmentAccumulator.chunks.get(index)
     ) {
       attachmentMalformed = true;
       continue;
     }
-    attachmentAccumulator.chunks[index] = parts[6];
+    attachmentAccumulator.chunks.set(index, parts[6]);
   }
 
   let attachment;
   if (
     !attachmentMalformed &&
     attachmentAccumulator &&
-    attachmentAccumulator.chunks.every(Boolean)
+    attachmentAccumulator.chunks.size === attachmentAccumulator.total &&
+    [...attachmentAccumulator.chunks.values()].every(Boolean)
   ) {
-    const data = attachmentAccumulator.chunks.join("");
+    const data = Array.from(
+      { length: attachmentAccumulator.total },
+      (_, index) => attachmentAccumulator.chunks.get(index),
+    ).join("");
     const bytes = decodedBase64UrlBytes(data);
     if (
       bytes &&
@@ -4768,11 +4900,23 @@ function aggregatePwmProtocolItem(tx, messages) {
   };
 }
 
-function canonicalBondMintItemsFromMailItem(item) {
+// With the block replay at hand, its record decides whether a mail is a bond
+// and which outputs pay it.
+function canonicalBondMintItemsFromMailItem(mailItem, mailReplay = null) {
+  const output =
+    mailReplay?.outcome?.valid === true ? mailReplay.output : null;
+  const item = mailReplay
+    ? {
+        ...mailItem,
+        kind: output?.classification?.kind,
+        recipients: output?.recipients,
+      }
+    : mailItem;
   const bondTag = bondTagForKind(item?.kind);
   if (!bondTag || item?.confirmed !== true) {
     return [];
   }
+  const mintedAddresses = new Set();
   return (Array.isArray(item?.recipients) ? item.recipients : []).flatMap(
     (recipient, recipientIndex) => {
       const minterAddress = String(recipient?.address ?? "").trim();
@@ -4780,6 +4924,15 @@ function canonicalBondMintItemsFromMailItem(item) {
       if (!minterAddress || !/^[1-9]\d*$/u.test(amount)) {
         return [];
       }
+      // One INCB mint covers every payment of its recipient.
+      if (
+        mailReplay &&
+        bondTag.tokenId === INCB_TOKEN_ID &&
+        mintedAddresses.has(minterAddress)
+      ) {
+        return [];
+      }
+      mintedAddresses.add(minterAddress);
       return [
         {
           amount,
@@ -4891,24 +5044,31 @@ function workUsdQuoteItemFromMessage(tx, message) {
   const usdPer100mProofsQ8 = canonicalIntegerText(parts[5], {
     positive: true,
   });
-  const validQuoteRecords = protocolMessagesFromTx(tx).filter((candidate) =>
-    Boolean(parseWorkAmoUsdQuoteRecord(candidate?.text)),
+  const quoteRecordCount = transactionFact(
+    tx,
+    "quoteRecords",
+    () =>
+      protocolMessagesFromTx(tx).filter((candidate) =>
+        Boolean(parseWorkAmoUsdQuoteRecord(candidate?.text)),
+      ).length,
   );
-  const registryPayments = (Array.isArray(tx?.vout) ? tx.vout : [])
-    .map((output, voutIndex) => ({
-      amountSats: satsFromVout(output),
-      address: addressFromVout(output),
-      vout: Number(output?.n ?? voutIndex),
-    }))
-    .filter(
-      (output) =>
-        output.address === WORK_AMO_USD_QUOTE_REGISTRY_ADDRESS &&
-        output.amountSats >= WORK_AMO_USD_QUOTE_MIN_PAYMENT_SATS &&
-        Number.isSafeInteger(output.vout) &&
-        output.vout >= 0,
-    );
-  registryPayments.sort((left, right) => left.vout - right.vout);
-  const registryPayment = registryPayments[0] ?? null;
+  const registryPayment = transactionFact(tx, "quotePayment", () => {
+    const registryPayments = (Array.isArray(tx?.vout) ? tx.vout : [])
+      .map((output, voutIndex) => ({
+        amountSats: satsFromVout(output),
+        address: addressFromVout(output),
+        vout: Number(output?.n ?? voutIndex),
+      }))
+      .filter(
+        (output) =>
+          output.address === WORK_AMO_USD_QUOTE_REGISTRY_ADDRESS &&
+          output.amountSats >= WORK_AMO_USD_QUOTE_MIN_PAYMENT_SATS &&
+          Number.isSafeInteger(output.vout) &&
+          output.vout >= 0,
+      );
+    registryPayments.sort((left, right) => left.vout - right.vout);
+    return registryPayments[0] ?? null;
+  });
   const registryPaymentSats = registryPayment?.amountSats ?? 0n;
   const registryPaymentVout = registryPayment?.vout ?? null;
   const item = {
@@ -4918,7 +5078,7 @@ function workUsdQuoteItemFromMessage(tx, message) {
     declarationTxid,
     previousQuoteTxid,
     quoteSequence: sequence,
-    recordCount: validQuoteRecords.length,
+    recordCount: quoteRecordCount,
     registryAddress: WORK_AMO_USD_QUOTE_REGISTRY_ADDRESS,
     registryPaymentSats: registryPaymentSats.toString(),
     registryPaymentVout,
@@ -4940,7 +5100,7 @@ function workUsdQuoteItemFromMessage(tx, message) {
     !sequence ||
     !isHexTxid(previousQuoteTxid) ||
     !usdPer100mProofsQ8 ||
-    validQuoteRecords.length !== 1 ||
+    quoteRecordCount !== 1 ||
     item.authorityScriptpubkey !==
       WORK_AMO_USD_QUOTE_AUTHORITY_SCRIPTPUBKEY ||
     registryPaymentSats < WORK_AMO_USD_QUOTE_MIN_PAYMENT_SATS ||
@@ -5064,7 +5224,7 @@ function validBoostSocialItem(item) {
       );
 }
 
-function validBoostFollowItem(item, targetAddress) {
+function validBoostFollowItem(item, targetAddress, payments) {
   if (!boostRegistryFeePaid(item)) {
     return invalidProtocolItem(
       item,
@@ -5073,7 +5233,7 @@ function validBoostFollowItem(item, targetAddress) {
   }
   if (
     item.action === "follow" &&
-    boostPaymentToAddressSats(item, targetAddress) < 546n
+    boostPaymentToAddressSats({ recipients: payments }, targetAddress) < 546n
   ) {
     return invalidProtocolItem(
       item,
@@ -5086,6 +5246,14 @@ function validBoostFollowItem(item, targetAddress) {
 function boostSelfSend(base, senderAddress) {
   const sender = normalizedText(senderAddress);
   return Boolean(sender && boostPaymentToAddressSats(base, sender) > 0n);
+}
+
+function listsFewerPayments(item) {
+  const listed = (Array.isArray(item?.recipients) ? item.recipients : []).reduce(
+    (total, { amountSats }) => total + BigInt(amountSats ?? 0),
+    0n,
+  );
+  return listed < BigInt(item?.amountSats ?? 0);
 }
 
 function boostPostItemFromJson(tx, message, action, post) {
@@ -5132,15 +5300,17 @@ function boostPostItemFromJson(tx, message, action, post) {
     tags: article ? ["Boost", "Publish", "Article"] : ["Boost", action === "reply" ? "Reply" : "Post"],
     targetTxid: parentTxid || undefined,
     text,
-    title: article ? "Publish article" : (text ? text.slice(0, 90) : action === "reply" ? "Boost reply" : "Boost post"),
+    title: article ? "Publish article" : (text ? workAmoV5WholeText(text.slice(0, 90)) : action === "reply" ? "Boost reply" : "Boost post"),
     tweet: tweet ?? undefined,
     workSignalSubatoms: workSignalSubatoms || undefined,
   };
   if (articleDeclared) {
-    const carrierBytes = publishArticleDataCarrierBytes(tx);
+    const carrierBytes = transactionFact(tx, "carrierBytes", () =>
+      publishArticleDataCarrierBytes(tx),
+    );
     if (action !== "post" || post?.v !== 1 || !article || media ||
         carrierBytes === null || carrierBytes > PUBLISH_DATA_CARRIER_LIMIT ||
-        (article.v === 1 ? publishArticleBodyFromRecords(protocolMessagesFromTx(tx), article,
+        (article.v === 1 ? publishArticleBodyFromRecords(transactionFact(tx, "records", () => protocolMessagesFromTx(tx)), article,
           bytes => createHash("sha256").update(bytes).digest("hex")) === null :
           !linkedArticleEvidenceMatches(article, { txid: tx.txid, blockHeight: base.blockHeight,
             blockHash: base.blockHash, protocolVout: base.protocolVout }, linkedArticleEvidenceForTx(tx)))) {
@@ -5164,7 +5334,10 @@ function boostPostItemFromJson(tx, message, action, post) {
   }
   if (
     action === "post" &&
-    !boostSelfSend(base, sender) &&
+    !boostSelfSend(
+      { recipients: paymentOutputsBeforeProtocol(tx, message.voutIndex) },
+      sender,
+    ) &&
     !canonicalWorkSubatomsText(item.workSignalSubatoms)
   ) {
     return invalidProtocolItem(
@@ -5216,9 +5389,10 @@ function boostItemFromMessage(tx, message) {
         ? `Tip ${formatWorkSubatoms(workTip.amountSubatoms)} WORK for ${targetTxid}`
         : `Tip ${tip?.amountSats ?? 0} proofs for ${targetTxid}`,
       tags: workTip ? ["Boost", "Tip", "WORK"] : ["Boost", "Tip"] };
-    const tips = protocolMessagesFromTx(tx).filter(record => /^pwb1:tip(?:2)?:/u.test(String(record.text)));
+    const tipCount = transactionFact(tx, "tips", () =>
+      protocolMessagesFromTx(tx).filter(record => /^pwb1:tip(?:2)?:/u.test(String(record.text))).length);
     // One association may bind one proof payment or one canonical WORK send.
-    const valid = tips.length === 1 && (workTip
+    const valid = tipCount === 1 && (workTip
       ? BigInt(base.amountSats ?? 0) === 0n
       : tip && BigInt(base.amountSats ?? 0) >= BigInt(tip.amountSats));
     return valid ? [{ ...item, valid: true }]
@@ -5227,6 +5401,8 @@ function boostItemFromMessage(tx, message) {
 
   if (action === "profile" && parts.length === 3) {
     const profile = boostJsonPayload(parts[2]);
+    const cut = (value, length) =>
+      workAmoV5WholeText(boostText(value).slice(0, length));
     const image = boostMediaPointer(
       profile?.image ?? profile?.avatar ?? profile?.profilePicture,
     );
@@ -5240,21 +5416,21 @@ function boostItemFromMessage(tx, message) {
       authorAddress: sender,
       currentOwnerAddress: sender,
       detail: boostText(profile?.bio),
-      displayName: boostText(profile?.name).slice(0, 50),
-      location: boostText(profile?.location).slice(0, 30) || "ProofOfWork",
+      displayName: cut(profile?.name, 50),
+      location: cut(profile?.location, 30) || "ProofOfWork",
       profile: {
         ...(image ? { image } : profile?.image === null ? { image: null } : {}),
         ...(banner ? { banner } : profile?.banner === null ? { banner: null } : {}),
-        bio: boostText(profile?.bio).slice(0, 160),
+        bio: cut(profile?.bio, 160),
         id: profileId || undefined,
         intent:
           profile?.intent && typeof profile.intent === "object"
             ? profile.intent
             : undefined,
-        location: boostText(profile?.location).slice(0, 30) || "ProofOfWork",
-        name: boostText(profile?.name).slice(0, 50),
+        location: cut(profile?.location, 30) || "ProofOfWork",
+        name: cut(profile?.name, 50),
         profileId: profileId || undefined,
-        website: boostText(profile?.website).slice(0, 100),
+        website: cut(profile?.website, 100),
       },
       profileId: profileId || undefined,
       proofSignalSats: boostSignalSats(base, false),
@@ -5306,7 +5482,13 @@ function boostItemFromMessage(tx, message) {
     if (!targetAddress) {
       return [invalidProtocolItem(item, "Boost follow target is missing.")];
     }
-    return [validBoostFollowItem(item, targetAddress)];
+    return [
+      validBoostFollowItem(
+        item,
+        targetAddress,
+        paymentOutputsBeforeProtocol(tx, message.voutIndex),
+      ),
+    ];
   }
 
   if (action === "post" && parts.length === 3) {
@@ -5439,7 +5621,31 @@ function boostItemFromMessage(tx, message) {
   ];
 }
 
-function protocolItemsFromTx(tx, message) {
+function malformedProtocolKind(protocol) {
+  return {
+    pwa1: "work-usd-quote",
+    pwid1: "id-event",
+    pwdns1: "dns-event",
+    pwb1: "boost-event",
+    pwt1: "token-event",
+  }[protocol] ?? "protocol-event";
+}
+
+function malformedProtocolItem(tx, message, reason) {
+  return invalidProtocolItem(
+    {
+      ...baseProtocolItem(
+        tx,
+        message,
+        malformedProtocolKind(String(message?.prefix ?? "").slice(0, -1)),
+      ),
+      reasonCode: String(message?.reasonCode ?? ""),
+    },
+    reason,
+  );
+}
+
+function protocolItemsFromTx(tx, message, readTicket = (ticket) => ticket) {
   if (message.prefix === "pwc1:") {
     const base = baseProtocolItem(tx, message, "code-commit");
     const output = item => {
@@ -5448,11 +5654,13 @@ function protocolItemsFromTx(tx, message) {
       try { scriptpubkey_address = bitcoin.address.fromOutputScript(Buffer.from(scriptpubkey, "hex"), NETWORK === "livenet" ? bitcoin.networks.bitcoin : bitcoin.networks.testnet); } catch { /* non-address-bearing script */ }
       return { value: exactCodeOutputProofs(item) ?? "", scriptpubkey, scriptpubkey_address };
     };
-    const event = verifyCodeTransaction({ txid: tx.txid, status: base.confirmed ? "confirmed" : "pending",
-      blockHeight: base.blockHeight, blockHash: base.blockHash, blockTransactionIndex: base.blockIndex,
-      vin: (tx.vin ?? []).map(input => ({ ...input, ...(input.prevout ? { prevout: output(input.prevout) } : {}) })),
-      vout: (tx.vout ?? []).map(output),
-    }, { network: NETWORK, structuralOnly: true, sha256: bytes => createHash("sha256").update(bytes).digest("hex") });
+    // The answer is about the whole transaction and its place in the chain.
+    const event = transactionFact(tx, `code:${base.confirmed}:${base.blockHeight}:${base.blockHash}:${base.blockIndex}`, () =>
+      verifyCodeTransaction({ txid: tx.txid, status: base.confirmed ? "confirmed" : "pending",
+        blockHeight: base.blockHeight, blockHash: base.blockHash, blockTransactionIndex: base.blockIndex,
+        vin: (tx.vin ?? []).map(input => ({ ...input, ...(input.prevout ? { prevout: output(input.prevout) } : {}) })),
+        vout: (tx.vout ?? []).map(output),
+      }, { network: NETWORK, structuralOnly: true, sha256: bytes => createHash("sha256").update(bytes).digest("hex") }));
     return [{ ...base, ...event, protocolVout: message.voutIndex, recordOrdinal: 0,
       amountSats: "0", dataBytes: 0, selfPaymentSats: event?.amountSats ?? "0",
       title: event?.metadata?.name ?? event?.path ?? "Code candidate",
@@ -5460,19 +5668,10 @@ function protocolItemsFromTx(tx, message) {
       structuralValid: event?.valid === true, codeAuthority: "requires-complete-repository-head-replay" }];
   }
   if (message?.decodeValid === false) {
-    const invalidKind = {
-      "pwa1:": "work-usd-quote",
-      "pwid1:": "id-event",
-      "pwdns1:": "dns-event",
-      "pwb1:": "boost-event",
-      "pwt1:": "token-event",
-    }[message?.prefix] ?? "protocol-event";
     return [
-      invalidProtocolItem(
-        {
-          ...baseProtocolItem(tx, message, invalidKind),
-          reasonCode: String(message?.reasonCode ?? ""),
-        },
+      malformedProtocolItem(
+        tx,
+        message,
         String(message?.reasonCode ?? "Malformed canonical OP_RETURN."),
       ),
     ];
@@ -5586,17 +5785,18 @@ function protocolItemsFromTx(tx, message) {
       return [invalidProtocolItem(base, "Malformed DNS protocol event.")];
     }
     if (parsed.kind.startsWith("dns-subdomain-")) {
-      const carrierCount = canonicalRawProtocolRecordSetFromTransaction(tx).records.filter(record =>
-        record.protocol === "pwdns1" && record.rawRecordParts?.some(part =>
-          String(part.payloadHex ?? "").startsWith(Buffer.from(DNS_SUBDOMAIN_PREFIX).toString("hex")))).length;
+      const carrierCount = transactionFact(tx, "subdomainRecords", () =>
+        canonicalRawProtocolRecordSetFromTransaction(tx).records.filter(record =>
+          record.protocol === "pwdns1" && record.rawRecordParts?.some(part =>
+            String(part.payloadHex ?? "").startsWith(Buffer.from(DNS_SUBDOMAIN_PREFIX).toString("hex")))).length);
       const authorAddress = dnsSubdomainSelfSendAuthor({
         txid: base.txid, recordOrdinal: base.recordOrdinal,
         protocolVout: base.protocolVout, subdomainCarrierCount: carrierCount,
         inputAddresses: (tx.vin ?? []).map(input => input?.prevout?.scriptpubkey_address ??
           input?.prevout?.scriptPubKey?.address ?? null),
         hasCoinbaseInput: (tx.vin ?? []).some(input => input?.coinbase !== undefined || input?.is_coinbase === true),
-        outputs: (base.recipients ?? []).map(output => ({ vout: output.vout,
-          address: output.address, valueSats: output.amountSats })),
+        outputs: paymentOutputsBeforeProtocol(tx, message.voutIndex).map(output => ({ vout: output.vout,
+          address: output.address, valueSats: output.amountSats.toString() })),
       }, { validateAddress: address => isWorkAmoV5LivenetAddress(address) });
       const child = { ...base, ...parsed, authorAddress,
         title: `DNS subdomain ${parsed.action}`, detail: `${parsed.label}.${parsed.parent}.pow`,
@@ -5729,11 +5929,12 @@ function protocolItemsFromTx(tx, message) {
     ];
   }
   if (action === "list5") {
-    const item = tokenListingItemFromTicket(tx, message, decodeBase64UrlJson(parts[2]));
+    const ticket = readTicket(decodeBase64UrlJson(parts[2]));
+    const item = tokenListingItemFromTicket(tx, message, ticket);
     return item ? [item] : [baseProtocolItem(tx, message, "token-listing")];
   }
   if (action === "seal5") {
-    const ticket = decodeBase64UrlJson(parts[3]);
+    const ticket = readTicket(decodeBase64UrlJson(parts[3]));
     const item = tokenListingItemFromTicket(tx, message, ticket);
     const listingId = String(
       parts[2] ?? ticket?.anchorTxid ?? item?.listingId ?? "",
@@ -5767,7 +5968,7 @@ function protocolItemsFromTx(tx, message) {
     ];
   }
   if (action === "buy5") {
-    const saleAuthorization = decodeBase64UrlJson(parts[4]);
+    const saleAuthorization = readTicket(decodeBase64UrlJson(parts[4]));
     return [
       {
         ...baseProtocolItem(tx, message, "token-sale"),
@@ -5783,6 +5984,69 @@ function protocolItemsFromTx(tx, message) {
     ];
   }
   return [baseProtocolItem(tx, message, "token-event")];
+}
+
+// The database holds no text that ends on half of a two-unit character.
+function jsonTextIsWellFormed(json) {
+  const pending = [json];
+  while (pending.length > 0) {
+    const value = pending.pop();
+    if (typeof value === "string" && !value.isWellFormed()) {
+      return false;
+    }
+    if (value && typeof value === "object") {
+      for (const [key, entry] of Object.entries(value)) {
+        pending.push(key, entry);
+      }
+    }
+  }
+  return true;
+}
+
+// The engine reads its own fields of a credit's sale ticket and ignores every
+// other one. This is the ticket without the fields that have no text form.
+function saleTicketWithText(ticket) {
+  return ticket && typeof ticket === "object" && !Array.isArray(ticket)
+    ? Object.fromEntries(
+        Object.entries(ticket).filter(
+          (field) => jsonTextIsWellFormed(field) && workAmoV5JsonHasText(field),
+        ),
+      )
+    : ticket;
+}
+
+// The later steps read some of a record's own values as text.
+function protocolItemIsReadable(item) {
+  if (!jsonTextIsWellFormed(item)) {
+    return false;
+  }
+  if (!workAmoV5JsonHasText(item)) {
+    rawProtocolItemMatchesCanonical(item, item, String(item.kind));
+    preparedProtocolItemsWithCanonicalMailAttachments([item]);
+    participantsForItem(item);
+    refsForItem(item);
+    normalizedLowerText(item.saleAuthorization?.version);
+  }
+  return true;
+}
+
+// A sale ticket is read whole. When its item cannot be read, it is read once
+// more without the fields that have no text form. A record that still cannot be
+// read is kept as malformed, in its own place.
+function protocolItemsForRecord(tx, message) {
+  for (const readTicket of [undefined, saleTicketWithText]) {
+    try {
+      const items = protocolItemsFromTx(tx, message, readTicket);
+      if (items.every(protocolItemIsReadable)) {
+        return items;
+      }
+    } catch {
+      // The transaction is fixed, so reading it again cannot end differently.
+    }
+  }
+  return [
+    malformedProtocolItem(tx, message, "Unreadable ProofOfWork protocol record."),
+  ];
 }
 
 function rawProtocolItemsForTx(tx, messages) {
@@ -5813,12 +6077,15 @@ function rawProtocolItemsForTx(tx, messages) {
   return [
     ...(mailItem ? [mailItem] : []),
     ...(invalidMailItem ? [invalidMailItem] : []),
-    ...canonicalBondMintItemsFromMailItem(mailItem),
+    ...canonicalBondMintItemsFromMailItem(
+      mailItem ?? invalidMailItem,
+      pwmMessages[0]?.mailReplay,
+    ),
     ...messages
       .filter((message) =>
         ["pwa1:", "pwid1:", "pwdns1:", "pwb1:", "pwt1:", "pwc1:"].includes(message?.prefix),
       )
-      .flatMap((message) => protocolItemsFromTx(tx, message)),
+      .flatMap((message) => protocolItemsForRecord(tx, message)),
   ];
 }
 
@@ -5881,16 +6148,10 @@ function tokenScopesForProtocolMessage(txid, text) {
   ) {
     scopes.add(parts[2].toLowerCase());
   }
-  if (action === "list5") {
-    const ticket = decodeBase64UrlJson(parts[2]);
-    if (isHexTxid(ticket?.tokenId)) {
-      scopes.add(String(ticket.tokenId).toLowerCase());
-    }
-  }
-  if (action === "seal5") {
-    const ticket = decodeBase64UrlJson(parts[3]);
-    if (isHexTxid(ticket?.tokenId)) {
-      scopes.add(String(ticket.tokenId).toLowerCase());
+  if (action === "list5" || action === "seal5") {
+    const tokenId = saleTicketTokenId(parts[action === "list5" ? 2 : 3]);
+    if (isHexTxid(tokenId)) {
+      scopes.add(tokenId);
     }
   }
   if (scopes.size === 0) {
@@ -5938,10 +6199,14 @@ function tokenRecoveryKindsForProtocolMessage(text) {
 }
 
 function recoveryEndpointSpecs(txid, message) {
+  const mailReplay = message.mailReplay;
   if (
     message.prefix === "pwm1:" &&
-    String(message.text ?? "").trim().toLowerCase() ===
-      `pwm1:m:${INCEPTION_BOND_MEMO}`
+    (mailReplay
+      ? mailReplay.outcome?.valid === true &&
+        mailReplay.output?.classification?.tokenFamily === "INCB"
+      : String(message.text ?? "").trim().toLowerCase() ===
+        `pwm1:m:${INCEPTION_BOND_MEMO}`)
   ) {
     return [
       {
@@ -7723,6 +7988,29 @@ function rawProtocolItemMatchesCanonical(rawItem, canonicalItem, kind) {
   return !canonicalAmount || !rawAmount || canonicalAmount === rawAmount;
 }
 
+// The engine takes the amount of an ordinary credit's List as a number and
+// rounds it down, so a ticket can write the listed amount in another form.
+function rawCreditListingMatchesCanonical(rawItem, canonicalItem, kind) {
+  if (
+    !kind.startsWith("token-listing") ||
+    isWorkTokenId(canonicalItem?.tokenId ?? rawItem?.tokenId)
+  ) {
+    return false;
+  }
+  const listedAmount = (item) => {
+    const amount = item?.saleAuthorization?.amount ?? item?.amount;
+    return workAmoV5JsonHasText(amount) ? Math.floor(Number(amount)) : null;
+  };
+  return (
+    listedAmount(rawItem) === listedAmount(canonicalItem) &&
+    rawProtocolItemMatchesCanonical(
+      { ...rawItem, amount: undefined },
+      canonicalItem,
+      kind,
+    )
+  );
+}
+
 function pendingVerifierRequestTimeoutMs(options = {}, nowMs = Date.now()) {
   const configured = Math.min(
     PENDING_LEGACY_VERIFIER_TIMEOUT_MS,
@@ -7742,20 +8030,60 @@ function pendingVerifierRequestTimeoutMs(options = {}, nowMs = Date.now()) {
     : Math.min(configured, remainingMs);
 }
 
+function protocolItemRecordKey(item) {
+  return `${Number(item?.protocolVout)}:${Number(item?.recordOrdinal)}`;
+}
+
+// True when every record has exactly one item, of its own protocol. The replay
+// binding drops a refused List or Seal copy at a place that is already filled.
+function protocolItemsFollowRecords(items, rawItems) {
+  const protocols = new Map(
+    rawItems.map((rawItem) => [
+      protocolItemRecordKey(rawItem),
+      rawItem?.protocol,
+    ]),
+  );
+  const filled = new Set();
+  for (const { item } of items) {
+    const key = protocolItemRecordKey(item);
+    if (filled.has(key)) {
+      if (
+        item?.valid === false &&
+        ["token-listing-invalid", "token-listing-sealed-invalid"].includes(
+          normalizedLowerText(item?.kind),
+        )
+      ) {
+        continue;
+      }
+      return false;
+    }
+    if (protocols.has(key) && protocols.get(key) !== item?.protocol) {
+      return false;
+    }
+    filled.add(key);
+  }
+  return [...protocols.keys()].every((key) => filled.has(key));
+}
+
+// A transaction that names more credits than this gets one answer for all.
+const CREDIT_VERIFIER_REQUESTS_MAX = 4;
+
 async function canonicalRecoveryItemsForTx(tx, messages, options = {}) {
   const txid = String(tx?.txid ?? "").trim().toLowerCase();
   const pendingTransaction = Number(tx?.height ?? 0) <= 0;
   const confirmedVerifierRequestTimeoutMs = () => {
+    // One transaction can hold a whole block of records.
+    const longestMs = 5 * 60_000;
     const configured = Number(
       options?.confirmedVerifierTimeoutMs ??
         globalThis.process?.env?.POW_INDEX_CONFIRMED_VERIFIER_TIMEOUT_MS ??
-        120_000,
+        longestMs,
     );
     return Math.min(
-      5 * 60_000,
+      longestMs,
       Math.max(
         30_000,
-        Math.floor(Number.isFinite(configured) ? configured : 120_000),
+        Math.floor(Number.isFinite(configured) ? configured : longestMs),
       ),
     );
   };
@@ -7772,6 +8100,28 @@ async function canonicalRecoveryItemsForTx(tx, messages, options = {}) {
   }
   if (specs.size === 0) {
     return [];
+  }
+  const creditSpecs = [...specs].filter(
+    ([, spec]) => spec.label === "token-verifier",
+  );
+  // A Buy and a Delist name a List and not its credit.
+  const asksForEveryCredit = creditSpecs.some(
+    ([, spec]) => spec.params.asset === "all",
+  );
+  let namesSeveralCredits = false;
+  if (
+    Number(tx?.height ?? 0) >= WORK_AMO_V5_ACTIVATION_HEIGHT &&
+    creditSpecs.length > CREDIT_VERIFIER_REQUESTS_MAX
+  ) {
+    for (const [key, spec] of creditSpecs) {
+      if (spec.params.asset !== INCB_TOKEN_ID) {
+        specs.delete(key);
+      }
+    }
+    specs.set("token-verifier:all", {
+      ...creditSpecs[0][1],
+      params: { asset: "all", txid },
+    });
   }
 
   const recovered = [];
@@ -7846,6 +8196,12 @@ async function canonicalRecoveryItemsForTx(tx, messages, options = {}) {
         );
       }
     }
+    if (asksForEveryCredit && spec.params.asset === "all") {
+      namesSeveralCredits =
+        new Set(
+          (payload?.items ?? []).flatMap(({ tokenId }) => tokenId || []),
+        ).size > 1;
+    }
     for (const item of Array.isArray(payload?.items) ? payload.items : []) {
       if (
         canonicalRecoveryItemMatchesTxid(item, txid) &&
@@ -7875,7 +8231,56 @@ async function canonicalRecoveryItemsForTx(tx, messages, options = {}) {
   ) {
     throw new Error(`Canonical verifier did not resolve protocol transaction ${txid}`);
   }
+  const hasReplay = Number(tx?.height ?? 0) >= WORK_AMO_V5_ACTIVATION_HEIGHT;
+  const context = {
+    deferredPendingVerifier,
+    hasReplay,
+    pendingTransaction,
+    tx,
+    txid,
+  };
+  const items = mergedCanonicalRecoveryItems(recovered, rawItems, context);
+  if (
+    !hasReplay ||
+    (!namesSeveralCredits && protocolItemsFollowRecords(items, rawItems))
+  ) {
+    return items;
+  }
+  // Records that look alike were paired out of place, or a Buy or Delist can
+  // look like one of another credit. Pair them by position, and prefer the
+  // answer that accepts a record over one that refuses it.
+  return mergedCanonicalRecoveryItems(
+    [
+      ...recovered.filter(({ item }) => item?.valid !== false),
+      ...recovered.filter(({ item }) => item?.valid === false),
+    ],
+    rawItems,
+    { ...context, byPosition: true },
+  );
+}
+
+function mergedCanonicalRecoveryItems(
+  recovered,
+  rawItems,
+  {
+    byPosition = false,
+    deferredPendingVerifier,
+    hasReplay,
+    pendingTransaction,
+    tx,
+    txid,
+  },
+) {
+  const rawIndexByRecord = new Map(
+    rawItems.map((rawItem, index) => [protocolItemRecordKey(rawItem), index]),
+  );
+  const answeredRecords = new Set();
   const usedRawItems = new Set();
+  const recordBytes = (rawItem) =>
+    rawItem?.workAmoV5RawScriptWitness?.scriptPubKeyHex;
+  // The raw items without an answer, chained in their order.
+  const nextUnusedRawItem = rawItems.map((_, index) => index + 1);
+  let firstUnusedRawItem = 0;
   const normalizedRecovered = [];
   for (const recoveredItem of recovered) {
     const canonicalItem = recoveredItem.item;
@@ -7883,12 +8288,69 @@ async function canonicalRecoveryItemsForTx(tx, messages, options = {}) {
       recoveredItem.sourceLabel,
       canonicalItem,
     );
-    const rawIndex = rawItems.findIndex(
-      (rawItem, index) =>
-        !usedRawItems.has(index) &&
-        rawProtocolItemMatchesCanonical(rawItem, canonicalItem, kind),
-    );
-    const rawItem = rawIndex >= 0 ? rawItems[rawIndex] : null;
+    const recordKey = protocolItemRecordKey(canonicalItem);
+    if (byPosition && answeredRecords.has(recordKey)) {
+      continue;
+    }
+    answeredRecords.add(recordKey);
+    const matchesRawItem = (rawItem) =>
+      rawProtocolItemMatchesCanonical(rawItem, canonicalItem, kind);
+    const matchesListedAmount = (rawItem) =>
+      rawCreditListingMatchesCanonical(rawItem, canonicalItem, kind);
+    // An answer names the place of its record. Another record that looks like
+    // that one takes its place only when it holds the same bytes.
+    const placedRecord =
+      hasReplay || pendingTransaction
+        ? rawItems[rawIndexByRecord.get(recordKey)]
+        : undefined;
+    let rawIndex = byPosition ? rawIndexByRecord.get(recordKey) ?? -1 : -1;
+    if (!byPosition) {
+      let previous = -1;
+      let index = firstUnusedRawItem;
+      const search = (matches) => {
+        previous = -1;
+        index = firstUnusedRawItem;
+        while (
+          index < rawItems.length &&
+          !(
+            (!placedRecord ||
+              recordBytes(rawItems[index]) === recordBytes(placedRecord)) &&
+            matches(rawItems[index])
+          )
+        ) {
+          previous = index;
+          index = nextUnusedRawItem[index];
+        }
+      };
+      search(matchesRawItem);
+      // A confirmed List, and every block from before the replay, keeps the row
+      // that it has.
+      if (
+        index >= rawItems.length &&
+        (pendingTransaction || (hasReplay && kind === "token-listing-sealed"))
+      ) {
+        search(matchesListedAmount);
+      }
+      if (index < rawItems.length) {
+        rawIndex = index;
+        if (previous < 0) {
+          firstUnusedRawItem = nextUnusedRawItem[index];
+        } else {
+          nextUnusedRawItem[previous] = nextUnusedRawItem[index];
+        }
+      }
+    }
+    const recordItem = rawIndex >= 0 ? rawItems[rawIndex] : null;
+    // An accepted answer of the same kind belongs to the record at its place,
+    // also when the record writes a name or an amount in another form.
+    const rawItem =
+      byPosition &&
+      recordItem &&
+      (canonicalItem?.valid === false || recordItem.kind !== kind) &&
+      !matchesRawItem(recordItem) &&
+      !matchesListedAmount(recordItem)
+        ? null
+        : recordItem;
     if (rawIndex >= 0) {
       usedRawItems.add(rawIndex);
     }
@@ -7959,7 +8421,7 @@ async function canonicalRecoveryItemsForTx(tx, messages, options = {}) {
         canonicalItem?.ownerAddress ??
         rawItem?.ownerAddress ??
         (normalizedKind === "id-update" ? canonicalItem?.actor : undefined),
-      protocol: rawItem?.protocol ?? canonicalItem?.protocol,
+      protocol: recordItem?.protocol ?? canonicalItem?.protocol,
       txid,
     };
     if (
@@ -8256,7 +8718,10 @@ function preparedProtocolItemsWithCanonicalMailAttachments(
       const txid = String(item?.txid ?? "").trim().toLowerCase();
       const authorAddress = String(item?.authorAddress ?? "").trim();
       const claimedWork = canonicalWorkSubatomsText(item?.workSignalSubatoms);
-      const proofSelfSend = boostSelfSend(item, authorAddress);
+      // A shortened list can miss the self-send, which was checked when the item
+      // was made.
+      const proofSelfSend =
+        boostSelfSend(item, authorAddress) || listsFewerPayments(item);
       if (item?.media?.source === "same-tx-pwm1-attachment") {
         const media = item.media;
         const attachments = (verifiedMailAttachmentsByTxid.get(txid) ?? [])
@@ -8475,15 +8940,38 @@ function preparedProtocolItemsWithCanonicalWorkTipReplay(preparedItems, replayRe
   });
 }
 
+// Each Boost row is checked against all earlier payments. Store a partition
+// only when those lists would repeat too many addresses. Pending rows that
+// will be dropped must never own part of another action's payment evidence.
+function withBoostPaymentRanges(tx, prepared) {
+  const rows = prepared.map(entry => entry.item ?? entry).filter(item =>
+    item.protocol === "pwb1" && (item.confirmed || item.valid !== false));
+  if (!rows.some(listsFewerPayments)) return prepared;
+
+  const payments = paymentOutputsBeforeProtocol(tx);
+  const ranges = new Map();
+  let start = 0, cursor = 0;
+  for (const item of rows.sort((a, b) => a.protocolVout - b.protocolVout)) {
+    const recipients = [];
+    while (payments[cursor]?.index < item.protocolVout) {
+      const { address, amountSats, vout } = payments[cursor++];
+      recipients.push({ address, amountSats: amountSats.toString(), vout });
+    }
+    ranges.set(item, { ...item, boostPaymentStartVout: start, recipients });
+    start = item.protocolVout + 1;
+  }
+  return prepared.map(entry => {
+    const item = ranges.get(entry.item ?? entry);
+    if (!item) return entry;
+    return entry.item ? { ...entry, item } : item;
+  });
+}
+
 async function preparedProtocolItemsForTx(tx, messages, options = {}) {
   // Derive current dependency authority for both fresh blocks and stored-raw replay.
-  await admitIndexedLinkedArticle(tx, { rpc: bitcoinRpc, network: NETWORK });
+  await admitIndexedLinkedArticle(tx, { rpc: linkedFileRpc, network: NETWORK });
   const recovered = await canonicalRecoveryItemsForTx(tx, messages, options);
-  if (recovered.length > 0) {
-    return preparedProtocolItemsWithCanonicalMailAttachments(recovered);
-  }
-  return preparedProtocolItemsWithCanonicalMailAttachments(
-    disambiguateDuplicateProtocolItems(
+  const items = recovered.length > 0 ? recovered : disambiguateDuplicateProtocolItems(
       rawProtocolItemsForTx(tx, messages),
     ).map((item) => {
       const statefulUnknown =
@@ -8496,12 +8984,95 @@ async function preparedProtocolItemsForTx(tx, messages, options = {}) {
         item: normalizedItem,
         sourceLabel: sourceLabelForProtocolItem(normalizedItem),
       };
-    }),
-  );
+    });
+  return withBoostPaymentRanges(tx, preparedProtocolItemsWithCanonicalMailAttachments(items));
+}
+
+// What the chain and the replay prove about a record, without its own values.
+function plainProtocolItem(item) {
+  const kind = malformedProtocolKind(item?.protocol);
+  return {
+    ...(item?.protocol === "pwb1" && item.boostPaymentStartVout !== undefined
+      ? { boostPaymentStartVout: item.boostPaymentStartVout, recipients: item.recipients }
+      : {}),
+    ...Object.fromEntries(
+      [
+        "_workAmoV5ReplayBound",
+        "amountSats",
+        "blockHash",
+        "blockHeight",
+        "blockIndex",
+        "blockTime",
+        "canonicalVerifier",
+        "confirmed",
+        "dataBytes",
+        "network",
+        "payload",
+        "protocol",
+        "protocolVout",
+        "reason",
+        "reasonCode",
+        "recordOrdinal",
+        "senderAddress",
+        "timestamp",
+        "txid",
+        "valid",
+        "workAmoV5RawCandidate",
+        "workAmoV5RawDecodeReasonCode",
+        "workAmoV5RawDecodeValid",
+        "workAmoV5RawScriptWitness",
+        "workAmoV5ReplayOutcome",
+        "workAmoV5ReplayRawWitness",
+      ].flatMap((name) => item?.[name] === undefined ? [] : [[name, item[name]]]),
+    ),
+    kind: item?.valid === false ? `${kind}-invalid` : kind,
+  };
+}
+
+// Boost records and refused records change no balance and no owner. One that
+// cannot be stored in full is stored plain. Every other failure still stops.
+async function upsertReadableEvent(client, sourceLabel, item, options) {
+  if (item?.valid !== false && item?.protocol !== "pwb1") {
+    return upsertEvent(client, sourceLabel, item, options);
+  }
+  await client.query("SAVEPOINT protocol_record");
+  let result;
+  try {
+    result = await upsertEvent(client, sourceLabel, item, options);
+  } catch (error) {
+    const code = String(error?.code ?? "");
+    if (code && !/^(?:22|23|54|ERR_)/u.test(code)) {
+      throw error;
+    }
+    await client.query("ROLLBACK TO SAVEPOINT protocol_record");
+    options?.transactions?.clear();
+    console.error(
+      JSON.stringify({
+        error: error?.message ?? String(error),
+        phase: "protocol-record-stored-plain",
+        protocolVout: item?.protocolVout,
+        txid: item?.txid,
+      }),
+    );
+    const plain = plainProtocolItem(item);
+    result = await upsertEvent(
+      client,
+      sourceLabelForProtocolItem(plain),
+      plain,
+      options,
+    );
+  }
+  await client.query("RELEASE SAVEPOINT protocol_record");
+  return result;
 }
 
 async function persistPreparedProtocolItems(client, preparedItems, options = {}) {
   const restoreIdentity = options?.restoreIdentity ?? null;
+  const eventOptions = {
+    eventKeys: new Set(),
+    transactions: new Map(),
+    ...(restoreIdentity ? { restoreIdentity } : {}),
+  };
   let indexed = 0;
   let skipped = 0;
   const confirmedV5PositionKeys = new Set();
@@ -8610,9 +9181,12 @@ async function persistPreparedProtocolItems(client, preparedItems, options = {})
       item === originalItem && prepared.sourceLabel
         ? prepared.sourceLabel
         : sourceLabelForProtocolItem(item);
-    const result = restoreIdentity
-      ? await upsertEvent(client, sourceLabel, item, { restoreIdentity })
-      : await upsertEvent(client, sourceLabel, item);
+    const result = await upsertReadableEvent(
+      client,
+      sourceLabel,
+      item,
+      eventOptions,
+    );
     if (result.skipped) {
       skipped += 1;
     } else {
@@ -8840,86 +9414,46 @@ async function verifiedWorkBatchFamilyEventIds(client, rows, evidence = null) {
     String(row.payload?.payload ?? "").startsWith("pwt1:mailbatch1:"));
   const mailBatchRowSet = new Set(mailBatchRows);
   return new Set([
-    ...await verifiedWorkBatchEventIds(client, rows.filter(row => !mailBatchRowSet.has(row)), NETWORK, evidence?.batch),
-    ...await verifiedWorkMailBatchEventIds(client, mailBatchRows, NETWORK, evidence?.mail),
+    ...await verifiedWorkBatchEventIds(client, rows.filter(row => !mailBatchRowSet.has(row)), NETWORK, evidence),
+    ...await verifiedWorkMailBatchEventIds(client, mailBatchRows, NETWORK, evidence),
   ]);
 }
 
-// Names the exact stored version of every row the batch evidence is read from.
-// Any later insert, update or delete of one of them changes the digest. The
-// chunked transition frames behind a row are bound to it by its own hash.
-async function workBatchEvidenceVersion(queryable, parentIds) {
-  const { rows } = await queryable.query(`
-    /* work_batch_evidence_version */
-    WITH parent AS MATERIALIZED (
-      SELECT network, txid, block_height FROM proof_indexer.events
-      WHERE network = $1 AND event_id = ANY($2::bigint[])
-    ), family_tx AS (SELECT DISTINCT network, txid FROM parent
-    ), family_block AS (SELECT DISTINCT network, block_height FROM parent
-    ), version(entry) AS (
-      SELECT concat_ws(':', 'event', e.event_id, e.xmin, e.ctid)
-      FROM family_tx f JOIN proof_indexer.events e ON e.network = f.network AND e.txid = f.txid
-      UNION ALL
-      SELECT concat_ws(':', 'transaction', tx.txid, tx.xmin, tx.ctid)
-      FROM family_tx f JOIN proof_indexer.transactions tx ON tx.network = f.network AND tx.txid = f.txid
-      UNION ALL
-      SELECT concat_ws(':', 'block', b.height, b.block_hash, b.xmin, b.ctid)
-      FROM family_block f JOIN proof_indexer.blocks b ON b.network = f.network AND b.height = f.block_height
-      UNION ALL
-      SELECT concat_ws(':', 'transition', t.block_height, t.block_hash, t.xmin, t.ctid)
-      FROM family_block f JOIN proof_indexer.work_amo_block_transitions t
-        ON t.network = f.network AND t.block_height = f.block_height
-    )
-    SELECT encode(sha256(convert_to(COALESCE(string_agg(entry, ',' ORDER BY entry COLLATE "C"), ''), 'UTF8')), 'hex') AS version
-    FROM version
-  `, [NETWORK, parentIds]);
-  const version = rows.length === 1 ? String(rows[0].version ?? "") : "";
-  if (!/^[0-9a-f]{64}$/u.test(version)) {
-    throw new Error("WORK batch evidence version is unavailable.");
+// Every confirmed batch family passes a complete check once, a few families at a
+// time, and is remembered with the exact stored version of each row behind it. A
+// later block checks only new families and those with a changed row.
+async function checkWorkBatchFamilies(queryable) {
+  const started = performance.now();
+  const families = await uncheckedWorkBatchFamilies(queryable, NETWORK);
+  const mail = ({ payload }) => payload.transferVersion === "mailbatch1";
+  for (const [lane, size] of [[families.filter((family) => !mail(family)), 64], [families.filter(mail), 2]]) {
+    for (let at = 0; at < lane.length; at += size) {
+      const group = lane.slice(at, at + size);
+      const evidence = new Map();
+      await verifiedWorkBatchFamilyEventIds(queryable, group, evidence);
+      await rememberCheckedWorkBatchFamilies(queryable, group, evidence);
+    }
   }
-  return version;
+  if (families.length > 0) {
+    console.log(JSON.stringify({
+      phase: "work-batch-check", families: families.length,
+      checkMs: Math.round(performance.now() - started),
+    }));
+  }
 }
 
-// Reads and qualifies every confirmed batch family while the next block is
-// still being fetched, on the pool's idle connections. This only saves time:
-// it never rejects, and the block transaction uses the result only when every
-// source row is still the same version. Otherwise it reads them all itself.
-async function readWorkBatchEvidenceEarly(pool) {
-  const started = performance.now();
+// The same ahead of need: while the next block is still being fetched, on the pool's
+// idle connections, and before the summaries, because the repairs after a scan complete
+// a new family's rows. This only saves time and never rejects. Who needs a family that
+// has no remembered check still checks it completely.
+async function checkWorkBatchFamiliesAhead(queryable) {
   try {
-    const { rows } = await pool.query(`
-      /* work_batch_early_parents */
-      SELECT event_id, kind, payload
-      FROM proof_indexer.events
-      WHERE network = $1 AND protocol = 'pwt1' AND kind = 'token-transfer-batch'
-        AND status = 'confirmed' AND valid = true
-      ORDER BY event_id
-    `, [NETWORK]);
-    if (!rows.length) return null;
-    const parentIds = rows.map((row) => Number(row.event_id));
-    // The version is taken first, so a change during the read is also caught.
-    const version = await workBatchEvidenceVersion(pool, parentIds);
-    const evidence = { batch: new Map(), mail: new Map(), parentIds, version };
-    await verifiedWorkBatchFamilyEventIds(pool, rows, evidence);
-    evidence.readMs = Math.round(performance.now() - started);
-    return evidence;
+    await checkWorkBatchFamilies(queryable);
   } catch (error) {
     console.error(JSON.stringify({
-      phase: "work-batch-early-read", used: false, reason: "read-failed",
-      error: String(error?.message ?? error),
+      phase: "work-batch-check", ahead: true, error: String(error?.message ?? error),
     }));
-    return null;
   }
-}
-
-async function currentWorkBatchEvidence(client, evidence) {
-  const used =
-    await workBatchEvidenceVersion(client, evidence.parentIds) === evidence.version;
-  console.log(JSON.stringify({
-    phase: "work-batch-early-read", used, families: evidence.parentIds.length,
-    readMs: evidence.readMs, ...(used ? {} : { reason: "rows-changed" }),
-  }));
-  return used ? evidence : null;
 }
 
 async function rebuildConfirmedCreditBalancesFromCanonicalEvents(
@@ -9198,6 +9732,11 @@ async function rebuildConfirmedCreditBalancesFromCanonicalEvents(
       ],
     );
   }
+  // Qualify the complete recipient set even when every child of a parent is
+  // missing; the parent itself never applies a second credit balance delta.
+  if (!scopedReplay || requestedTokenIds.includes(WORK_TOKEN_ID)) {
+    await checkWorkBatchFamilies(client);
+  }
   const eventsResult = await client.query(
     `
       SELECT
@@ -9209,8 +9748,9 @@ async function rebuildConfirmedCreditBalancesFromCanonicalEvents(
         e.block_index AS canonical_block_index,
         e.op_return_vout AS canonical_protocol_vout,
         e.record_ordinal AS canonical_record_ordinal,
-        e.payload
-      FROM proof_indexer.events e
+        e.row_version,
+        e.short_payload AS payload
+      FROM ${workBatchEventsSql("e")}
       JOIN proof_indexer.transactions t
         ON t.network = e.network
        AND t.txid = e.txid
@@ -9221,10 +9761,10 @@ async function rebuildConfirmedCreditBalancesFromCanonicalEvents(
         AND e.protocol = 'pwt1'
         AND e.valid = true
         AND e.status = 'confirmed'
-        AND e.kind IN ('token-mint', 'token-transfer', 'token-transfer-batch', 'token-sale')
+        AND e.kind IN ('token-mint', 'token-transfer', 'token-sale')
         ${
           scopedReplay
-            ? "AND lower(COALESCE(e.payload->>'tokenId', '')) = ANY($2::text[])"
+            ? "AND lower(COALESCE(e.read_payload->>'tokenId', '')) = ANY($2::text[])"
             : ""
         }
       ORDER BY
@@ -9236,16 +9776,7 @@ async function rebuildConfirmedCreditBalancesFromCanonicalEvents(
     `,
     scopedReplay ? [NETWORK, requestedTokenIds] : [NETWORK],
   );
-  // Qualify the complete recipient set even when every child of a parent is
-  // missing; the parent itself never applies a second credit balance delta.
-  const verifiedBatchEvents = await verifiedWorkBatchFamilyEventIds(
-    client,
-    eventsResult.rows,
-    options.workBatchEvidence
-      ? await currentWorkBatchEvidence(client, options.workBatchEvidence)
-      : null,
-  );
-  eventsResult.rows = eventsResult.rows.filter(row => row.kind !== "token-transfer-batch");
+  const verifiedBatchEvents = await verifiedWorkBatchFamilyEventIds(client, eventsResult.rows);
   const existingResult = await client.query(
     `
       SELECT token_id, COALESCE(sum(confirmed_balance), 0) AS confirmed_supply
@@ -12535,9 +13066,36 @@ function numberOrNull(value) {
   return Number.isFinite(number) ? number : null;
 }
 
+// The version of a transaction is four bytes. Core prints them as an unsigned
+// number and the database column is signed. The raw transaction keeps Core's form.
+function transactionVersion(tx) {
+  const version = numberOrNull(tx?.version);
+  return version === null ? null : version | 0;
+}
+
 function bigintOrZero(value) {
-  const number = Number(value);
-  return Number.isFinite(number) ? Math.trunc(number) : 0;
+  const number = Math.trunc(Number(value));
+  return Math.abs(number) < 2 ** 63 ? number : 0;
+}
+
+// An amount as the replay counts it: a number, rounded down. A waiting record
+// can write it in a form that the column refuses.
+function wholeAmountText(value) {
+  const text = String(value ?? 0).trim();
+  const amount = Math.floor(Number(text));
+  return /^\d+$/u.test(text)
+    ? text
+    : Number.isSafeInteger(amount) && amount > 0
+      ? String(amount)
+      : "0";
+}
+
+// The number of an output, or nothing when no output can have it.
+function outputIndexOrNull(value) {
+  const number = numberOrNull(value);
+  return Number.isInteger(number) && Math.abs(number) < 2 ** 31
+    ? number
+    : null;
 }
 
 function eventKind(item, fallback) {
@@ -12988,10 +13546,17 @@ function canonicalTransactionDetailRows(tx) {
     }
     const address = addressFromVout(vout).trim();
     const script = normalized.scriptPubKey;
-    const payload = canonicalOpReturnPayloadFromVout(vout);
+    // The bytes name the record, as they do for the Code, Jobs and Pay counts:
+    // also when they hold no text or when the script ends early.
+    const record = canonicalProtocolCandidateFromOutput(vout);
+    const payload = canonicalOpReturnPayloadFromVout(vout) ?? (record && {
+      dataBytes: record.payloadHex.length / 2,
+      payloadHex: record.payloadHex,
+      payloadText: null,
+    });
     if (payload) {
       const prefix = PROTOCOL_PREFIXES.find((candidate) =>
-        payload.payloadText?.startsWith(candidate),
+        payload.payloadHex.startsWith(Buffer.from(candidate).toString("hex")),
       );
       const binaryPart = payload.payloadHex?.startsWith("706f77636174313a") && powcatCarrierKind(payload.payloadHex);
       opReturns.push({
@@ -14072,7 +14637,7 @@ async function persistCanonicalListingOutpointSpendsFromBlock(
         feeSats,
         numberOrNull(tx?.vsize),
         numberOrNull(tx?.weight),
-        numberOrNull(tx?.version),
+        transactionVersion(tx),
         numberOrNull(tx?.locktime),
         JSON.stringify(hydratedCanonicalRawTx),
       ],
@@ -14277,7 +14842,7 @@ async function persistCanonicalRawTransaction(
       feeSats,
       numberOrNull(tx?.vsize),
       numberOrNull(tx?.weight),
-      numberOrNull(tx?.version),
+      transactionVersion(tx),
       numberOrNull(tx?.locktime),
       JSON.stringify(canonicalRawTx),
       blockIndex,
@@ -14581,7 +15146,12 @@ async function upsertTransaction(
           ELSE COALESCE(proof_indexer.transactions.raw_tx, EXCLUDED.raw_tx)
         END,
         updated_at = now()
-      RETURNING status, block_height, block_index, block_time
+      RETURNING
+        status,
+        block_height,
+        block_index,
+        block_time,
+        raw_tx ? 'canonicalBlockScan' AS block_scan
     `,
     [
       NETWORK,
@@ -14602,6 +15172,7 @@ async function upsertTransaction(
         blockHeight: Number(row.block_height),
         blockIndex: Number(row.block_index),
         blockTime: row.block_time,
+        blockScan: row.block_scan === true,
         confirmed: row.status === "confirmed",
       }
     : null;
@@ -14754,7 +15325,37 @@ function persistedEventValid(item, kind) {
   return item?.valid !== false && !String(kind).includes("invalid");
 }
 
-async function upsertEvent(client, sourceLabel, item, { preserveCanonicalTransaction = false, restoreIdentity = null } = {}) {
+// A very long value may not fit in an index. It then has no row of its own
+// there; the event keeps it.
+async function queryWithLongIndexValue(client, query) {
+  await client.query("SAVEPOINT long_index_value");
+  let result = null;
+  try {
+    result = await query();
+  } catch (error) {
+    if (error?.code !== "54000") {
+      throw error;
+    }
+    await client.query("ROLLBACK TO SAVEPOINT long_index_value");
+  }
+  await client.query("RELEASE SAVEPOINT long_index_value");
+  return result;
+}
+
+// Writes the rows of an event together. A row with a very long value is written
+// alone.
+async function insertEventRelation(client, rows, valueOf, insert) {
+  const isLong = (row) => proofIndexEventRelationValueIsLong(valueOf(row));
+  const shortRows = rows.filter((row) => !isLong(row));
+  if (shortRows.length > 0) {
+    await insert(shortRows);
+  }
+  for (const row of rows.filter(isLong)) {
+    await queryWithLongIndexValue(client, () => insert([row]));
+  }
+}
+
+async function upsertEvent(client, sourceLabel, item, { eventKeys = null, preserveCanonicalTransaction = false, restoreIdentity = null, transactions = null } = {}) {
   item = canonicalProtocolItemForPostgres(item);
   const txid = itemTxid(item);
   const status = itemStatus(item);
@@ -14764,7 +15365,12 @@ async function upsertEvent(client, sourceLabel, item, { preserveCanonicalTransac
   }
 
   const kind = eventKind(item, sourceLabel);
-  if (!workMarketV2EventIsActionBound(item, kind, txid)) {
+  // An aggregate row can describe another transaction's action. A record that
+  // the block replay refused changes no listing and always gets its own row.
+  if (
+    !(item?._workAmoV5ReplayBound === true && item.valid === false) &&
+    !workMarketV2EventIsActionBound(item, kind, txid)
+  ) {
     return { aggregateSkipped: true, skipped: true };
   }
   const normalizedItem = workProjectionItem(
@@ -14801,13 +15407,24 @@ async function upsertEvent(client, sourceLabel, item, { preserveCanonicalTransac
     "pwt1",
     "pwc1",
   ].includes(protocol);
-  const eventKey = stableEventKey({
+  let eventKey = stableEventKey({
     item: indexedInput,
     kind: stableEventKeyKind(item, kind, sourceLabel),
     protocol,
     sourceLabel,
     txid,
   });
+  // Two Boost records of one transaction can describe the same act.
+  if (
+    eventKeys &&
+    protocol === "pwb1" &&
+    numberOrNull(indexedInput?.blockHeight) >= WORK_AMO_V5_ACTIVATION_HEIGHT
+  ) {
+    while (eventKeys.has(eventKey)) {
+      eventKey += `:output-${indexedInput.protocolVout}`;
+    }
+    eventKeys.add(eventKey);
+  }
   let eventTime = itemTime(indexedInput);
   const pendingProtocolVout = Number(indexedInput?.protocolVout);
   const pendingRecordOrdinal = Number(indexedInput?.recordOrdinal);
@@ -14835,9 +15452,15 @@ async function upsertEvent(client, sourceLabel, item, { preserveCanonicalTransac
     }
   }
 
+  // No record changes the confirmed row that the block scan stored, so the
+  // records of one transaction write it once.
+  const writtenTransaction = status === "confirmed"
+    ? transactions?.get(`${txid}:${suppressVolatileMailOverlay}`) ??
+      transactions?.get(`${txid}:true`)
+    : null;
   const persistedTransaction = preserveCanonicalTransaction
     ? await scopedIncbRepairTransaction(client, indexedInput, txid, sourceLabel)
-    : await upsertTransaction(
+    : writtenTransaction ?? await upsertTransaction(
     client,
     indexedInput,
     txid,
@@ -14848,6 +15471,17 @@ async function upsertEvent(client, sourceLabel, item, { preserveCanonicalTransac
       suppressVolatileOverlay: suppressVolatileMailOverlay,
     },
   );
+  if (
+    transactions &&
+    !preserveCanonicalTransaction &&
+    persistedTransaction?.confirmed === true &&
+    persistedTransaction.blockScan === true
+  ) {
+    transactions.set(
+      `${txid}:${suppressVolatileMailOverlay}`,
+      persistedTransaction,
+    );
+  }
   if (status !== "confirmed" && persistedTransaction?.confirmed === true) {
     return { canonicalConfirmed: true, skipped: true };
   }
@@ -15172,30 +15806,51 @@ async function upsertEvent(client, sourceLabel, item, { preserveCanonicalTransac
   await client.query("DELETE FROM proof_indexer.event_participants WHERE event_id = $1", [
     eventId,
   ]);
-  for (const participant of participantsForItem(indexedItem, result.rows[0])) {
-    await client.query(
+  await insertEventRelation(
+    client,
+    participantsForItem(indexedItem, result.rows[0]),
+    ({ address }) => address,
+    (participants) => client.query(
       `
         INSERT INTO proof_indexer.event_participants (event_id, address, role, powid)
-        VALUES ($1, $2, $3, NULLIF($4, ''))
+        SELECT $1::bigint, entry.address, entry.role, NULLIF(entry.powid, '')
+        FROM unnest($2::text[], $3::text[], $4::text[])
+          WITH ORDINALITY AS entry(address, role, powid, place)
+        ORDER BY entry.place
         ON CONFLICT DO NOTHING
       `,
-      [eventId, participant.address, participant.role, participant.powid],
-    );
-  }
+      [
+        eventId,
+        participants.map(({ address }) => address),
+        participants.map(({ role }) => role),
+        participants.map(({ powid }) => powid),
+      ],
+    ),
+  );
 
   await client.query("DELETE FROM proof_indexer.event_refs WHERE event_id = $1", [
     eventId,
   ]);
-  for (const ref of refsForItem(indexedItem)) {
-    await client.query(
+  await insertEventRelation(
+    client,
+    refsForItem(indexedItem),
+    ({ refValue }) => refValue,
+    (refs) => client.query(
       `
         INSERT INTO proof_indexer.event_refs (event_id, ref_type, ref_value)
-        VALUES ($1, $2, $3)
+        SELECT $1::bigint, entry.ref_type, entry.ref_value
+        FROM unnest($2::text[], $3::text[])
+          WITH ORDINALITY AS entry(ref_type, ref_value, place)
+        ORDER BY entry.place
         ON CONFLICT DO NOTHING
       `,
-      [eventId, ref.refType, ref.refValue],
-    );
-  }
+      [
+        eventId,
+        refs.map(({ refType }) => refType),
+        refs.map(({ refValue }) => refValue),
+      ],
+    ),
+  );
 
   if (indexedItem?.valid !== false) {
     await upsertProjection(
@@ -16116,7 +16771,7 @@ async function upsertProjection(
     item?.ownerAddress &&
     status === "confirmed"
   ) {
-    await client.query(
+    const insert = (idKey) => client.query(
       `
         INSERT INTO proof_indexer.id_records (
           network,
@@ -16131,7 +16786,7 @@ async function upsertProjection(
           updated_height,
           updated_at
         )
-        VALUES ($1, lower($2), $2, $3, $4, $5, $6, $6, $7, $7, now())
+        VALUES ($1, ${idKey}, $2, $3, $4, $5, $6, $6, $7, $7, now())
         ON CONFLICT (network, id_lower)
         DO NOTHING
       `,
@@ -16145,6 +16800,13 @@ async function upsertProjection(
         numberOrNull(item.blockHeight ?? item.height),
       ],
     );
+    if (!proofIndexEventRelationValueIsLong(item.id)) {
+      await insert("lower($2)");
+    } else if (
+      !(await queryWithLongIndexValue(client, () => insert("lower($2)")))
+    ) {
+      await insert(PROOF_INDEX_LONG_ID_KEY_SQL);
+    }
   }
 
   if (
@@ -16164,7 +16826,7 @@ async function upsertProjection(
           updated_height = COALESCE($7, updated_height),
           updated_at = now()
         WHERE network = $1
-          AND id_lower = lower($2)
+          AND id_lower IN (lower($2), ${PROOF_INDEX_LONG_ID_KEY_SQL})
       `,
       [
         NETWORK,
@@ -16381,7 +17043,7 @@ async function upsertProjection(
               "amountAtoms",
               "amount",
             ])
-          : String(projectedItem.amount ?? 0);
+          : wholeAmountText(projectedItem.amount);
     const projectedPayload =
       listingProjectionModel === WORK_SUBATOM_PROJECTION_MODEL
         ? withWorkSubatomPrecisionMetadata({
@@ -16487,7 +17149,7 @@ async function upsertProjection(
         projectedItem.saleTicketTxid ??
           projectedItem.saleAuthorization?.saleTicketTxid ??
           null,
-        numberOrNull(
+        outputIndexOrNull(
           projectedItem.saleTicketVout ??
             projectedItem.saleAuthorization?.saleTicketVout,
         ),
@@ -18510,7 +19172,7 @@ function canonicalSummaryAccountingModelsCurrent(summaryPayloads = {}, options =
         const recipient = parent?.recipients?.[index];
         if (!parent || item.kind !== "token-transfer" || item.tokenId !== WORK_TOKEN_ID ||
             item.transferVersion !== parent.transferVersion || item.amountVersion !== parent.amountVersion ||
-            (parent.transferVersion === "mailbatch1" &&
+            (parent.transferVersion === "mailbatch1" && item.mailEnvelope !== parent.mailEnvelope &&
               workAmoV5CanonicalPayloadCommitment(item.mailEnvelope).sha256 !==
                 workAmoV5CanonicalPayloadCommitment(parent.mailEnvelope).sha256) ||
             item.valid === false || item.confirmed !== true || !batchPositionCurrent(item) ||
@@ -18650,13 +19312,11 @@ function canonicalSummaryAccountingModelsCurrent(summaryPayloads = {}, options =
         item?.creditRevaluationFloorQ8,
         { positive: true },
       );
+      // The value of a very small amount rounds down to 0.
       const creditValueAtConfirmQ8 = exactInteger(
         item?.creditValueAtConfirmQ8,
-        { positive: !economicBatchParent },
       );
-      const creditLiveValueQ8 = exactInteger(item?.creditLiveValueQ8, {
-        positive: !economicBatchParent,
-      });
+      const creditLiveValueQ8 = exactInteger(item?.creditLiveValueQ8);
       const frozenNetworkValueQ8 = exactInteger(
         item?.frozenNetworkValueQ8,
         { positive: true },
@@ -19214,7 +19874,11 @@ async function publicLogRelationalFingerprint(client, options = {}) {
         e.block_time,
         e.event_time,
         e.created_at,
-        md5(e.payload::text) AS payload_hash
+        ${replayCheckpointRequested
+          ? "md5(e.payload::text)"
+          // A large payload is named by its stored version instead of read twice per block.
+          : `CASE WHEN pg_column_size(e.payload) > 32768 THEN concat_ws(':', e.xmin, e.ctid)
+             ELSE md5(e.payload::text) END`} AS payload_hash
       FROM proof_indexer.events e
       WHERE e.network = $1
         AND e.valid = true
@@ -19544,18 +20208,30 @@ async function pruneLedgerSnapshots(
   const result = await client.query(
     `
       WITH referenced AS MATERIALIZED (
+        -- A credit transfer never names one, and the row of a batch is slow to read.
         SELECT DISTINCT payload->>'issuanceValueSnapshotId' AS snapshot_id
         FROM proof_indexer.events
         WHERE network = $1
-          AND COALESCE(payload->>'issuanceValueSnapshotId', '') <> ''
+          AND CASE
+            WHEN kind IN ('token-transfer', 'token-transfer-batch')
+              AND pg_column_size(payload) > 32768 THEN false
+            ELSE COALESCE(payload->>'issuanceValueSnapshotId', '') <> ''
+          END
         UNION
         SELECT DISTINCT payload->'inceptionHMinusOneWitness'->>'snapshotId' AS snapshot_id
         FROM proof_indexer.work_amo_block_transitions
+        LEFT JOIN (
+          SELECT DISTINCT block_height AS bond_height FROM proof_indexer.events
+          WHERE network = $1 AND kind IN ('inception-bond', 'token-mint')
+        ) bond ON bond_height = block_height
         WHERE network = $1
           AND block_height >= 975611
-          AND payload->'inceptionHMinusOneWitness'->>'model' =
-            'canonical-incb-h-minus-one-summary-witness-v1'
-          AND COALESCE(payload->'inceptionHMinusOneWitness'->>'snapshotId', '') <> ''
+          -- A seal with large WORK Mails is slow to open, and only a bond brings a witness.
+          AND CASE WHEN bond_height IS NULL AND pg_column_size(payload) > 1048576 THEN false
+            ELSE payload->'inceptionHMinusOneWitness'->>'model' =
+              'canonical-incb-h-minus-one-summary-witness-v1'
+              AND COALESCE(payload->'inceptionHMinusOneWitness'->>'snapshotId', '') <> ''
+          END
         UNION
         SELECT DISTINCT entry->'snapshot'->>'snapshotId' AS snapshot_id
         FROM proof_indexer.meta rebuild
@@ -19728,8 +20404,8 @@ async function pruneLedgerSnapshots(
             WHEN snapshot.source_hashes ? 'canonicalSummary'
             THEN octet_length(
               COALESCE(snapshot.payload, 'null'::jsonb)::text
-            )::bigint + CASE WHEN snapshot.payload #>> '{summaryPayloads,workSummary,workTransferValueProjection,model}' =
-              'canonical-work-transfer-projection-reference-v1'
+            )::bigint + CASE WHEN snapshot.payload #>> '{summaryPayloads,workSummary,workTransferValueProjection,model}' IN
+              ('canonical-work-transfer-projection-reference-v1', 'canonical-work-transfer-projection-reference-v2')
               THEN (SELECT COALESCE(SUM(octet_length(page.payload)), 0) FROM proof_indexer.work_transfer_projection_pages page
                     WHERE page.network = snapshot.network AND page.snapshot_id = snapshot.snapshot_id) ELSE 0 END
             ELSE 0::bigint
@@ -24277,11 +24953,14 @@ function normalizedWorkAmoV5BlockTransition(
   const traces = Array.isArray(transition?.traces)
     ? transition.traces
     : null;
-  const replayRecords = Array.isArray(transition?.replayRecords)
+  const storedReplayRecords = Array.isArray(transition?.replayRecords)
     ? transition.replayRecords
     : null;
+  const replayRecords =
+    storedReplayRecords &&
+    workAmoV5ReplayRecordsWithDerived(storedReplayRecords);
   const replayDescriptorCommitment =
-    workAmoV5CanonicalPayloadCommitment(replayRecords ?? []);
+    workAmoV5CanonicalPayloadCommitment(storedReplayRecords ?? []);
   const v7ActivationBindingReady =
     !v7Transition ||
     blockHeight !== WORK_AMO_V8_CONFIGURED_ACTIVATION_HEIGHT ||
@@ -24581,7 +25260,7 @@ async function verifiedWorkAmoV5BlockTransition({
       },
       method: "POST",
       retries: 0,
-      timeoutMs: 60_000,
+      timeoutMs: 5 * 60_000,
     },
   );
   return normalizedWorkAmoV5BlockTransition(payload, {
@@ -25244,7 +25923,11 @@ function workAmoV5ReplayFrozenTerms(output) {
   return null;
 }
 
-function workAmoV5RawPayloadForPreparedPosition(prepared, position) {
+function workAmoV5RawPayloadForPreparedPosition(
+  prepared,
+  position,
+  messagesByTransaction = new Map(),
+) {
   if (
     typeof canonicalRawProtocolRecordSetFromTransaction !== "function" ||
     !prepared?.rawTx ||
@@ -25253,20 +25936,30 @@ function workAmoV5RawPayloadForPreparedPosition(prepared, position) {
   ) {
     return "";
   }
-  try {
-    const rawRecordSet = canonicalRawProtocolRecordSetFromTransaction(
-      prepared.rawTx,
-    );
-    const rawRecord = rawRecordSet.records.find(
-      (record) =>
-        Number(record?.protocolVout) ===
-          Number(position.protocolVout) &&
-        Number(record?.recordOrdinal) === 0,
-    );
-    return String(rawRecord?.message ?? "");
-  } catch {
-    return "";
+  let messages = messagesByTransaction.get(prepared.rawTx);
+  if (!messages) {
+    messages = new Map();
+    messagesByTransaction.set(prepared.rawTx, messages);
+    try {
+      const rawRecordSet = canonicalRawProtocolRecordSetFromTransaction(
+        prepared.rawTx,
+      );
+      for (const record of rawRecordSet.records) {
+        if (
+          Number(record?.recordOrdinal) === 0 &&
+          !messages.has(Number(record?.protocolVout))
+        ) {
+          messages.set(
+            Number(record?.protocolVout),
+            String(record?.message ?? ""),
+          );
+        }
+      }
+    } catch {
+      messages.clear();
+    }
   }
+  return messages.get(Number(position.protocolVout)) ?? "";
 }
 
 function workAmoV6ReplayListingMaterialization({
@@ -25619,12 +26312,36 @@ function workAmoListBeforeSameBlockActions(item, recordsByPosition) {
   return list;
 }
 
+// A List of an ordinary credit can give a number in a form that no column
+// holds. The stored row then takes the value that the replay read.
+function creditListingItemWithStorableTerms(item, listing) {
+  const { anchorValueSats, anchorVout } = objectValue(
+    listing.saleAuthorization,
+  );
+  const vout = numberOrNull(item.saleTicketVout);
+  const valueSats = Number(item.saleTicketValueSats);
+  return {
+    ...item,
+    ...(item.amount === undefined || /^\d+$/u.test(String(item.amount))
+      ? {}
+      : { amount: listing.amount }),
+    ...(vout === null || outputIndexOrNull(vout) !== null
+      ? {}
+      : { saleTicketVout: anchorVout }),
+    ...(!Number.isFinite(valueSats) || Math.abs(valueSats) < 2 ** 63
+      ? {}
+      : { saleTicketValueSats: anchorValueSats }),
+  };
+}
+
 export function bindPreparedTransactionsToWorkAmoV5Replay(
   preparedTransactions,
   transition,
 ) {
   const protocols = new Set(["pwa1", "pwid1", "pwdns1", "pwm1", "pwb1", "pwt1", "pwc1"]);
   const replayByPosition = new Map();
+  const attachedWorkSends = new Set();
+  const rawMessagesByTransaction = new Map();
   for (const record of Array.isArray(transition?.replayRecords)
     ? transition.replayRecords
     : []) {
@@ -25647,6 +26364,10 @@ export function bindPreparedTransactionsToWorkAmoV5Replay(
       protocol,
       txid,
     });
+    const attachedSend = record.output?.projection?.workSendPosition;
+    if (attachedSend) {
+      attachedWorkSends.add(`${txid}:${attachedSend.protocolVout}`);
+    }
   }
   // replayByPosition loses each record once an item consumes it.
   const recordsByPosition = new Map(replayByPosition);
@@ -25758,6 +26479,7 @@ export function bindPreparedTransactionsToWorkAmoV5Replay(
         protocol === "pwb1" &&
         projectionKind === "boost-event" &&
         preparedKind.startsWith("boost-") &&
+        !preparedKind.replace(/-invalid$/u, "").includes("invalid") &&
         preparedKind !== "boost-event"
           ? { ...projection, kind: item.kind }
           : projection;
@@ -25832,6 +26554,7 @@ export function bindPreparedTransactionsToWorkAmoV5Replay(
         ? workAmoV5RawPayloadForPreparedPosition(
             prepared,
             position.position,
+            rawMessagesByTransaction,
           )
         : "";
       let nextItem = {
@@ -25907,6 +26630,14 @@ export function bindPreparedTransactionsToWorkAmoV5Replay(
             nextItem,
             recordsByPosition,
           );
+        } else if (
+          replayListingField === "listing" &&
+          !isWorkTokenId(nextItem.tokenId)
+        ) {
+          nextItem = creditListingItemWithStorableTerms(
+            nextItem,
+            objectValue(output?.listing ?? semanticProjection.listing),
+          );
         }
       } else {
         nextItem = invalidProtocolItem(nextItem, reasonCode);
@@ -25945,7 +26676,27 @@ export function bindPreparedTransactionsToWorkAmoV5Replay(
           workAmoV5PwidRegistryAttribution: pwidRegistryAttribution,
         };
       }
+      if (protocol === "pwm1" && valid && Array.isArray(output?.recipients)) {
+        // An output that an earlier record claimed does not pay the mail.
+        nextItem = {
+          ...nextItem,
+          amountSats: output.recipients
+            .reduce((sum, { amountSats }) => sum + BigInt(amountSats), 0n)
+            .toString(),
+        };
+        if (output.classification?.tokenFamily === "INCB") {
+          const attachedCredits = (nextItem.attachedCredits ?? []).filter(
+            (credit) =>
+              attachedWorkSends.has(`${txid}:${credit.protocolVout}`),
+          );
+          nextItem.attachedCredits =
+            attachedCredits.length > 0 ? attachedCredits : undefined;
+        }
+      }
       nextItem = canonicalProtocolItemForPostgres(nextItem);
+      if (reasonCode === "work-amo-v5-raw-record-invalid") {
+        nextItem = plainProtocolItem(nextItem);
+      }
       preparedPositions.add(position.key);
       replayByPosition.delete(position.key);
       return entry?.item
@@ -25983,7 +26734,10 @@ async function workAmoV5CanonicalBlockEventSet(client, transition) {
         event_row.record_ordinal,
         event_row.raw_payload,
         event_row.payload,
-        event_tx.raw_tx,
+        CASE WHEN row_number() OVER (
+          PARTITION BY event_row.txid
+          ORDER BY event_row.op_return_vout, event_row.record_ordinal
+        ) = 1 THEN event_tx.raw_tx END AS raw_tx,
         COALESCE(event_tx.fee_sats, 0)::text AS fee_sats
       FROM proof_indexer.events event_row
       JOIN proof_indexer.transactions event_tx
@@ -26026,6 +26780,31 @@ async function workAmoV5CanonicalBlockEventSet(client, transition) {
     }
     replayRecordsByPosition.set(key, record);
   }
+  // Only the first row of a transaction carries it.
+  const transactionsByTxid = new Map();
+  for (const row of result.rows) {
+    const txid = String(row.txid ?? "").trim().toLowerCase();
+    if (!row.raw_tx || transactionsByTxid.has(txid)) {
+      continue;
+    }
+    const rawRecordsByVout = new Map();
+    for (
+      const record of canonicalRawProtocolRecordSetFromTransaction(row.raw_tx)
+        .records
+    ) {
+      if (
+        record.recordOrdinal === 0 &&
+        !rawRecordsByVout.has(record.protocolVout)
+      ) {
+        rawRecordsByVout.set(record.protocolVout, record);
+      }
+    }
+    transactionsByTxid.set(txid, {
+      rawRecordsByVout,
+      rawTx: row.raw_tx,
+      recipientsByVout: new Map(),
+    });
+  }
   const events = result.rows.flatMap((row) => {
     const txid = String(row.txid ?? "").trim().toLowerCase();
     const rowPosition = canonicalProtocolPosition({
@@ -26044,13 +26823,8 @@ async function workAmoV5CanonicalBlockEventSet(client, transition) {
     }
     const protocolVout = rowPosition.protocolVout;
     const recordOrdinal = rowPosition.recordOrdinal;
-    const rawRecordSet =
-      canonicalRawProtocolRecordSetFromTransaction(row.raw_tx);
-    const rawRecord = rawRecordSet.records.find(
-      (record) =>
-        record.protocolVout === protocolVout &&
-        record.recordOrdinal === 0,
-    );
+    const transaction = transactionsByTxid.get(txid);
+    const rawRecord = transaction?.rawRecordsByVout.get(protocolVout);
     if (!rawRecord) {
       throw new Error(
         `Canonical AMO event ${row.txid}:${protocolVout}:${row.record_ordinal} has no raw Core protocol record.`,
@@ -26144,10 +26918,13 @@ async function workAmoV5CanonicalBlockEventSet(client, transition) {
       consumedCandidateKeys.add(key);
     }
     else if (recordOrdinal > 0) {
-      const recipients = paymentOutputsBeforeProtocol(
-        row.raw_tx,
-        protocolVout,
-      );
+      if (!transaction.recipientsByVout.has(protocolVout)) {
+        transaction.recipientsByVout.set(
+          protocolVout,
+          paymentOutputsBeforeProtocol(transaction.rawTx, protocolVout),
+        );
+      }
+      const recipients = transaction.recipientsByVout.get(protocolVout);
       const recipient = recipients[recordOrdinal - 1];
       const rawRecordParts = rawRecord.rawRecordParts;
       if (
@@ -26528,7 +27305,7 @@ async function storedCodeCandidateEventClosure(client, tx, position) {
 async function advancePowcatWorker(client, maxBlocks) {
   if (NETWORK !== "livenet") throw new Error("Powcat discovery requires the configured mainnet anchor.");
   const target = await latestBlockScanCheckpoint(client, { useStoredCheckpoint: true });
-  return scanPowcatCoverage({ client, network: NETWORK, rpc: bitcoinRpc, anchor: POWCAT_SCAN_ANCHOR, target, maxBlocks,
+  return scanPowcatCoverage({ client, network: NETWORK, rpc: linkedFileRpc, anchor: POWCAT_SCAN_ANCHOR, target, maxBlocks,
     persistRaw: async (raw, position, blockTime) => {
       const tx = await transactionWithInputPrevouts({ ...raw, _powBlockIndex: position.blockIndex,
         _powBlockHash: position.blockHash, blocktime: blockTime, height: position.blockHeight });
@@ -26562,6 +27339,7 @@ async function bootstrapCodeCandidates(client, { automatic = false } = {}) {
     const maxBlocks = automatic ? 2 : Math.max(1, Math.min(10_000, Math.floor(Number(process.env.POW_INDEX_CODE_BOOTSTRAP_MAX_BLOCKS ?? 1000))));
     if (!Number.isSafeInteger(maxBlocks)) throw new Error("Invalid Code bootstrap block budget.");
     let scanned = 0;
+    const reader = withOneTransitionRead(client);
     while (marker.indexedThroughBlock < target.height && scanned < maxBlocks) {
       const height = marker.indexedThroughBlock + 1;
       const hash = String(await bitcoinRpc("getblockhash", [height])).toLowerCase();
@@ -26585,7 +27363,7 @@ async function bootstrapCodeCandidates(client, { automatic = false } = {}) {
         const raw = await transactionWithInputPrevouts({ ...tx, height, _powBlockIndex: index, _powBlockHash: hash, blocktime: block.time });
         candidates.push({ raw, messages });
         if (height >= WORK_AMO_V5_ACTIVATION_HEIGHT) {
-          const closed = await storedCodeCandidateEventClosure(client, raw, { blockHeight: height, blockHash: hash, blockTransactionIndex: index });
+          const closed = await storedCodeCandidateEventClosure(reader, raw, { blockHeight: height, blockHash: hash, blockTransactionIndex: index });
           if (!closed && !blockedCandidates.includes(tx.txid)) blockedCandidates.push(tx.txid);
         }
       }
@@ -26620,7 +27398,7 @@ async function bootstrapCodeCandidates(client, { automatic = false } = {}) {
     if (marker.indexedThroughBlock === target.height && marker.blockedCandidates?.length) {
       const rows = await client.query("SELECT txid,raw_tx,block_height,block_hash,block_index FROM proof_indexer.transactions WHERE network=$1 AND txid=ANY($2::text[])", [NETWORK, marker.blockedCandidates]);
       let closed = rows.rows.length === marker.blockedCandidates.length;
-      for (const row of rows.rows) closed = await storedCodeCandidateEventClosure(client, row.raw_tx,
+      for (const row of rows.rows) closed = await storedCodeCandidateEventClosure(reader, row.raw_tx,
         { blockHeight: Number(row.block_height), blockHash: row.block_hash, blockTransactionIndex: Number(row.block_index) }) && closed;
       if (closed) {
         marker = { ...marker, complete: true, blockedCandidates: [], reason: "", generatedAt: new Date().toISOString() };
@@ -26695,6 +27473,7 @@ async function bootstrapJobsCandidates(client, { automatic = false } = {}) {
     const maxBlocks = automatic ? 2 : Math.max(1, Math.min(10_000, Math.floor(Number(process.env.POW_INDEX_JOBS_BOOTSTRAP_MAX_BLOCKS ?? 1000))));
     if (!Number.isSafeInteger(maxBlocks)) throw new Error("Invalid Jobs bootstrap block budget.");
     let scanned = 0;
+    const reader = withOneTransitionRead(client);
     while (marker.indexedThroughBlock < target.height && scanned < maxBlocks) {
       const height = marker.indexedThroughBlock + 1;
       const hash = String(await bitcoinRpc("getblockhash", [height])).toLowerCase();
@@ -26718,7 +27497,7 @@ async function bootstrapJobsCandidates(client, { automatic = false } = {}) {
         const raw = await transactionWithInputPrevouts({ ...tx, height, _powBlockIndex: index, _powBlockHash: hash, blocktime: block.time });
         candidates.push({ raw, messages: protocolMessagesFromTx(raw).filter(message => message.prefix === "pwm1:") });
         if (height >= WORK_AMO_V5_ACTIVATION_HEIGHT) {
-          const closed = await storedJobsCandidateEventClosure(client, raw, { blockHeight: height, blockHash: hash, blockTransactionIndex: index });
+          const closed = await storedJobsCandidateEventClosure(reader, raw, { blockHeight: height, blockHash: hash, blockTransactionIndex: index });
           if (!closed && !blockedCandidates.includes(tx.txid)) blockedCandidates.push(tx.txid);
         }
       }
@@ -26752,7 +27531,7 @@ async function bootstrapJobsCandidates(client, { automatic = false } = {}) {
     if (marker.indexedThroughBlock === target.height && marker.blockedCandidates?.length) {
       const rows = await client.query("SELECT txid,raw_tx,block_height,block_hash,block_index FROM proof_indexer.transactions WHERE network=$1 AND txid=ANY($2::text[])", [NETWORK, marker.blockedCandidates]);
       let closed = rows.rows.length === marker.blockedCandidates.length;
-      for (const row of rows.rows) closed = await storedJobsCandidateEventClosure(client, row.raw_tx,
+      for (const row of rows.rows) closed = await storedJobsCandidateEventClosure(reader, row.raw_tx,
         { blockHeight: Number(row.block_height), blockHash: row.block_hash, blockTransactionIndex: Number(row.block_index) }) && closed;
       if (closed) {
         marker = { ...marker, complete: true, blockedCandidates: [], reason: "", generatedAt: new Date().toISOString() };
@@ -26772,8 +27551,10 @@ async function advancePayDiscoveryCheckpoint(client, { height, blockHash, previo
       marker.fromHeight !== PAY_ACTIVATION_HEIGHT || !Number.isSafeInteger(marker.candidateCount) || marker.candidateCount < 0 ||
       !/^[0-9a-f]{64}$/u.test(marker.candidateSha256) || height < PAY_ACTIVATION_HEIGHT ||
       marker.indexedThroughBlock !== height - 1 || marker.indexedThroughBlockHash !== previousBlockHash) return;
+  let reader;
   for (const tx of candidates) {
-    if (!await storedPayCandidateEventClosure(client, tx, { blockHeight: height, blockHash,
+    reader ??= withOneTransitionRead(client);
+    if (!await storedPayCandidateEventClosure(reader, tx, { blockHeight: height, blockHash,
       blockTransactionIndex: tx.blockTransactionIndex ?? tx._powBlockIndex })) return;
   }
   await storeProofIndexerMeta(client, PAY_DISCOVERY_META_KEY, { ...marker,
@@ -26832,6 +27613,7 @@ async function bootstrapPayCandidates(client, { automatic = false } = {}) {
     const maxBlocks = automatic ? 2 : Math.max(1, Math.min(10_000, Math.floor(Number(process.env.POW_INDEX_PAY_BOOTSTRAP_MAX_BLOCKS ?? 1000))));
     if (!Number.isSafeInteger(maxBlocks)) throw new Error("Invalid Pay bootstrap block budget.");
     let scanned = 0;
+    const reader = withOneTransitionRead(client);
     while (marker.indexedThroughBlock < target.height && scanned < maxBlocks) {
       const height = marker.indexedThroughBlock + 1;
       const hash = String(await bitcoinRpc("getblockhash", [height])).toLowerCase();
@@ -26855,7 +27637,7 @@ async function bootstrapPayCandidates(client, { automatic = false } = {}) {
         const raw = await transactionWithInputPrevouts({ ...tx, height, _powBlockIndex: index, _powBlockHash: hash, blocktime: block.time });
         candidates.push({ raw, messages: protocolMessagesFromTx(raw).filter(message => message.prefix === "pwm1:") });
         if (height >= WORK_AMO_V5_ACTIVATION_HEIGHT) {
-          const closed = await storedPayCandidateEventClosure(client, raw, { blockHeight: height, blockHash: hash, blockTransactionIndex: index });
+          const closed = await storedPayCandidateEventClosure(reader, raw, { blockHeight: height, blockHash: hash, blockTransactionIndex: index });
           if (!closed && !blockedCandidates.includes(tx.txid)) blockedCandidates.push(tx.txid);
         }
       }
@@ -26889,7 +27671,7 @@ async function bootstrapPayCandidates(client, { automatic = false } = {}) {
     if (marker.indexedThroughBlock === target.height && marker.blockedCandidates?.length) {
       const rows = await client.query("SELECT txid,raw_tx,block_height,block_hash,block_index FROM proof_indexer.transactions WHERE network=$1 AND txid=ANY($2::text[])", [NETWORK, marker.blockedCandidates]);
       let closed = rows.rows.length === marker.blockedCandidates.length;
-      for (const row of rows.rows) closed = await storedPayCandidateEventClosure(client, row.raw_tx,
+      for (const row of rows.rows) closed = await storedPayCandidateEventClosure(reader, row.raw_tx,
         { blockHeight: Number(row.block_height), blockHash: row.block_hash, blockTransactionIndex: Number(row.block_index) }) && closed;
       if (closed) {
         marker = { ...marker, complete: true, blockedCandidates: [], reason: "", generatedAt: new Date().toISOString() };
@@ -26898,6 +27680,22 @@ async function bootstrapPayCandidates(client, { automatic = false } = {}) {
     }
     return { ...marker, scannedBlocks: scanned };
   } finally { await client.query("SELECT pg_advisory_unlock(hashtext($1),hashtext($2))", [PAY_DISCOVERY_META_KEY, NETWORK]); }
+}
+
+// The candidates of one block share its stored transition: read it once and pass every other query on.
+function withOneTransitionRead(client) {
+  const answers = new Map();
+  let block;
+  return {
+    query(text, values) {
+      if (!text.includes("FROM proof_indexer.work_amo_block_transitions WHERE")) return client.query(text, values);
+      const position = values.join(":");
+      if (position !== block) answers.clear();
+      block = position;
+      if (!answers.has(text)) answers.set(text, client.query(text, values));
+      return answers.get(text);
+    },
+  };
 }
 
 async function latestBlockScanCheckpoint(client, options = {}) {
@@ -27325,11 +28123,11 @@ async function backfillBlockScanSource(client, source, timing = null, evidencePo
     }
     // Only the block that reaches the tip replays credit balances. The scan's
     // own connection stays checked out, so the pool must have others.
-    const earlyWorkBatchEvidence =
+    const earlyWorkBatchCheck =
       evidencePool?.options?.max > 1 &&
       height >= tipHeight &&
       canonicalRebuild?.status !== "active"
-        ? readWorkBatchEvidenceEarly(evidencePool)
+        ? checkWorkBatchFamiliesAhead(evidencePool)
         : null;
     const blockHash = await bitcoinRpc("getblockhash", [height]);
     // Verbosity 2 is sufficient to identify protocol transactions. Hydrate
@@ -27480,8 +28278,23 @@ async function backfillBlockScanSource(client, source, timing = null, evidencePo
               .toLowerCase(),
           });
       }
-      for (const { blockIndex, messages, tx } of protocolCandidates) {
+      const mailReplays = new Map(
+        (workAmoV5BlockTransition?.replayRecords ?? [])
+          .filter(
+            (record) =>
+              record?.protocol === "pwm1" && record.rawCandidate === true,
+          )
+          .map((record) => [normalizedLowerText(record.txid), record]),
+      );
+      for (const candidate of protocolCandidates) {
+        const { blockIndex, tx } = candidate;
         currentTxid = String(tx.txid ?? "");
+        const mailReplay = mailReplays.get(normalizedLowerText(currentTxid));
+        const messages = mailReplay
+          ? candidate.messages.map((message) =>
+              message.prefix === "pwm1:" ? { ...message, mailReplay } : message,
+            )
+          : candidate.messages;
         protocolTxids += 1;
         assertCanonicalProtocolTransactionContent(tx);
         const hydratedTx = await transactionWithInputPrevouts({
@@ -27521,7 +28334,7 @@ async function backfillBlockScanSource(client, source, timing = null, evidencePo
     }
 
     // Wait before the last chain check, so it stays next to the transaction.
-    const workBatchEvidence = await earlyWorkBatchEvidence;
+    await earlyWorkBatchCheck;
     const commitBlockHash = String(
       await bitcoinRpc("getblockhash", [height]),
     )
@@ -27573,6 +28386,7 @@ async function backfillBlockScanSource(client, source, timing = null, evidencePo
         blockIndexed += result.indexed;
         blockSkipped += result.skipped;
       }
+      await removeRefusedCreditDefinitions(client);
       await persistCanonicalListingOutpointSpendsFromBlock(client, block, {
         blockHash,
         height,
@@ -27614,9 +28428,7 @@ async function backfillBlockScanSource(client, source, timing = null, evidencePo
           await seedCanonicalBondDefinitions(client, { required: true });
         }
         if (!deferQ16CreditReplay) {
-          await rebuildConfirmedCreditBalancesFromCanonicalEvents(client, {
-            workBatchEvidence,
-          });
+          await rebuildConfirmedCreditBalancesFromCanonicalEvents(client);
         }
         if (!deferQ16CreditReplay && !completedPwtRangeReplay) {
           completedIncbRangeReplayVerification =
@@ -31779,8 +32591,7 @@ async function pendingWorkQ16StageCandidate(client, messages, txid = "") {
       continue;
     }
     if (action === "list5") {
-      const authorization = decodeBase64UrlJson(parts[2]);
-      workScopes.push(explicitTokenScope(authorization?.tokenId));
+      workScopes.push(explicitTokenScope(saleTicketTokenId(parts[2])));
       continue;
     }
     if (action === "seal5") {
@@ -31790,8 +32601,7 @@ async function pendingWorkQ16StageCandidate(client, messages, txid = "") {
         workScopes.push(null);
         continue;
       }
-      const authorization = decodeBase64UrlJson(parts[3]);
-      workScopes.push(explicitTokenScope(authorization?.tokenId));
+      workScopes.push(explicitTokenScope(saleTicketTokenId(parts[3])));
       referencedListingIds.push(normalizedLowerText(parts[2]));
       continue;
     }
@@ -32491,6 +33301,35 @@ async function removeVolatileProtocolEventsForCanonicalTransaction(
     );
   }
   return Number(result.rows[0]?.deleted ?? 0);
+}
+
+// A credit creation that waits has a definition already. When its block refuses
+// the creation, the definition goes, and with it what waited for the credit.
+async function removeRefusedCreditDefinitions(client) {
+  await client.query(
+    `
+      DELETE FROM proof_indexer.credit_definitions definition
+      WHERE definition.network = $1
+        AND definition.confirmed = false
+        AND EXISTS (
+          SELECT 1
+          FROM proof_indexer.events event
+          WHERE event.network = definition.network
+            AND event.txid = lower(definition.create_txid)
+            AND event.status = 'confirmed'
+        )
+        AND NOT EXISTS (
+          SELECT 1
+          FROM proof_indexer.events event
+          WHERE event.network = definition.network
+            AND event.txid = lower(definition.create_txid)
+            AND event.kind = 'token-create'
+            AND event.status = 'confirmed'
+            AND event.valid = true
+        )
+    `,
+    [NETWORK],
+  );
 }
 
 async function removeVolatileWorkMintDecisionEvents(
@@ -34394,6 +35233,22 @@ async function readCanonicalEventRelationParity(client) {
 }
 
 async function insertCanonicalEventRelationRows(client, relation, rows) {
+  const isLong = (row) =>
+    proofIndexEventRelationValueIsLong(row.address ?? row.ref_value);
+  let indexed = await insertCanonicalEventRelationBatches(
+    client,
+    relation,
+    rows.filter((row) => !isLong(row)),
+  );
+  for (const row of rows.filter(isLong)) {
+    indexed += await queryWithLongIndexValue(client, () =>
+      insertCanonicalEventRelationBatches(client, relation, [row]),
+    ) ?? 0;
+  }
+  return indexed;
+}
+
+async function insertCanonicalEventRelationBatches(client, relation, rows) {
   const batchSize = 5_000;
   let indexed = 0;
   for (let index = 0; index < rows.length; index += batchSize) {
@@ -34848,12 +35703,10 @@ async function repairMailParticipantsFromEventRows(client, eventRows) {
         USING target_events target
         WHERE existing.event_id = target.event_id
           AND existing.role IN ('sender', 'recipient')
-          AND NOT EXISTS (
-            SELECT 1
+          -- One hashed lookup per row: a mail can have many thousands.
+          AND (existing.event_id, existing.address, existing.role) NOT IN (
+            SELECT expected.event_id, expected.address, expected.role
             FROM canonical_candidates expected
-            WHERE expected.event_id = existing.event_id
-              AND expected.address = existing.address
-              AND expected.role = existing.role
           )
         RETURNING existing.event_id
       ), inserted AS (
@@ -40192,6 +41045,7 @@ try {
             results.push(await repairWorkMintMinterAttribution(client));
             results.push(await backfillScopedTokenHolders(client));
           }
+          await checkWorkBatchFamiliesAhead(client);
           const snapshot = STORE_LEDGER_SNAPSHOT
             ? await storeLedgerSnapshot(client)
             : null;

@@ -236,6 +236,55 @@ function boostExactPayments(item) {
   return payments;
 }
 
+// Some transactions partition payment outputs between their Boost records.
+// Use the complete history, including refused siblings, before qualifying an
+// action. Record each address total only when it changes. Feed pagination and
+// notification replay can visit those prefixes in any order.
+function boostPaymentPrefixes(history) {
+  const groups = new Map();
+  const prefixes = new Map();
+  for (const item of history) {
+    if (item.boostPaymentStartVout === undefined) continue;
+    const key = JSON.stringify([item.network, item.txid, item.confirmed, item.blockHash, item.blockHeight, item.blockIndex]);
+    const rows = groups.get(key) ?? [];
+    rows.push(item);
+    groups.set(key, rows);
+  }
+  for (const rows of groups.values()) {
+    const totals = new Map();
+    let start = 0, sum = 0n;
+    for (const item of rows.sort((a, b) => a.protocolVout - b.protocolVout)) {
+      const end = item.protocolVout;
+      const payments = boostExactPayments(item);
+      if (!payments || item.boostPaymentStartVout !== start ||
+          !Number.isSafeInteger(end) || end < start ||
+          item.recipients.some(output => output.vout < start || output.vout >= end)) break;
+      for (const [address, paid] of payments) {
+        const changes = totals.get(address) ?? [];
+        changes.push({ end, amount: (changes.at(-1)?.amount ?? 0n) + paid });
+        totals.set(address, changes);
+        sum += paid;
+      }
+      if (sum.toString() !== String(item.amountSats)) break;
+      start = end + 1;
+      prefixes.set(item, {
+        get(address) {
+          const changes = totals.get(address);
+          if (!changes) return undefined;
+          let low = 0, high = changes.length;
+          while (low < high) {
+            const mid = Math.floor((low + high) / 2);
+            if (changes[mid].end <= end) low = mid + 1;
+            else high = mid;
+          }
+          return changes[low - 1]?.amount;
+        },
+      });
+    }
+  }
+  return prefixes;
+}
+
 function boostVerifiedWorkTip(item, ownerReceiver) {
   const transfer = item.tipWorkTransfer;
   const amount = String(item.tipWorkSubatoms ?? "");
@@ -279,7 +328,8 @@ function boostVerifiedWorkTip(item, ownerReceiver) {
 // This qualifies application projections only. Raw events and consensus replay
 // outcomes are retained unchanged; a generic accepted carrier is not proof that
 // its payment reached the historical Boost receiver.
-export function qualifyBoostPaidActions(items, registryItems, ownerByEvent = new Map()) {
+export function qualifyBoostPaidActions(items, registryItems, ownerByEvent = new Map(), history = items) {
+  const prefixes = boostPaymentPrefixes(history);
   const receivers = [];
   for (const item of [...registryItems].sort(compareBoostCanonicalEvents)) {
     if (item.confirmed !== true || item.valid !== true) continue;
@@ -304,7 +354,7 @@ export function qualifyBoostPaidActions(items, registryItems, ownerByEvent = new
       if (item.confirmed === false || boostPositionBefore(entry.item, item)) registryReceiver = entry.receiver;
       else break;
     }
-    const payments = boostExactPayments(item);
+    const payments = item.boostPaymentStartVout === undefined ? boostExactPayments(item) : prefixes.get(item);
     const target = String(item.targetAddress ?? item.followedAddress ?? "").trim();
     const ownerReceiver = BOOST_OWNER_PAYMENT_KINDS.has(item.kind)
       ? (item.kind === "boost-follow" || item.kind === "boost-unfollow"

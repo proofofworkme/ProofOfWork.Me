@@ -71,8 +71,11 @@ export function qualifyNotificationDns(payload, dns) {
     }
     const suppliedTexts = texts(item).filter(value => value.startsWith(family.prefix));
     const suppliedHexes = hexes(item).filter(value => value.startsWith(Buffer.from(family.prefix).toString("hex")));
+    // Older receipts name a refused record that is no text by its prefix alone.
+    const bytesUnnamed = event.valid === false && event.rawPayloadHex === undefined && event.payload === family.prefix;
     if ((event.decodeValid !== false && suppliedTexts.some(value => value !== event.payload)) ||
-        suppliedHexes.some(value => value !== (event.rawPayloadHex ?? Buffer.from(event.payload ?? "").toString("hex")).toLowerCase())) {
+        (!bytesUnnamed &&
+          suppliedHexes.some(value => value !== (event.rawPayloadHex ?? Buffer.from(event.payload ?? "").toString("hex")).toLowerCase()))) {
       throw unavailable("Notification DNS carrier bytes diverge from exact replay authority.");
     }
     let qualified;

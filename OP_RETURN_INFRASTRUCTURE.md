@@ -740,6 +740,230 @@ Only `server/proof-api.mjs` changes at run time.
 check on a mainnet listing and the buy that closed it. The repair reached the node
 on 30 December; see "WORK read and waiting AMO buy install record" below.
 
+## One stored row for every governed record — 2026-12-30 (installed 2026-12-31 UTC)
+
+The block replay decides every governed record of a confirmed block, and the
+indexer stores exactly one row for each. This change keeps the two in step for
+every shape a transaction can have:
+
+- A record whose content has no canonical form is refused with the reason
+  `work-amo-v5-raw-record-invalid`. Its row keeps the position, the raw text and
+  the reason, and no parsed values. JSON that nests deeper than 1,000 levels
+  reads like malformed JSON in the replay, the API and the indexer.
+- The check of waiting WORK transactions commits to every confirmed WORK row. A
+  refused row with a value that has no canonical form, such as a fraction, counts
+  there with its JSON text. The commitment of all other rows stays the same.
+- Rows bind to the replay by position. One transaction can hold several governed
+  records of any kind and can name several credits, and every step of a List has
+  its own row when several of its steps share a block. An accepted record keeps
+  the raw half of its own place, also when it writes a name or an amount in
+  another form, such as `@alice` or `1000.0`. From AMO V5 on, a confirmed answer
+  of the ID verifier holds the records of the transaction it was asked for.
+- A registered name is its own normal form: one that would still change after its
+  clean-up is refused. The replay keeps each active ID List with its original
+  terms across block boundaries.
+- An ID purchase reads back together with the event that closes its List.
+- A refused row or a Boost row with values that PostgreSQL has no form for keeps
+  its position, raw text and reason without them. The replay ignores the fields of
+  a credit's sale ticket that it does not know; when one without a text form keeps
+  the ticket from being read, the row leaves such fields out. A listed amount or
+  ticket output in another number form is stored as the number the replay read.
+  Every other row is stored in full. The `version` column holds the four bytes of
+  a transaction's version as a signed number; `raw_tx` keeps the number Core
+  prints.
+- The replay decides whether a mail is a bond and which outputs pay it. A POWB
+  bond mints once for each payment and an INCB bond once for each recipient. The
+  attached WORK of a bond is read like the replay reads it, without the spaces
+  around a field.
+- Public totals count the payments that the replay counted: the registry payment
+  of every valid action, the 546 proofs of a credit creation, the attached WORK
+  of each bond recipient, and no value for a subdomain action. The value of a very
+  small WORK transfer rounds down to 0. A credit creation or Seal from AMO V5 on
+  whose older row names no payment counts its 546 proofs in the network value; the
+  row itself and the shown sum of creation payments stay as they were.
+- A waiting credit creation has a definition already. When its block refuses the
+  creation, the definition is removed with it.
+- The API takes the text of an output with several words from its raw script, as
+  the replay does, and reads a transaction from its bytes in one pass.
+- The bytes of a governed output name its protocol in `op_returns`, as they do in
+  the Code, Jobs and Pay counts. The row of an output without readable text holds
+  its bytes and no text, also when its script ends early.
+- The public events of subdomains hold the exact text of their record, or its
+  bytes when they are not text, as the events of page links do. Notifications
+  compare both with the stored record. A receipt from before this change names a
+  refused record without text by its prefix alone and stays valid.
+- Two or more subdomain records in one transaction are refused by their number,
+  and so are page links of one kind. Their public events leave out the inputs,
+  outputs and signing evidence of the transaction. A child page link in a block's
+  own payout is refused for its input. These readers, the notifications and the
+  Log lookup of one transaction look at a transaction once, however many records
+  it holds.
+- Time and memory for a record do not depend on the number of records beside it.
+  The Pay, Jobs and Code checks of one block share one read of its stored replay,
+  and the payment evidence of credit mints and transfers opens a stored replay
+  and a raw transaction once for all of their records. The ID directory looks up
+  each registration once, however many IDs there are.
+- When the records of one transaction would list more than 1,000 payments
+  together, each lists the ones since the record before. Boost checks each
+  action against all preceding payments in the transaction. When the per-address
+  totals would exceed 1,000 entries or the number of output bytes in the
+  transaction, the indexer partitions payments between Boost records.
+  Each range runs from
+  `boostPaymentStartVout` through the output before the record. Pending ranges
+  skip discarded records. The feed and notifications read the complete history
+  at one checkpoint and verify the ranges and cumulative amounts in output
+  order. Earlier full lists retain their original interpretation.
+- A mailbox reads the rows of a WORK mail once, together with the check of the
+  whole mail. Its look-up uses one database connection and ends when its page
+  stops waiting, after `MAIL_INDEXED_LOOKUP_WAIT_MS`.
+- For notification counts and pages, PostgreSQL runs the read transaction
+  without just-in-time compilation. Each statement keeps its 15-second limit.
+  Both settings end with the transaction. Before checking related history for an
+  event, the reader looks for a matching address in its participants, a stored
+  reference or a payload field that could hold one. Every candidate still has
+  to pass the full checks for roles, references and transaction order.
+- The Growth figures read each output of a Boost transaction once. They do not
+  count a Boost record whose text, target or price is an object without a text
+  form.
+- The canonical summary holds previews of the newest records. A preview larger
+  than 64 KiB, or 16 KiB in the market and growth lists, names the first entries
+  of its lists and the start of its long texts, and one that nests deeper than 16
+  levels has null there, because the AMO browsing book copies at most 24 levels
+  of a summary. A chart label longer than 1 KiB shows only its start. A preview of
+  a WORK Mail batch leaves out `mailEnvelope`, its list of all recipients. The
+  pages keep every entry.
+- The time limit of one API call to Core leaves out the time in which the API
+  itself was busy. A Core read that finds its idle connection closed is sent once
+  more.
+- One transaction can fill a block, so the indexer waits up to five minutes for
+  the replay of one block and for each verifier answer on a confirmed transaction.
+  `POW_INDEX_CONFIRMED_VERIFIER_TIMEOUT_MS` can still shorten the second wait to
+  30 seconds or more.
+- The API looks up a List that is older than the block once per block, however
+  many records name it. The indexer asks Core once per run for a confirmed part of
+  a linked file, however many posts name it, and keeps up to 64 million characters
+  of those answers. A part counts as confirmed only while its block is on the
+  active chain.
+- PostgreSQL holds one replay in at most 256 MiB. Eight full WORK batches
+  retain their original expanded replay descriptor, including all eight parents
+  and 2,048 recipients. In a block with more than 2,056 replay records,
+  counting the ones that governed records derive, the
+  stored replay holds each fact once. The derived records, such as the mints of a
+  bond, stand only in the `derived` list of their governed record, and a trace
+  leaves out the output, raw witness and state delta that the replay record at
+  its position holds as well. A valid `pwt1` record, and one that is the only
+  `pwt1` record of its transaction, keep the full trace, because Pay, Mail and
+  the transfer fee reader look it up. A block is stored in the same form when the
+  Mail envelopes repeated for WORK Mail recipients exceed 8 million JSON
+  characters and, together with the closing states, exceed 160 million. Each
+  batch record then holds its envelope once, in its own output, and every reader
+  puts it back before it compares a record. `replayDescriptorCommitment` covers the
+  records in their stored form; the event-set commitment always covers all of
+  them. Traces are part of no commitment.
+
+Blocks that the indexer could already store keep their commitments and rows,
+unless a record holds JSON nested deeper than 1,000 levels, which counted as
+readable before. No stored block may hold such a record when this is installed.
+Newly written rows also stay the same, with six exceptions: a credit creation
+records its 546 proofs instead of 0; the Seal of a credit List that the same
+block seals again or closes records its 546 proofs and its place, and a refused
+record beside it the payments of their transaction, as beside any other Seal;
+the Delist of a credit List whose ticket writes a word in another form names its
+proofs and closes the row of that List; a mail leaves out a payment that an
+earlier record of its transaction claimed; records that would list more than
+1,000 payments together have the shorter lists described above; and a governed
+output without readable text has an `op_returns` row that names its protocol.
+Stored rows are not rewritten.
+
+`scripts/check-transaction-records.test.mjs` takes such transactions through the
+replay, the API's verifier answers and the indexer's preparation, binding, event
+store and coverage check. At run time `scripts/backfill-proof-indexer.mjs`,
+`server/proof-api.mjs`, `server/work-amo-v5.mjs`, `server/work-amo-v5-raw.mjs`,
+`server/db/proof-index-reader.mjs`, `server/incb-replay-components.mjs`,
+`server/proof-index-event-relations.mjs`,
+`server/pwid-rejection-projection.mjs`, `server/powcat-index.mjs`,
+`server/notification-query.mjs`, `server/notification-dns-authority.mjs`,
+`server/boost-growth.mjs`, `server/boost-projection.mjs`,
+`server/work-mail-batch-transaction.mjs`, `server/db/expanded-batch-parent.mjs`,
+`server/db/work-batch-reader.mjs`, `server/db/work-mail-batch-reader.mjs`,
+`server/db/work-transfer-projection-store.mjs` and
+`scripts/run-proof-indexer-worker.mjs` change. These nineteen files
+belong together, and the change takes effect only after all of them are updated on
+the node and the API, the process that builds the public totals
+(`proofofwork-api-summary-build`), the worker and the gateway run them.
+
+The previous files read some of the new rows as they read them before, so their
+totals and pages can stand still at such a row. Before an undo, the read-only
+checks of the install plan are repeated on the blocks stored since the install.
+Restore all previous files only if the checks rule out incompatible records,
+including partitioned Boost payments and compact WORK Mail replays. If a block
+may already use compact Mail replay, keep the new readers and repair forward.
+The earlier indexer cannot write the next compact block, even with the new
+readers. A separate recovery of only `scripts/backfill-proof-indexer.mjs` and
+`scripts/run-proof-indexer-worker.mjs` requires a compatible pending block
+and a separate review.
+
+### Transaction record install — 2026-12-31 UTC
+
+With the owner's approval, the node's source checkout moved from `7f8fcce93614661edc2e6bc600a50ae9ba91e888` to
+`910c10a444df7129e7189a06176b27e22b105af9` on 31 December. The update
+started at 19:47:53 UTC. The gateway, worker, API and summary builder
+restarted once. The API was unavailable for 1.3 seconds. The database
+schema and service settings stayed the same.
+
+The six installation steps sent 143,140 bytes. The separate allowance
+for recovery is 6,941 bytes. The runtime hashes below include the accepted
+node overlays. The installed `server/work-amo-v5-raw.mjs` includes two
+comment lines omitted from this source revision. The executable code
+is identical.
+
+| File | Before, SHA-256 | After, SHA-256 |
+|---|---|---|
+| `server/work-mail-batch-transaction.mjs` | `02920835ebd0a694e3d4b0d37e4bfc933186fdf55e51aab0b452638c35faad3f` | `b2e557850685a19a0805712ba50dc8284b10bde7ef8e3ecc588b780a83201a90` |
+| `server/work-amo-v5.mjs` | `1353c19f6a5aa0420679fdb744d40f21133d12939efe8bea8df236ab95a15e81` | `17f511da83e8d4df044226065fd7fb429958c6383723387e5bc42f4327451873` |
+| `server/work-amo-v5-raw.mjs` | `779f69458c51d2d5e05fc8da50c481768005429abd4f0d2d3c6b119e02edc253` | `961f6cfb8bbc9fe770f3bc0712f89ed85cca378a2c86f3210c7ff3ec19bb5082` |
+| `server/proof-index-event-relations.mjs` | `3b64946be83f1fe4a681d1c5b661df95595777570c5b57232d06384c23157a2d` | `0991b52dffa1c9250e6b53dc73eb71436ef9b2fd46a9eeca6a481d8c37a937b1` |
+| `server/pwid-rejection-projection.mjs` | `1c8a60bb1ef37d2fbf39f1508dbda381be3268cc2f1c3d473ea786d25051fc4d` | `e362f8d358df2b9b9d95c3a96ab980d902ac4bb2963b85a28516529684f7378d` |
+| `server/incb-replay-components.mjs` | `37c567dd6b288914227c651446d532fd0bc18b9efd66ff3afe6dc189815be6a6` | `ba42062dab74d016026bd5440a645e0478160671ed88a6606cf3e80a2d62f1f2` |
+| `server/powcat-index.mjs` | `8a93c495d4136f72b682e1c128426f3a567c6d3d184c939f7fbfc136c8a43621` | `a63edd078bfb759ce611a935275894ce01927741edae869f94bca8678b8e1aea` |
+| `server/boost-projection.mjs` | `ab373f09f3d90e4bb80856b9bfc8d66bf0d2ba01e311e22ef81da4ad2d87b3e1` | `a712fd7be52325f71859b465249f43c94721d451f583171eb7191ab48a1cca1c` |
+| `server/boost-growth.mjs` | `814bb39deab0368d0b6958418cce411c442b9143f8c7bed6e23bb26c113e0b7f` | `b0ab9c80f123462b80b4f8e297aecb31cd434ae8c9c7387a4db2b8b0cb1acf6a` |
+| `server/notification-dns-authority.mjs` | `e3934b7088ecfc76488b989c476a58990961cc6f8e02a87059d548571f613ced` | `18c613af2c986c2d2b8659cb824e4f34daf16e7aa089a2f73ff2058a9d60e6f9` |
+| `server/notification-query.mjs` | `0d782584e77bbde73f2ebec815622ac3b7608537fadf01c5e26b7b2f533fe7bf` | `3a924db9024a4cd61dae570f063aea50ffde38c992f2f99c66ecd00c235d8d8c` |
+| `server/db/expanded-batch-parent.mjs` | `568e9b1c43e9642daa190f869c8bd5cd8252f2fd0cc1e9a7eb9f5d98b9b29bd7` | `b00bfbd676139cca8b90f8f049855ac5157fe63dcecb596a6bdbfab69fbca39a` |
+| `server/db/work-batch-reader.mjs` | `c9e006d927173cd5f433d3ccbd8e030389ffab0a695079c2a86c47f8850df94a` | `3639dbb885bcd8a720d09defc7e07f09943e67f5cc4aa38cec892c9e087110b9` |
+| `server/db/work-mail-batch-reader.mjs` | `7e72ccc8718595f693f25284d5ed4634bf38cc9b27e800d2d0876f8b326388f0` | `8eac7262280b07d5da5131966268efef0e5e01afc4b29199416db05cbbd19809` |
+| `server/db/work-transfer-projection-store.mjs` | `08db31ec901e6f6127434af8bd108024d4b554c84e9cd97310a9de4ac8b46e0e` | `7c0d47726549aaee1c65e178c04b366e0c408bdd54c282245cf78de2b043f0b9` |
+| `server/db/proof-index-reader.mjs` | `3ace439b872754f532a7e474d6b4ef63d347d7b9c43095cd1830a2a9908ca5fb` | `5fad9499afb1d214713eb3e2a60c5df78e74c365e7e77f9f6c649ff97a1585db` |
+| `server/proof-api.mjs` | `0497c1b40b3fc86b230995ddf403c951d67b824fbc4bea3887bf859c89b234fa` | `33b94d14fbb956fd711668caee3bf8e8471b3cac4635bd3de494c8938dc0a218` |
+| `scripts/backfill-proof-indexer.mjs` | `784d55881527ad58394f78b9057a81a0189cb4bcd1f303dbcb7962ab65824ac8` | `8574b6dacbcf3558e9e185f1040e7d4a4339cf6b83d846541ee20c9257755b86` |
+| `scripts/run-proof-indexer-worker.mjs` | `716c871205f818153acd88d7cf7986f4cf1c02c1356be0e670dfcafe3d03619a` | `ecf2e83a371119724ccbc8ed8c93c1f895002832759461229f00633acb9df3f5` |
+
+The accepted list contains 107 overlays. Its manifest SHA-256 is
+`4e418c6fec914bb8e8806028e7f3c7b7e85621a3fa4a4dc3d50e6e302f8b6a30`.
+The runtime SHA-256 is
+`fce3648b9ea8fd08a482e3ed3e5d34cae35612b27475cf3d90dab97a11b648d8`
+and the archive SHA-256 is
+`c418cbf412087c13206fec6867f88eda17042288bdee1b83ba68cbb3a9ed88fb`.
+The release check verified all 46 archives.
+
+At the end of the scheduled hour, two blocks were awaiting publication
+and the readiness check failed. The worker published both together at
+21:33:44 UTC. An additional reading found both APIs and the worker current
+at block 982521. No process restarted during monitoring. Of 568 API
+responses since installation, 13 returned HTTP 503. The worker published
+a block within 81 seconds of each response. No other 5xx status appeared.
+
+All 19 installed file hashes matched the receipt. The 30 read-only database
+checks passed at block 982522, with the public summary and stored replay at
+the same height. Both health checks passed. Three requests without the
+required WORK scope returned `400 TOKEN_SCOPE_REQUIRED`.
+
+The first one-item browse response included the marketplace summary and
+exceeded the check's 128 KiB limit. With `includeSummary=0`, the same
+check returned one confirmed listing from the display snapshot at block
+982522. The registry balance check passed at block 982523.
+
 ## API terminated by a database restart — 2026-12-08
 
 At 06:24:36 UTC on 8 December the node's unattended package upgrade moved
@@ -3910,7 +4134,8 @@ family, so a record that changed between the two reads refuses the build. A
 failed read discards everything shared so far. The shared families exist only
 during that one build: they are never kept for another build, request or block,
 are never offered to a different database pool such as a wallet snapshot, and
-are not used by replay builds. The build's before and after Core checkpoint
+are not used by replay builds. A family with a remembered check, described below,
+needs no second complete check in a later build. The build's before and after Core checkpoint
 checks are unchanged. `server/db/shared-batch-evidence.test.mjs` covers the
 scope.
 `deploy/amo-forward-activation/helper-update-node.py` also accepts
@@ -4038,16 +4263,21 @@ balance change writes none. `credit_balances.updated_at`, and a holder's
 `updatedAt`, is therefore the time that balance last changed, not the time of
 the last indexed block.
 
-The same block's batch evidence is read early. While Core returns the block, the
-indexer reads and verifies every confirmed WORK batch family on the pool's idle
-connections, at most three queries at a time. Inside the block transaction it
-uses that evidence only when a digest over the stored version of every source
-event, transaction, block and transition row is unchanged; every batch row is
-still compared with it. A changed row or a failed early read makes the
-transaction read all the evidence itself. An active canonical rebuild and a
-one-connection pool never read early. The wait ends before the block's last
-chain check. One private `work-batch-early-read` line says whether the evidence
-was used.
+A WORK batch or WORK Mail batch family passes its complete check once. The indexer
+then remembers it in `proof_indexer.meta`, under `workBatchChecked:…`, with a
+digest over the stored version of every event, transaction, block and transition
+row that the check read, and a digest of the checking code. Each reader compares
+both in the statement that needs the family; any difference means a complete
+check. The indexer checks the confirmed families that have no such entry, which
+are new ones, those with a changed row and, after an update of that code, each
+one once: early, while Core returns the next block, on the pool's idle
+connections; inside the block transaction, before the balance replay reads a row;
+and before the summaries, because the repairs after a scan complete a new family's
+rows. An active canonical rebuild and a one-connection pool never check early, and
+the wait ends before the block's last chain check. An early check only saves time:
+whoever needs a family without an entry checks it. One private `work-batch-check`
+line gives the number of families and the time. `WORK_MAIL_BATCH_SENDS.md`
+describes the short rows that go with a remembered Mail family.
 
 With the owner's approval the new-block priority and the shorter credit balance
 step reached the node together on 2026-12-23 UTC, both from commit `3874b7d4`,
@@ -6113,6 +6343,8 @@ SIGTERM/SIGINT stops the active child and cancels retries before shutdown. The
 block/mempool child has a
 900-second wall-clock watchdog, followed by `SIGTERM` and a five-second
 `SIGKILL` grace period, so a wedged child cannot freeze the confirmed loop.
+A run that the watchdog ended is repeated with twice its time, at most twice in
+one cycle, so a block that needs more than one run's time is still stored.
 Each hot-loop child has a hard 200-block cap and a block-boundary target of 250
 discovered protocol transaction ids. The scanner preflights the next block and
 defers it when adding that whole block would cross the target. Because the
@@ -7012,7 +7244,12 @@ lifecycle row to its canonical transaction and physical
 checks the canonical block hash and time, strict payload text/hex/script witness,
 per-carrier `protocolDataBytes`, ordered input addresses and spent outpoints,
 and every payment output before the first physical `pwid1:` candidate. A
-malformed first candidate still closes that payment-display window. Public
+malformed first candidate still closes that payment-display window, unless the
+stored registry claim of this row stands after it; then the window ends at the
+row's own carrier. When the PWID rows of one transaction would list more than
+1,000 payments together, each lists the ones since the carrier before. A spent
+output whose script has no address gives its outpoint only, and the first
+transaction of a block has no input to list. Public
 `dataBytes` is the recognized PWM/PWID/PWT byte total for the whole transaction;
 the stored event byte count and `protocolDataBytes` remain the selected PWID
 carrier's bytes. The fixed attributed lifecycle fee remains a separate 1,000- or
@@ -13957,8 +14194,10 @@ returned family within a read. They still validate every sibling's exact
 descriptor, relational position, amount and zero-fee/economic flags, and compare
 each requested row with the qualified stored evidence. Request-local reuse
 across query chunks does not confer authority on a later request or permit a
-missing, altered or ambiguous off-page sibling. Standalone child validators
-always reconstruct and validate their parent evidence.
+missing, altered or ambiguous off-page sibling. Only the indexer's remembered
+check does, and only while every row behind the family is still the stored version
+it read. Standalone child validators always reconstruct and validate their parent
+evidence.
 Paginated transfer cards also project missing display fields from their verified
 event payloads. Preserve existing presentation text, raw payloads, canonical
 identities and all fee fields. WORK display amounts use the exact Q16/Q8 amount
@@ -14307,7 +14546,9 @@ explicitly network-bound. Nullable-height admission is aggregated per transactio
 then the original per-event confirmed/height gate is applied to each output row.
 The nested CASE preserves the original malformed-evidence and integer-overflow
 evaluation domain. No historical record, raw payload, credit or ledger is rewritten.
-Snapshot, membership, replay, confirmed-only and non-livenet SQL remain unchanged.
+Snapshot, membership, replay, confirmed-only and non-livenet SQL remained unchanged
+at first. The snapshot, membership and confirmed-only forms, which the Log pages
+use, now factor the fees too; replay and other networks keep the original SQL.
 
 The retained post-fix isolated snapshot at checkpoint 975557 produced exactly
 33,155 native-ordered rows (237,095,071 bytes) in all four A/B/B/A streams. Original

@@ -1,4 +1,5 @@
 // Read-only projection over existing events. No new canonical rows or balances.
+import { largeBatchRowSql } from "./db/work-batch-reader.mjs";
 export const NOTIFICATION_QUERY_MODEL = "proof-notification-transaction-query-v1";
 
 export function notificationAddressKey(value) {
@@ -23,20 +24,31 @@ function directSql(alias, parameter) {
         OR np.address = ${alias}.payload->>'actor'))`;
 }
 
+// Keep the candidate keys and the exact typed references in sync.
+const payloadReferences = [
+  ["quote-txid", "quoteTxid"],
+  ["page-txid", "pageTxid"],
+  ["page-txid", "record", "pageTxid"],
+  ["source-txid", "metadata", "sourceTxid"],
+];
+
 export function notificationReferenceSql(alias) {
+  const values = payloadReferences.map(([type, key, child]) => {
+    const path = child ? `->'${key}'->>'${child}'` : `->>'${key}'`;
+    return `(${alias}.payload${path}, '${type}')`;
+  });
   // Read typed references only. Free text, Permission labels/policy recipients,
   // mentions, and the current ID registry never establish a recipient.
+  // No batch row holds one of these fields, and a large one is slow to open.
   return `SELECT nr.ref_value AS txid, nr.ref_type AS type
     FROM proof_indexer.event_refs nr WHERE nr.event_id = ${alias}.event_id
       AND nr.ref_type IN ('boost-txid','target-txid','parent-txid','repository-txid',
         'source-txid','listing-id','job-txid','job-proposal-txid',
         'job-assignment-txid','job-delivery-txid','job-artifact-txid')
     UNION SELECT value, type FROM (VALUES
-      (${alias}.payload->>'quoteTxid', 'quote-txid'),
-      (${alias}.payload->>'pageTxid', 'page-txid'),
-      (${alias}.payload->'record'->>'pageTxid', 'page-txid'),
-      (${alias}.payload->'metadata'->>'sourceTxid', 'source-txid')
-    ) notification_reference(value,type) WHERE value ~ '^[0-9a-f]{64}$'`;
+      ${values.join(",\n      ")}
+    ) notification_reference(value,type)
+    WHERE NOT (${largeBatchRowSql(alias)}) AND value ~ '^[0-9a-f]{64}$'`;
 }
 
 function earlierSql(source, action) {
@@ -76,14 +88,26 @@ export function notificationRelatedSql(alias, parameter, checkpoint = "214748364
 }
 
 export function notificationTransactionSql(parameter, checkpoint, supplemental = "ARRAY[]::text[]") {
-  return `NOT EXISTS (SELECT 1 FROM proof_indexer.events earlier
+  const keys = payloadReferences.map(([, key]) => `'${key}'`).join(",");
+  // CASE fixes the order: only the first event of a transaction reads all of
+  // them, so the work grows with their number and not with its square.
+  return `CASE WHEN EXISTS (SELECT 1 FROM proof_indexer.events earlier
       WHERE earlier.network = e.network AND earlier.txid = e.txid AND earlier.status = e.status AND earlier.event_id < e.event_id
         AND (earlier.kind NOT LIKE 'token-%' OR earlier.protocol = 'pwt1')
         AND (e.status <> 'confirmed' OR earlier.block_height = e.block_height))
-    AND (e.txid = ANY(${supplemental}::text[])
+    THEN false ELSE (e.txid = ANY(${supplemental}::text[])
       OR EXISTS (SELECT 1 FROM proof_indexer.tx_inputs ni WHERE ni.network=e.network AND ni.txid=e.txid AND ${notificationAddressSql("ni.address", parameter)})
       OR EXISTS (SELECT 1 FROM proof_indexer.tx_outputs no WHERE no.network=e.network AND no.txid=e.txid AND ${notificationAddressSql("no.address", parameter)})
       OR EXISTS (SELECT 1 FROM proof_indexer.events ne
       WHERE ne.network = e.network AND ne.txid = e.txid AND ne.status = e.status
-        AND ${notificationRelatedSql("ne", parameter, checkpoint)}))`;
+        -- Direct matches need a participant. Job history needs a reference.
+        -- Check every possible match with the full history predicate.
+        AND CASE
+          WHEN EXISTS (SELECT 1 FROM proof_indexer.event_participants np
+                       WHERE np.event_id = ne.event_id AND ${notificationAddressSql("np.address", parameter)})
+            OR EXISTS (SELECT 1 FROM proof_indexer.event_refs nr WHERE nr.event_id = ne.event_id)
+            OR CASE WHEN ${largeBatchRowSql("ne")} THEN false
+                    ELSE ne.payload ?| ARRAY[${keys}] END
+          THEN ${notificationRelatedSql("ne", parameter, checkpoint)}
+          ELSE false END)) END`;
 }

@@ -151,12 +151,26 @@ function relationRowsSha256(label, rows) {
     .digest("hex");
 }
 
+// The database can index any text up to this size. Longer text may not fit; its
+// event then has no relation row for it.
+export function proofIndexEventRelationValueIsLong(value) {
+  return Buffer.byteLength(String(value ?? ""), "utf8") > 2_000;
+}
+
+// The ID directory files an ID ($2) that is too long for its key under this
+// one. The capitals keep it apart from every real key, which is lower case.
+export const PROOF_INDEX_LONG_ID_KEY_SQL =
+  "'SHA256:' || encode(sha256(convert_to(lower($2::text), 'UTF8')), 'hex')";
+
 function relationParity(expectedRows, observedRows, keyForRow, label) {
   const expected = canonicalRows(expectedRows, keyForRow);
   const observed = canonicalRows(observedRows, keyForRow);
   const expectedKeys = new Set(expected.map(keyForRow));
   const observedKeys = new Set(observed.map(keyForRow));
-  const missing = expected.filter((row) => !observedKeys.has(keyForRow(row)));
+  const missing = expected.filter((row) =>
+    !observedKeys.has(keyForRow(row)) &&
+    !proofIndexEventRelationValueIsLong(row.address ?? row.refValue)
+  );
   const extra = observed.filter((row) => !expectedKeys.has(keyForRow(row)));
   return {
     expectedCount: expected.length,

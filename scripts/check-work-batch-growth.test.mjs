@@ -10,7 +10,7 @@ import { WORK_AMO_V5_ACTIVATION_HEIGHT, compareWorkAmoUtf8, workAmoV5CanonicalPa
 import { buildWorkMailBatchPayload, workMailBatchEnvelopeMatches } from "../src/shared/protocol/workMailBatch.mjs";
 import { verifiedWorkMailBatchEventIds } from "../server/db/work-mail-batch-reader.mjs";
 import { buildWorkBatchPayload } from "../src/shared/protocol/workBatch.mjs";
-import { verifiedWorkBatchEventIds } from "../server/db/work-batch-reader.mjs";
+import { completeWorkBatchRows, verifiedWorkBatchEventIds } from "../server/db/work-batch-reader.mjs";
 
 // Execute the actual API projection and accounting functions without starting
 // its server, database clients, background workers, or wallet operations.
@@ -95,7 +95,7 @@ const readerFunctions = new Map(readerParsed.statements.filter(ts.isFunctionDecl
 const readerConstants = new Map(readerParsed.statements.filter(ts.isVariableStatement)
   .flatMap(node => node.declarationList.declarations)
   .map(node => [node.name.getText(readerParsed), node.getText(readerParsed)]));
-const reader = vm.createContext({ ...units, Buffer, WORK_AMO_V5_ACTIVATION_HEIGHT, verifiedWorkBatchEventIds, verifiedWorkMailBatchEventIds });
+const reader = vm.createContext({ ...units, Buffer, WORK_AMO_V5_ACTIVATION_HEIGHT, completeWorkBatchRows, verifiedWorkBatchEventIds, verifiedWorkMailBatchEventIds });
 vm.runInContext([
   ...["VERIFIED_WORK_BATCH_EVENT_ROWS", "BITCOIN_GENESIS_TIME_MS", "INFINITY_BOND_MEMO", "INFINITY_BOND_KIND",
     "INCEPTION_BOND_MEMO", "INCEPTION_BOND_KIND", "BOND_TAGS"].map(name => {

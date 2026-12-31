@@ -1,9 +1,9 @@
 import { expandedBatchFamilies, expandedBatchIdentityColumns } from "./expanded-batch-parent.mjs";
-import { readBatchFamilyGroups, withWorkBatchEvidence } from "./work-batch-reader.mjs";
+import { readBatchFamilyGroups, withCheckedWorkBatchRows, withWorkBatchEvidence } from "./work-batch-reader.mjs";
 import { isDeepStrictEqual } from "node:util";
 import { decodeCanonicalOpReturnOutput, canonicalRawProtocolRecordSetFromTransaction } from "../canonical-op-return.mjs";
 import { parseWorkMailBatchPayload, WORK_MAIL_BATCH_TOKEN_ID } from "../../src/shared/protocol/workMailBatch.mjs";
-import { validateWorkMailBatchV1TransactionShape } from "../work-mail-batch-transaction.mjs";
+import { validateWorkMailBatchV1TransactionShape, withRecipientEnvelopes } from "../work-mail-batch-transaction.mjs";
 import { normalizeWorkMailBatchDeclarationPins, WORK_MAIL_BATCH_DECLARATION_COMMITMENT_MODEL } from "../work-mail-batch-declaration.mjs";
 import { workAmoV5CanonicalPayloadCommitment } from "../work-amo-v5.mjs";
 
@@ -147,9 +147,10 @@ export async function verifiedWorkMailBatchEventIds(pool, rows, network = "liven
   if (candidateIds.some(id => !Number.isSafeInteger(id) || id < 1) || new Set(candidateIds).size !== candidateIds.length) {
     throw new Error("Canonical WORK Mail batch history has no unique event identity.");
   }
-  if (evidence) return qualifiedWorkMailBatchEventIds(pool, network, candidates, candidateIds, evidence);
-  return withWorkBatchEvidence(pool, "mailbatch1", (evidence, timing) =>
-    qualifiedWorkMailBatchEventIds(pool, network, candidates, candidateIds, evidence, timing));
+  return withCheckedWorkBatchRows(pool, network, candidates, evidence, rows => evidence
+    ? qualifiedWorkMailBatchEventIds(pool, network, rows, evidence)
+    : withWorkBatchEvidence(pool, "mailbatch1", (evidence, timing) =>
+      qualifiedWorkMailBatchEventIds(pool, network, rows, evidence, timing)));
 }
 
 const WORK_MAIL_BATCH_FAMILY_KEY_SQL = `
@@ -163,7 +164,8 @@ const WORK_MAIL_BATCH_FAMILY_KEY_SQL = `
   ORDER BY child.event_id
 `;
 
-async function qualifiedWorkMailBatchEventIds(pool, network, candidates, candidateIds, qualifiedEvidenceById, timing) {
+async function qualifiedWorkMailBatchEventIds(pool, network, candidates, qualifiedEvidenceById, timing) {
+  const candidateIds = candidates.map(row => Number(row.event_id));
   const verified = new Set();
   if (timing) timing.candidates += candidates.length;
   // Each family is read once. Keep its complete qualified evidence only in
@@ -239,7 +241,8 @@ async function qualifiedWorkMailBatchEventIds(pool, network, candidates, candida
     return families;
   }, timing);
   for (const families of familyGroups) {
-    for (const row of families) {
+    for (const stored of families) {
+      const row = { ...stored, parent_records: stored.parent_records?.map(withRecipientEnvelopes) };
       const decoded = decodeCanonicalOpReturnOutput(row.carrier_output);
       const batch = decoded?.decodeValid === true ? parseWorkMailBatchPayload(decoded.text) : null;
       if (!batch || !Array.isArray(row.siblings) || row.siblings.length !== batch.recipientCount) {

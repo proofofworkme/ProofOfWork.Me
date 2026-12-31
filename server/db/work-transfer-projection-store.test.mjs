@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import pg from "pg";
 import {
@@ -35,6 +35,34 @@ test("exact byte roundtrip preserves order, large amounts, parent and recipient 
   assert.throws(() => validateWorkTransferProjectionReference({ ...reference, pageCount: 2 ** 31, payloadBytes: PAGE * 2 ** 31 }, binding), /bounds/);
   assert.throws(() => validateWorkTransferProjectionReference({ ...reference, extra: true }, binding), /identity/);
   await assert.rejects(readWorkTransferProjection(null, { model: "unknown-reference", items: [] }, binding), /unknown embedded/);
+});
+
+test("a Mail envelope that several records hold is written once and read back in every place", () => {
+  const envelope = memo => ({ memo, recipients: Array.from({ length: 50 }, (_, vout) => ({ recipientAddress: `${memo}-${vout}.`, vout })) });
+  const first = envelope("first"), second = envelope("second");
+  const child = (mailEnvelope, batchRecipientIndex) => ({ kind: "token-transfer", mailEnvelope, batchRecipientIndex });
+  const original = { ...projection,
+    items: [child(first, 0), { kind: "token-transfer" }, child(first, 1), child(structuredClone(first), 2), child(second, 0)],
+    transferBatches: [first, second].map(mailEnvelope => ({ derived: [child(mailEnvelope, 0), child(structuredClone(mailEnvelope), 1)], mailEnvelope })) };
+  const { reference, pages: [page] } = prepareWorkTransferProjection(original, binding);
+  assert.equal(reference.model, "canonical-work-transfer-projection-reference-v2");
+  const text = page.toString();
+  for (const memo of ["first", "second"]) assert.equal(text.split(`${memo}-49.`).length, 2, `${memo} once`);
+  const decoded = decodeWorkTransferProjection(reference, [page], binding);
+  assert.equal(JSON.stringify(decoded), JSON.stringify(original));
+  const holders = decoded.items.concat(decoded.transferBatches, decoded.transferBatches.flatMap(({ derived }) => derived));
+  assert.equal(new Set(holders.map(({ mailEnvelope }) => mailEnvelope).filter(Boolean)).size, 2, "one object for all places");
+
+  // A number stands for an envelope that an earlier place holds.
+  for (const [from, to] of [['"mailEnvelope":1', '"mailEnvelope":2'], ['"mailEnvelope":0', '"mailEnvelope":1']]) {
+    const changed = Buffer.from(text.replace(from, to));
+    const claimed = { ...reference, sha256: createHash("sha256").update(changed).digest("hex") };
+    assert.throws(() => decodeWorkTransferProjection(claimed, [changed], binding), /unknown Mail envelope/u);
+  }
+  // Without a repeated envelope the bytes and their model are the earlier ones.
+  const single = prepareWorkTransferProjection({ ...original, items: [child(first, 0), child(second, 0)], transferBatches: [] }, binding);
+  assert.equal(single.reference.model, "canonical-work-transfer-projection-reference-v1");
+  assert.ok(single.pages[0].toString().endsWith(`${JSON.stringify(child(first, 0))}\n${JSON.stringify(child(second, 0))}\n`));
 });
 
 test("Q8 embedded and empty modern projection retain their declared model", () => {

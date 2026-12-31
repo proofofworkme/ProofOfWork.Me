@@ -5622,6 +5622,7 @@ export async function runBestEffortPendingBackfill(
 
 async function runBackfillWithRetries(backfillEnv, runtime) {
   let lastError;
+  let timeouts = 0;
   for (let attempt = 0; attempt <= BACKFILL_RETRIES; attempt += 1) {
     if (runtime?.stopping) {
       throw workerStoppingError();
@@ -5629,11 +5630,16 @@ async function runBackfillWithRetries(backfillEnv, runtime) {
     try {
       await runScript("backfill-proof-indexer.mjs", [], backfillEnv, {
         runtime,
-        timeoutMs: BACKFILL_CHILD_TIMEOUT_MS,
+        // A block is stored whole or not at all. One that a run could not
+        // finish in time gets twice the time in the next run.
+        timeoutMs: BACKFILL_CHILD_TIMEOUT_MS * 2 ** timeouts,
       });
       return;
     } catch (error) {
       lastError = error;
+      if (error?.code === "POW_INDEX_CHILD_TIMEOUT") {
+        timeouts += 1;
+      }
       if (canonicalWorkerFailureFromError(error)) {
         break;
       }

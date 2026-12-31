@@ -8,8 +8,34 @@ const positionKey = (value) => {
 };
 const equal = (a, b) => workAmoV5CanonicalPayloadCommitment(a).sha256 === workAmoV5CanonicalPayloadCommitment(b).sha256;
 
+// A bond can mint to many thousands of recipients. Each looks up its own records.
+const recordIndexes = new WeakMap();
+function indexedRecords(records) {
+  let index = recordIndexes.get(records);
+  if (index?.length !== records.length) {
+    index = { length: records.length, mints: new Map(), parents: new Map() };
+    for (const record of records) {
+      const projection = record.output?.projection;
+      if (record.rawCandidate === true) {
+        const key = `${record.txid}:${positionKey(record)}`;
+        if (!index.parents.has(key)) index.parents.set(key, record);
+      } else if (record.rawCandidate === false && record.protocol === "pwt1" &&
+          projection?.kind === "token-mint" && projection.tokenId === WORK_AMO_V5_INCB_TOKEN_ID) {
+        const key = `${record.txid}:${projection.recipientAddress}`;
+        if (!index.mints.has(key)) index.mints.set(key, []);
+        index.mints.get(key).push(record);
+      }
+    }
+    recordIndexes.set(records, index);
+  }
+  return index;
+}
+const recipientMints = (mint, records) =>
+  indexedRecords(records).mints.get(`${mint.txid}:${mint.minterAddress}`) ?? [];
+
 // Native replay preserves direct and WORK-attachment issuance as separate
-// derived records. The application stores one canonical mint per recipient.
+// derived records. The application stores one canonical mint per recipient,
+// at the first of its payments.
 // Prove that exact fan-in without rewriting the native event set or issuing
 // either component twice. This operates only on an already verified transition.
 export function canonicalIncbReplayComponents(mint, records, oracle = null) {
@@ -34,24 +60,22 @@ export function canonicalIncbReplayComponents(mint, records, oracle = null) {
         mint.issuanceValueSnapshotCanonicalSummaryHash !== oracle.canonicalSummaryHash ||
         mint.issuanceValueSnapshotWorkNetworkValueQ8 !== oracle.networkValueQ8) return fail();
   } else if (oracle) return fail();
-  const candidates = records.filter((record) => record.txid === mint.txid &&
-    record.protocol === "pwt1" && record.rawCandidate === false &&
-    record.output?.projection?.kind === "token-mint" &&
-    record.output.projection.tokenId === WORK_AMO_V5_INCB_TOKEN_ID &&
-    record.output.projection.recipientAddress === mint.minterAddress);
+  const candidates = [...recipientMints(mint, records)];
   const direct = candidates.filter((record) => !record.output.projection.workSendPosition);
-  const attachments = candidates.filter((record) => record.output.projection.workSendPosition);
+  const paidVouts = direct.map((record) => record.output.projection.recipientVout).sort((a, b) => a - b);
   const primary = direct.find((record) => positionKey(record) === positionKey(mint));
-  if (direct.length !== 1 || !primary || new Set(candidates.map(positionKey)).size !== candidates.length) return fail();
+  const attachments = candidates.filter((record) => record !== primary);
+  if (!primary || primary.output.projection.recipientVout !== paidVouts[0] ||
+      new Set(paidVouts).size !== paidVouts.length ||
+      new Set(candidates.map(positionKey)).size !== candidates.length) return fail();
   // Canonical native order defines each cumulative recipient rounding increment.
   if (forward) candidates.sort((a, b) => a.position.protocolVout - b.position.protocolVout ||
     a.position.recordOrdinal - b.position.recordOrdinal);
-  let units = 0n, attachedUnits = 0n, attachedQ8 = 0n, subatoms = 0n;
+  let units = 0n, directUnits = 0n, attachedUnits = 0n, attachedQ8 = 0n, subatoms = 0n;
   for (const record of candidates) {
     const p = record.output.projection;
     const witness = record.rawWitness;
-    const parent = records.find((item) => item.txid === mint.txid && item.rawCandidate === true &&
-      positionKey(item) === positionKey(witness?.parentPosition));
+    const parent = indexedRecords(records).parents.get(`${mint.txid}:${positionKey(witness?.parentPosition)}`);
     const amount = integer(p.amount);
     if (amount === null || record.derived !== true || record.chargesTransactionFee !== false ||
         record.outcome?.valid !== true || record.position?.blockHash !== mint.blockHash ||
@@ -64,10 +88,11 @@ export function canonicalIncbReplayComponents(mint, records, oracle = null) {
         positionKey(witness.descriptor.projectionPosition) !== positionKey(record) ||
         !equal(witness.descriptor, Object.fromEntries(Object.keys(witness.descriptor).map((key) => [key, p[key]])))) return fail();
     units += amount;
-    if (record === primary) {
+    if (!p.workSendPosition) {
       if (parent.protocol !== "pwm1" || parent.output?.classification?.kind !== "inception-bond" ||
-          p.recipientVout !== mint.bondRecipientVout || amount !== integer(mint.bondRecipientAmountSats) ||
-          amount !== integer(mint.directProofIssuanceUnits)) return fail();
+          positionKey(p.parentPosition) !== positionKey(primary.output.projection.parentPosition) ||
+          (record === primary && p.recipientVout !== mint.bondRecipientVout)) return fail();
+      directUnits += amount;
     } else {
       const value = integer(p.attachedWorkLiveValueAtSendQ8), quantity = integer(p.attachedWorkAmountSubatoms);
       if (parent.protocol !== "pwt1" || parent.output?.projection?.kind !== "token-transfer" ||
@@ -76,8 +101,8 @@ export function canonicalIncbReplayComponents(mint, records, oracle = null) {
           integer(parent.output.projection.amountSubatoms) !== quantity ||
           positionKey(p.workSendPosition) !== positionKey(parent) ||
           positionKey(p.parentPosition) !== positionKey(primary.output.projection.parentPosition) ||
-          !Array.isArray(p.matchedBondRecipientVouts) || p.matchedBondRecipientVouts.length !== 1 ||
-          p.matchedBondRecipientVouts[0] !== mint.bondRecipientVout ||
+          !Array.isArray(p.matchedBondRecipientVouts) ||
+          p.matchedBondRecipientVouts.join() !== paidVouts.join() ||
           value === null || quantity === null || quantity <= 0n || (!forward && amount !== value / 100000000n)) return fail();
       if (forward) {
         const denominator = WORK_AMO_V5_MAX_SUPPLY * WORK_SUBATOM_UNIT_SCALE;
@@ -89,6 +114,7 @@ export function canonicalIncbReplayComponents(mint, records, oracle = null) {
     }
   }
   if (units !== integer(mint.amount) || units !== integer(mint.confirmedIssuanceUnits) ||
+      directUnits !== integer(mint.bondRecipientAmountSats) || directUnits !== integer(mint.directProofIssuanceUnits) ||
       attachedUnits !== integer(mint.attachedWorkIssuanceUnits) ||
       attachedQ8 !== integer(mint.attachedWorkLiveValueAtSendQ8) ||
       subatoms !== integer(mint.attachedWorkAmountSubatoms) ||
@@ -104,11 +130,8 @@ export function bindCanonicalIncbMintPosition(mint, records, oracle) {
   if (!oracle || Number(mint?.blockHeight) < 975611) {
     throw new Error("Canonical INCB forward position binding requires its oracle witness.");
   }
-  const direct = records.filter((record) => record.txid === mint.txid &&
-    record.rawCandidate === false && record.protocol === "pwt1" &&
-    record.output?.projection?.kind === "token-mint" &&
-    record.output.projection.tokenId === WORK_AMO_V5_INCB_TOKEN_ID &&
-    record.output.projection.recipientAddress === mint.minterAddress &&
+  const direct = recipientMints(mint, records).filter((record) =>
+    record.output.projection.recipientVout === mint.bondRecipientVout &&
     !record.output.projection.workSendPosition);
   if (direct.length !== 1) throw new Error("Canonical INCB direct recipient position is not unique.");
   const bound = {...mint, protocolVout: direct[0].position.protocolVout,

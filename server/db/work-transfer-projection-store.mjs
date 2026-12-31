@@ -3,6 +3,9 @@ import { TextDecoder } from "node:util";
 import { WORK_ATOMIC_PROJECTION_MODEL, WORK_SUBATOM_PROJECTION_MODEL } from "../work-units.mjs";
 
 export const WORK_TRANSFER_PROJECTION_REFERENCE_MODEL = "canonical-work-transfer-projection-reference-v1";
+// Every row of a WORK Mail batch repeats the whole Mail envelope. In this model only
+// the first record that holds an envelope has it whole; the others hold its number.
+const SHARED_ENVELOPE_REFERENCE_MODEL = "canonical-work-transfer-projection-reference-v2";
 export const WORK_TRANSFER_PROJECTION_PAGE_BYTES = 256 * 1024;
 // PostgreSQL int4 page positions, independent of summary and HTTP envelope size.
 const MAX_PAGES = 2_147_483_647;
@@ -42,7 +45,40 @@ function projectionCounts(projection) {
     batchModel: projection.batchModel ?? null, itemCount: projection.items.length, batchCount: projection.transferBatches?.length ?? 0 };
 }
 export function isWorkTransferProjectionReference(value) {
-  return value?.model === WORK_TRANSFER_PROJECTION_REFERENCE_MODEL;
+  return [WORK_TRANSFER_PROJECTION_REFERENCE_MODEL, SHARED_ENVELOPE_REFERENCE_MODEL].includes(value?.model);
+}
+const isObject = value => value !== null && typeof value === "object" && !Array.isArray(value);
+// The writer and the decoder visit a record's envelopes in this one order.
+function withEnvelopes(record, change) {
+  const changed = holder => isObject(holder) && Object.hasOwn(holder, "mailEnvelope")
+    ? { ...holder, mailEnvelope: change(holder.mailEnvelope) } : holder;
+  const result = changed(record);
+  return Array.isArray(record.derived) ? { ...result, derived: record.derived.map(changed) } : result;
+}
+function envelopeNumbers() {
+  const byObject = new Map(), byText = new Map(), numbers = { used: false };
+  numbers.write = envelope => {
+    requireValue(typeof envelope !== "number", "Mail envelope");
+    if (!isObject(envelope)) return envelope;
+    if (!byObject.has(envelope)) {
+      const text = JSON.stringify(envelope), first = !byText.has(text);
+      if (first) byText.set(text, byText.size);
+      byObject.set(envelope, byText.get(text));
+      if (first) return envelope;
+    }
+    numbers.used = true;
+    return byObject.get(envelope);
+  };
+  return numbers;
+}
+function envelopeReader() {
+  const envelopes = [];
+  return value => {
+    if (isObject(value)) envelopes.push(value);
+    if (typeof value !== "number") return value;
+    requireValue(Object.hasOwn(envelopes, value), "unknown Mail envelope");
+    return envelopes[value];
+  };
 }
 export function validateWorkTransferProjectionReference(reference, binding) {
   validateBinding(binding);
@@ -66,6 +102,7 @@ export function prepareWorkTransferProjection(projection, binding) {
   const counts = projectionCounts(projection);
   const keys = Object.keys(projection);
   requireValue(keys.every(key => TOP_FIELDS.has(key)), "unknown top-level field");
+  const envelopes = envelopeNumbers();
   const pages = [];
   const hash = createHash("sha256");
   let page = Buffer.allocUnsafe(WORK_TRANSFER_PROJECTION_PAGE_BYTES);
@@ -97,12 +134,12 @@ export function prepareWorkTransferProjection(projection, binding) {
   writeLine(keys.map(key => [key, ARRAY_FIELDS.has(key) ? projection[key].length : projection[key]]), MAX_HEADER_BYTES);
   for (const key of keys.filter(key => ARRAY_FIELDS.has(key))) {
     for (const record of projection[key]) {
-      requireValue(record && typeof record === "object" && !Array.isArray(record), "non-object projection record");
-      writeLine(record, MAX_RECORD_BYTES);
+      requireValue(isObject(record), "non-object projection record");
+      writeLine(withEnvelopes(record, envelopes.write), MAX_RECORD_BYTES);
     }
   }
   if (used) pages.push(Buffer.from(page.subarray(0, used)));
-  const reference = { model: WORK_TRANSFER_PROJECTION_REFERENCE_MODEL,
+  const reference = { model: envelopes.used ? SHARED_ENVELOPE_REFERENCE_MODEL : WORK_TRANSFER_PROJECTION_REFERENCE_MODEL,
     ...Object.fromEntries(BINDING_KEYS.map(key => [key, binding[key]])), ...counts,
     payloadBytes, pageCount: pages.length, sha256: hash.digest("hex") };
   validateWorkTransferProjectionReference(reference, binding);
@@ -137,6 +174,7 @@ export function createWorkTransferProjectionDecoder(reference, binding) {
   let ended = false;
   const arrays = [];
   let arrayIndex = 0;
+  const readEnvelope = envelopeReader();
   function completeLine() {
     requireValue(lineBytes > 0, "empty record");
     const rowBytes = fragments.length === 1 ? fragments[0] : Buffer.concat(fragments, lineBytes);
@@ -163,9 +201,9 @@ export function createWorkTransferProjectionDecoder(reference, binding) {
         (projection.batchModel ?? null) === reference.batchModel &&
         Object.hasOwn(projection, "transferBatches") === (reference.batchModel !== null), "manifest metadata");
     } else {
-      requireValue(arrayIndex < arrays.length && row && typeof row === "object" && !Array.isArray(row), "unexpected projection record");
+      requireValue(arrayIndex < arrays.length && isObject(row), "unexpected projection record");
       const [key, length] = arrays[arrayIndex];
-      projection[key].push(row);
+      projection[key].push(reference.model === SHARED_ENVELOPE_REFERENCE_MODEL ? withEnvelopes(row, readEnvelope) : row);
       if (projection[key].length === length) arrayIndex++;
     }
   }
@@ -274,7 +312,7 @@ export function workTransferProjectionSqlEligibility(snapshotAlias) {
   const snapshot = snapshotAlias;
   const keys = "ARRAY[" + REFERENCE_KEYS.map(key => "'" + key + "'").join(",") + "]::text[]";
   return `(
-    SELECT CASE WHEN ref->>'model' = '${WORK_TRANSFER_PROJECTION_REFERENCE_MODEL}' THEN EXISTS (
+    SELECT CASE WHEN ref->>'model' IN ('${WORK_TRANSFER_PROJECTION_REFERENCE_MODEL}','${SHARED_ENVELOPE_REFERENCE_MODEL}') THEN EXISTS (
       SELECT 1 FROM (
         SELECT count(*) AS pages, sum(page_bytes) AS bytes, min(page_index) AS first, max(page_index) AS last,
                count(*) FILTER (WHERE page_bytes <> ${WORK_TRANSFER_PROJECTION_PAGE_BYTES}) AS short_pages,

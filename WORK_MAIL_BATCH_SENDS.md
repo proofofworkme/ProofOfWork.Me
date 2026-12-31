@@ -120,6 +120,46 @@ wrong versions, envelope/payment/position changes and duplicated child fees.
 A release rehearsal must also pass the actual worker accounting predicate;
 generating the eight summaries alone is insufficient.
 
+## Remembered checks and short rows
+
+Every row of a batch repeats the sealed Mail envelope with the whole recipient
+list. For 256 recipients that is about 80 KB in each recipient's row and 14 MB in
+the parent's. These rows never change shape: commitments, stored events, Log pages
+and the event history keep the complete form.
+
+A family that passed its complete check is remembered by the indexer, as
+`OP_RETURN_INFRASTRUCTURE.md` describes. The readers of balances, credits,
+activity, wallets, notifications and mailboxes take each confirmed row of more than
+8 KB in short form, with null in place of every envelope. While the family's entry
+holds, they put the envelope back from its first recipient row, so their result is
+the same object as before. For a family without an entry, or with a changed row,
+they read the complete rows and check them. Only the notification reader keeps the
+short form, because no notification shows an envelope. The row of a batch that
+still waits always comes complete. The indexer keeps the short form of a remembered
+family's rows ready in `proof_indexer.meta`, under `workBatchRow:…`, with the row's
+stored version; a copy for another version is not used. Entries of both kinds are
+only copies. Without them every reader still gives the same answer, more slowly.
+
+A family whose rows do not all repeat one envelope is never remembered.
+
+Three stored forms hold the envelope once:
+
+- The sealed replay of a block, when the repeated envelopes exceed 8 million
+  characters of JSON and the envelopes and closing states together exceed
+  160 million. Smaller blocks keep the full envelopes.
+- The WORK history that every later seal carries on. A recipient's entry there
+  leaves out the envelope that its batch entry holds. No commitment covers this
+  history.
+- The value projection of the canonical summary. Its pages hold each envelope once
+  and are named `canonical-work-transfer-projection-reference-v2`; summaries
+  without a Mail batch keep the first form.
+
+Before reverting, check all blocks stored since installation. Once a block
+uses the short form of the sealed replay, the earlier readers cannot verify
+its families for the next block. Keep the new files and repair forward. Even
+with the newer readers, the previous indexer cannot store a new block that
+needs the short form.
+
 ## Declaration and activation
 
 `npm run build:work-mail-batch-declaration` prints the exact declaration text and

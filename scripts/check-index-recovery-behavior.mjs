@@ -12,7 +12,8 @@ import { WORK_MAIL_BATCH_MIN_DECLARATION_BLOCK_HEIGHT } from "../server/work-mai
 import { buildWorkBatchPayload, parseWorkBatchPayload, WORK_BATCH_PROTOCOL_PREFIX } from "../src/shared/protocol/workBatch.mjs";
 import { buildWorkMailBatchPayload, parseWorkMailBatchPayload, workMailBatchEnvelopeMatches, WORK_MAIL_BATCH_PROTOCOL_PREFIX } from "../src/shared/protocol/workMailBatch.mjs";
 import { verifiedWorkMailBatchEventIds } from "../server/db/work-mail-batch-reader.mjs";
-import { verifiedWorkBatchEventIds, withSharedWorkBatchEvidence } from "../server/db/work-batch-reader.mjs";
+import { completeWorkBatchRows, verifiedWorkBatchEventIds, withSharedWorkBatchEvidence, workBatchEventsSql } from "../server/db/work-batch-reader.mjs";
+import { withoutRecipientEnvelopes } from "../server/work-mail-batch-transaction.mjs";
 import { notificationAddressKey } from "../server/notification-query.mjs";
 import { setRetryAfter } from "../server/http/responses.mjs";
 import { measurePrivatePhase as measureMarketplaceReadPhase, measurePrivatePhase, measurePrivateRegistryPhase, measurePrivateStep, withPrivatePhaseTimings } from "../server/wallet-read-observation.mjs";
@@ -31,6 +32,7 @@ import assert from "node:assert/strict";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { performance } from "node:perf_hooks";
+import { isDeepStrictEqual } from "node:util";
 import { setImmediate as yieldToIo } from "node:timers/promises";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
@@ -69,9 +71,11 @@ import { tokenListingDisplayProjection } from "../server/read-projections.mjs";
 import { tokenListingHistoryQueryScope } from "../server/token-listing-query-scope.mjs";
 import {
   PROOF_INDEX_EVENT_RELATION_PARITY_MODEL,
+  PROOF_INDEX_LONG_ID_KEY_SQL,
   proofIndexCanonicalEventRelationParity,
   proofIndexEventParticipantsForItem,
   proofIndexEventRefsForItem,
+  proofIndexEventRelationValueIsLong,
   proofIndexMailParticipantAliasesForItem,
 } from "../server/proof-index-event-relations.mjs";
 import {
@@ -215,7 +219,9 @@ import {
   workAmoV5ConsensusEventKind,
   workAmoV5EventSetCommitment,
   workAmoV5HasNoTextStorageNul,
+  workAmoV5PaymentClaims,
   workAmoCanonicalPositionPrecedes,
+  workAmoV5WholeText,
   workAmoV5WorkStateWithoutLegacyListingReservations,
 } from "../server/work-amo-v5.mjs";
 import {
@@ -228,6 +234,7 @@ import {
   replayWorkAmoV5RawBlock as canonicalReplayWorkAmoV5RawBlock,
   workAmoV5RawGenericStateCommitment,
   workAmoV5RawIdStateCommitment,
+  workAmoV5ReplayRecordsWithDerived,
 } from "../server/work-amo-v5-raw.mjs";
 import {
   WORK_AMO_V6_AUTH_VERSION,
@@ -1100,6 +1107,76 @@ function topLevelFunctionSource(path, name) {
   return source.slice(startMatch.index, end).trim().replace(/^export\s+/u, "");
 }
 
+// Small helpers that several isolated functions share, as their files have them.
+function sourceHelpers(path, names, globals) {
+  const sources = names.map((name) => topLevelFunctionSource(path, name));
+  return new Function(
+    ...Object.keys(globals),
+    `${sources.join("\n")}\nreturn { ${names.join(", ")} };`,
+  )(...Object.values(globals));
+}
+
+const SHARED_SOURCE_HELPERS = {
+  ...sourceHelpers(
+    API_PATH,
+    [
+      "paymentAddressKey",
+      "groupedByPaymentAddress",
+      "bondRecipientsForAddress",
+      "storedWorkAmoV5ReplayRecords",
+      "storedWorkAmoV5Traces",
+      "storedWorkAmoV5WorkProjection",
+      "workMailEnvelopesFillReplay",
+      "summaryPreviewLevels",
+      "summaryPreviewValue",
+    ],
+    {
+      SUMMARY_PREVIEW_MAX_BYTES: 64 * 1024,
+      SUMMARY_PREVIEW_MAX_DEPTH: 16,
+      WORK_AMO_V5_FULL_REPLAY_JSON_MAX: 160_000_000,
+      WORK_AMO_V5_FULL_REPLAY_RECORDS_MAX: 2_056,
+      isDeepStrictEqual,
+      withoutRecipientEnvelopes,
+      workAmoV5WholeText,
+    },
+  ),
+  ...sourceHelpers(
+    BACKFILL_PATH,
+    ["insertEventRelation", "queryWithLongIndexValue"],
+    { proofIndexEventRelationValueIsLong },
+  ),
+  ...sourceHelpers(
+    READER_PATH,
+    [
+      "rowNumber",
+      "objectRecord",
+      "canonicalRawTransactionMinerFeeSats",
+      "rawTransactionsByTxid",
+      "rowsWithUnstoredMinerFees",
+      "rowsWithSharedRawTransactions",
+    ],
+    {},
+  ),
+  CONFIRMED_PWID_TRANSACTIONS: new WeakMap(),
+  LISTED_PWID_PAYMENTS_MAX: 1_000,
+  SUMMARY_LABEL_MAX_BYTES: 1_024,
+  SUMMARY_MARKET_PREVIEW_MAX_BYTES: 16 * 1024,
+  workAmoV5HasNoTextStorageNul,
+};
+
+function isolatedRecoveryItemsForTx(globals) {
+  const context = { CREDIT_VERIFIER_REQUESTS_MAX: 4, ...globals };
+  for (const name of [
+    "protocolItemRecordKey",
+    "protocolItemsFollowRecords",
+    "mergedCanonicalRecoveryItems",
+    "canonicalRecoveryItemsForTx",
+  ]) {
+    context[name] = isolatedFunction(BACKFILL_PATH, name, context);
+  }
+  return context.canonicalRecoveryItemsForTx;
+}
+
 function isolatedFunction(path, name, globals = {}) {
   const scopedBondTokenIds =
     globals.BOND_TOKEN_IDS instanceof Set ? globals.BOND_TOKEN_IDS : BOND_TOKEN_IDS;
@@ -1299,6 +1376,8 @@ function isolatedFunction(path, name, globals = {}) {
       : "";
   };
   const context = vm.createContext({
+    ...SHARED_SOURCE_HELPERS,
+    workAmoV5ReplayRecordsWithDerived,
     // Block-order fixtures use synthetic short hashes. The real metadata writer
     // and exact source/checkpoint binding are covered by publish-linked-capability.
     recordPublishLinkedCapability: async () => {},
@@ -1321,7 +1400,11 @@ function isolatedFunction(path, name, globals = {}) {
     WORK_MAIL_BATCH_PROTOCOL_PREFIX,
     WORK_BATCH_TRANSFER_VALUE_PROJECTION_MODEL: "canonical-work-batch-transfer-value-projection-v1",
     WORK_MAIL_BATCH_TRANSFER_VALUE_PROJECTION_MODEL: "canonical-work-batch-transfer-value-projection-v2",
+    completeWorkBatchRows,
     verifiedWorkBatchEventIds,
+    // Fixture databases answer every event query with one list and hold no batch family.
+    uncheckedWorkBatchFamilies: async () => [],
+    workBatchEventsSql,
     notificationAddressKey,
     measureMarketplaceReadPhase,
     measurePrivatePhase,
@@ -2048,7 +2131,14 @@ function isolatedFunction(path, name, globals = {}) {
             "workAmoV5RawPayloadForPreparedPosition",
             "workAmoV5PwidRegistryAttribution",
             "workAmoListBeforeSameBlockActions",
+            "creditListingItemWithStorableTerms",
           ],
+          creditListingItemWithStorableTerms: [
+            "numberOrNull",
+            "objectValue",
+            "outputIndexOrNull",
+          ],
+          upsertProjection: ["outputIndexOrNull", "wholeAmountText"],
           workAmoV5PwidRegistryAttribution: [
             "addressFromVout",
             "satsFromVout",
@@ -2057,12 +2147,6 @@ function isolatedFunction(path, name, globals = {}) {
           satsFromVout: ["satsFromVoutValue"],
           canonicalProtocolItemForPostgres: [
             "canonicalTextStorageInvalidItem",
-          ],
-          decodeBase64UrlJson: [
-            "canonicalJsonValueContainsU0000",
-          ],
-          decodeCanonicalBase64UrlJsonObject: [
-            "canonicalJsonValueContainsU0000",
           ],
           canonicalMempoolTxidSnapshot: [
             "canonicalJsonText",
@@ -2092,6 +2176,7 @@ function isolatedFunction(path, name, globals = {}) {
           ],
           rebuildConfirmedCreditBalancesFromCanonicalEvents: [
             "assertCanonicalWorkProjection",
+            "checkWorkBatchFamilies",
             "verifiedWorkBatchFamilyEventIds",
           ],
           seedCanonicalWorkDefinition: [
@@ -8580,6 +8665,7 @@ check("current ID reads exclude dropped registration transactions", async () => 
     READER_PATH,
     "confirmedIdRecordsFromCurrentTables",
     {
+      PROOF_INDEX_LONG_ID_KEY_SQL,
       confirmedIdRecordFromRow: (row) => ({
         confirmed: true,
         id: row.display_id,
@@ -8634,17 +8720,20 @@ check("current ID reads exclude dropped registration transactions", async () => 
   );
   assert.match(
     calls[0].sql,
-    /e\.block_height AS registration_block_height[\s\S]*candidate_event\.\*[\s\S]*COUNT\(\*\) OVER \(\) AS registration_event_match_count/u,
+    /COUNT\(\*\) OVER \(PARTITION BY r\.id_lower\) AS registration_event_match_count[\s\S]*WHERE e\.registration_event_rank = 1[\s\S]*'block_height'\)::integer AS registration_block_height[\s\S]*registrations_by_id\.items->r\.id_lower AS item/u,
   );
   assert.match(
     calls[0].sql,
-    /candidate_event\.protocol = 'pwid1'[\s\S]*candidate_event\.kind = 'id-register'[\s\S]*candidate_event\.status = 'confirmed'[\s\S]*candidate_event\.valid = true[\s\S]*lower\(COALESCE\(candidate_event\.payload->>'id', ''\)\) = r\.id_lower[\s\S]*\) e/u,
+    /lower\(COALESCE\(candidate_event\.payload->>'id', ''\)\) AS registered_id[\s\S]*candidate_event\.protocol = 'pwid1'[\s\S]*candidate_event\.kind = 'id-register'[\s\S]*candidate_event\.status = 'confirmed'[\s\S]*candidate_event\.valid = true[\s\S]*SELECT r\.id_lower AS registered_id\s+UNION\s+SELECT lower\(r\.display_id\)[\s\S]*e\.txid = r\.registration_txid\s+AND e\.registered_id = record_id\.registered_id/u,
   );
   assert.match(
     calls[0].sql,
     /registration_block\.block_hash = t\.block_hash[\s\S]*registration_block\.height = t\.block_height[\s\S]*registration_block\.canonical = true/u,
   );
-  assert.match(calls[0].sql, /e\.payload->>'blockIndex'/u);
+  assert.match(
+    calls[0].sql,
+    /candidate_event\.payload->>'blockIndex' AS legacy_block_index[\s\S]*'legacy_block_index'\)::integer/u,
+  );
   assert.match(
     calls[0].sql,
     /registration_event\.registration_block_index DESC NULLS LAST,[\s\S]*registration_event\.registration_protocol_vout DESC NULLS LAST,[\s\S]*registration_event\.registration_record_ordinal DESC NULLS LAST,[\s\S]*registration_event\.registration_event_id DESC NULLS LAST/u,
@@ -9398,6 +9487,43 @@ check("confirmed PWID rendering hydrates exact chain-bound raw evidence", () => 
   };
 
   const evidence = confirmedPwidRawEvidenceFromRow(baseRow, "livenet");
+  const withInputs = (vin, blockIndex = 12) => {
+    const payload = structuredClone(baseRow.payload);
+    payload.workAmoV5ReplayOutput.projection.position.blockTransactionIndex =
+      blockIndex;
+    return confirmedPwidRawEvidenceFromRow(
+      {
+        ...baseRow,
+        block_index: blockIndex,
+        payload,
+        transaction_block_index: blockIndex,
+        transaction_raw_tx: { ...transactionRawTx, _powBlockIndex: blockIndex, vin },
+      },
+      "livenet",
+    );
+  };
+  const [firstInput, secondInput] = transactionRawTx.vin;
+  const withoutAddress = {
+    ...firstInput,
+    prevout: { scriptPubKey: { hex: "51" }, value: firstInput.prevout.value },
+  };
+  const mixedInputs = withInputs([withoutAddress, secondInput]);
+  assert.deepEqual(Array.from(mixedInputs.inputAddresses), [evidence.inputAddresses[1]]);
+  assert.equal(
+    mixedInputs.spentOutpoints.length,
+    2,
+    "a spent script without an address still names its output",
+  );
+  assert.equal(withInputs([withoutAddress]).inputAddresses.length, 0);
+  assert.equal(
+    withInputs([{ coinbase: "00", sequence: 0 }], 0).spentOutpoints.length,
+    0,
+    "the first transaction of a block spends no output",
+  );
+  assert.throws(
+    () => withInputs([{ ...firstInput, prevout: undefined }, secondInput]),
+    /incomplete input prevout/u,
+  );
   assert.equal(evidence.protocolPayload, protocolPayload);
   assert.equal(evidence.protocolDataBytes, protocolBytes.length);
   assert.equal(evidence.dataBytes, totalProofDataBytes);
@@ -9524,7 +9650,6 @@ check("confirmed PWID rendering hydrates exact chain-bound raw evidence", () => 
       CONFIRMED_PWID_STORED_REGISTRY_ATTRIBUTION:
         confirmedPwidStoredRegistryAttribution,
       ID_REGISTRY_ADDRESSES: { livenet: registryAddress },
-      assignWorkAmoV5EconomicOutputs,
       idRegistryProtocolFeeSats: (protocol, kind, valid) =>
         protocol === "pwid1" && valid === true
           ? kind === "id-register"
@@ -9534,6 +9659,7 @@ check("confirmed PWID rendering hydrates exact chain-bound raw evidence", () => 
       normalizedLowerText,
       normalizedText,
       normalizedTxid,
+      workAmoV5PaymentClaims,
     },
   );
   const claimItem = (evidence, eventId, protocolVout) => ({
@@ -9649,6 +9775,46 @@ check("confirmed PWID rendering hydrates exact chain-bound raw evidence", () => 
       ),
     /diverges from its canonical allocation/u,
     "a physically real stored claim must still match the canonical allocator's selected vout",
+  );
+  const allocatedClaims = (rawTx, vout) =>
+    assertConfirmedPwidRegistryClaimAllocation(
+      [claimItem(
+        confirmedPwidRawEvidenceFromRow(
+          {
+            ...baseRow,
+            payload: {
+              ...baseRow.payload,
+              workAmoV5PwidRegistryAttribution: {
+                ...exactStoredAttribution,
+                registryClaims: [{
+                  ...exactStoredAttribution.registryClaims[0],
+                  vout,
+                }],
+              },
+            },
+            transaction_raw_tx: rawTx,
+          },
+          "livenet",
+        ),
+        5,
+        4,
+      )],
+      "livenet",
+    ).length;
+  const paidAfterCarrierRawTx = structuredClone(transactionRawTx);
+  paidAfterCarrierRawTx.vout[0] = { ...paidAfterCarrierRawTx.vout[1], n: 0 };
+  paidAfterCarrierRawTx.vout[3].value = 0.00001;
+  assert.equal(
+    allocatedClaims(paidAfterCarrierRawTx, 3),
+    1,
+    "a stored claim may stand between an earlier PWID carrier and its record",
+  );
+  const paidMailFirstRawTx = structuredClone(fundedMultiPwidRawTx);
+  paidMailFirstRawTx.vout[2] = { ...paidMailFirstRawTx.vout[5], n: 2 };
+  assert.equal(
+    allocatedClaims(paidMailFirstRawTx, 1),
+    1,
+    "an earlier record of another protocol may hold the first output",
   );
   assert.throws(
     () =>
@@ -9773,7 +9939,8 @@ check("confirmed PWID rendering hydrates exact chain-bound raw evidence", () => 
   ]) {
     const source = topLevelFunctionSource(READER_PATH, functionName);
     for (const required of [
-      /t\.raw_tx AS transaction_raw_tx/u,
+      /WHEN row_number\(\) OVER \(PARTITION BY e\.txid ORDER BY e\.event_id\) = 1\s+THEN t\.raw_tx\s+END AS transaction_raw_tx/u,
+      /rowsWithSharedRawTransactions\(result\.rows\)/u,
       /t\.block_time AS transaction_block_time/u,
       /carrier_row\.payload_text/u,
       /carrier_row\.payload_hex/u,
@@ -9814,7 +9981,7 @@ check("fresh registry enumerates every PWID carrier with distinct physical fees"
       ID_SALE_AUTH_VERSION: "pwid-sale-v3",
       ID_SALE_AUTH_VERSION_LEGACY: "pwid-sale-v1",
       ID_SALE_AUTH_VERSION_TICKET: "pwid-sale-v4",
-      assignWorkAmoV5EconomicOutputs,
+      workAmoV5PaymentClaims,
       canonicalProtocolCandidateFromOutput: (output) =>
         output?.candidate ?? null,
       compareActivityItems: () => 0,
@@ -16748,18 +16915,10 @@ check("confirmed invalid credit events remain visible without becoming valid", a
   const recipientAddress = "18xrecipient";
   const registryAddress = "bc1pregistry";
   const rowNumber = (row, key) => Number(row?.[key] ?? 0);
-  const canonicalRawTransactionMinerFeeSats = isolatedFunction(
-    READER_PATH,
-    "canonicalRawTransactionMinerFeeSats",
-    {
-      objectRecord: (value) =>
-        value && typeof value === "object" && !Array.isArray(value) ? value : {},
-    },
-  );
   const tokenInvalidAuditCosts = isolatedFunction(
     READER_PATH,
     "tokenInvalidAuditCosts",
-    { canonicalRawTransactionMinerFeeSats, rowNumber },
+    { rowNumber },
   );
   const tokenInvalidEventFromRow = isolatedFunction(
     READER_PATH,
@@ -16812,14 +16971,15 @@ check("confirmed invalid credit events remain visible without becoming valid", a
     token_id: tokenId,
     transaction_block_height: 950_123,
     transaction_block_time: "2026-05-20T12:00:00.000Z",
+    raw_transaction_fee_sats: 730,
     transaction_fee_sats: null,
-    transaction_raw_tx: {
-      canonicalBlockScan: { network: "livenet" },
-      vin: [{ prevout: { valueSats: 648_152 } }],
-      vout: [{ valueSats: 546 }, { valueSats: 646_876 }],
-    },
     txid,
     validation_errors: ["no-valid-token-event"],
+  };
+  const rawTransaction = {
+    canonicalBlockScan: { network: "livenet" },
+    vin: [{ prevout: { valueSats: 648_152 } }],
+    vout: [{ valueSats: 546 }, { valueSats: 646_876 }],
   };
   const mapped = tokenInvalidEventFromRow(row);
   assert.equal(mapped.valid, false);
@@ -17039,18 +17199,36 @@ check("confirmed invalid credit events remain visible without becoming valid", a
       tokenInvalidEventSelectSql,
     },
   );
+  const rawTransactionReads = [];
   const items = await proofIndexTokenInvalidEventsFromTables(
     {
       async query(sql, params) {
+        if (/SELECT txid, raw_tx/u.test(sql)) {
+          rawTransactionReads.push(Array.from(params[1]));
+          return { rows: [{ raw_tx: rawTransaction, txid }] };
+        }
         query = { params: Array.from(params), sql: String(sql) };
-        return { rows: [row] };
+        const stored = { ...row, raw_transaction_fee_sats: undefined };
+        return {
+          rows: [
+            stored,
+            { ...stored, transaction_fee_sats: "777" },
+            { ...stored, op_return_vout: 9 },
+          ],
+        };
       },
     },
     "livenet",
     "work",
   );
-  assert.equal(items.length, 1);
+  assert.equal(items.length, 3);
   assert.equal(items[0].txid, txid);
+  assert.deepEqual(
+    items.map((item) => item.auditMinerFeeSats),
+    [730, 777, 730],
+  );
+  // One raw read serves every record of the transaction that needs it.
+  assert.deepEqual(rawTransactionReads, [[txid]]);
   assert.deepEqual(query.params, ["livenet", "work"]);
   assert.match(query.sql, /e\.protocol = 'pwt1'/u);
   assert.match(query.sql, /e\.valid = false OR e\.kind = 'token-event-invalid'/u);
@@ -17060,7 +17238,7 @@ check("confirmed invalid credit events remain visible without becoming valid", a
   assert.match(query.sql, /canonical_invalid_block\.canonical = true/u);
   assert.match(query.sql, /e\.op_return_vout/u);
   assert.match(query.sql, /e\.record_ordinal/u);
-  assert.match(query.sql, /t\.raw_tx AS transaction_raw_tx/u);
+  assert.doesNotMatch(query.sql, /raw_tx/u);
   assert.match(query.sql, /FROM proof_indexer\.event_participants/u);
 
   const normalizedSnapshotId = isolatedFunction(
@@ -22853,7 +23031,8 @@ check("a timed-out worker child is terminated and reported failed", async () => 
 });
 
 check("the index worker retries a failed block cycle before going unhealthy", async () => {
-  let attempts = 0;
+  const failures = [new Error("tip changed")];
+  const limits = [];
   const runBackfillWithRetries = isolatedFunction(
     WORKER_PATH,
     "runBackfillWithRetries",
@@ -22863,10 +23042,10 @@ check("the index worker retries a failed block cycle before going unhealthy", as
       BACKFILL_RETRY_DELAY_MS: 1,
       canonicalWorkerFailureFromError: () => null,
       console: { error() {} },
-      runScript: async () => {
-        attempts += 1;
-        if (attempts === 1) {
-          throw new Error("tip changed");
+      runScript: async (name, args, env, { timeoutMs }) => {
+        limits.push(timeoutMs);
+        if (failures.length > 0) {
+          throw failures.shift();
         }
       },
       setTimeout: (callback) => {
@@ -22877,7 +23056,12 @@ check("the index worker retries a failed block cycle before going unhealthy", as
     },
   );
   await runBackfillWithRetries({});
-  assert.equal(attempts, 2);
+  assert.deepEqual(limits.splice(0), [1_000, 1_000]);
+  // A block that needs more time than one run gets more in the next.
+  const cut = () => Object.assign(new Error("cut"), { code: "POW_INDEX_CHILD_TIMEOUT" });
+  failures.push(cut(), cut());
+  await runBackfillWithRetries({});
+  assert.deepEqual(limits, [1_000, 2_000, 4_000]);
 });
 
 check("pending drops enforce a five-minute floor and exact Core proof", () => {
@@ -33631,6 +33815,10 @@ check("exact Log txid reads use indexed refs and trust an exact empty page", asy
   );
   assert.match(
     queryReads[1].sql,
+    /GROUP BY[\s\S]*terminal_tx\.raw_tx IS NOT NULL/u,
+  );
+  assert.match(
+    queryReads[1].sql,
     /terminal_tx\.updated_at <= \$5::timestamptz/u,
   );
   assert.match(
@@ -35494,6 +35682,7 @@ check("block verification completes before the atomic block transaction", async 
         events.push("persist");
         return { indexed: 1, skipped: 0 };
       },
+      removeRefusedCreditDefinitions: async () => {},
       persistCanonicalListingOutpointSpendsFromBlock: async () => ({
         inputs: 0,
         transactions: 0,
@@ -35672,6 +35861,7 @@ check("active range replay regenerates deleted exact H-1 checkpoints before veri
         blockHash: hashes[100],
         height: 100,
       }),
+      removeRefusedCreditDefinitions: async () => {},
       persistCanonicalListingOutpointSpendsFromBlock: async () => ({
         inputs: 0,
         transactions: 0,
@@ -36027,6 +36217,7 @@ check("canonical block scan defers Q8 credit replay at Q16 activation", async ()
         height: 101,
       }),
       persistCanonicalBlock: async () => {},
+      removeRefusedCreditDefinitions: async () => {},
       persistCanonicalListingOutpointSpendsFromBlock: async () => ({
         inputs: 0,
         transactions: 0,
@@ -39419,6 +39610,7 @@ check("the protocol tx target defers a later block but never splits one", async 
         canonicalBlockScanVerificationFailureRecord:
           canonicalVerificationFailureRecord,
         latestBlockScanCheckpoint: async () => ({ blockHash: "h100", height: 100 }),
+        removeRefusedCreditDefinitions: async () => {},
         persistCanonicalListingOutpointSpendsFromBlock: async () => ({
           inputs: 0,
           transactions: 0,
@@ -39858,7 +40050,7 @@ check("pwm1 outputs aggregate once while governed protocols are scanned", () => 
     {
       aggregatePwmProtocolItem,
       canonicalBondMintItemsFromMailItem: () => [],
-      protocolItemsFromTx: (_tx, message) => [
+      protocolItemsForRecord: (_tx, message) => [
         {
           amountSats: "546",
           kind: message.prefix === "pwb1:" ? "boost-profile" : "protocol-event",
@@ -40087,9 +40279,7 @@ check("canonical PWID list5 preparation consumes its raw carrier exactly once", 
     true,
   );
 
-  const canonicalRecoveryItemsForTx = isolatedFunction(
-    BACKFILL_PATH,
-    "canonicalRecoveryItemsForTx",
+  const canonicalRecoveryItemsForTx = isolatedRecoveryItemsForTx(
     {
       NETWORK: "livenet",
       PENDING_LEGACY_VERIFIER_TIMEOUT_MS: 30_000,
@@ -40791,7 +40981,7 @@ check("canonical event relation repair is explicit, transactional, and parity-pr
   );
   const insertSource = topLevelFunctionSource(
     BACKFILL_PATH,
-    "insertCanonicalEventRelationRows",
+    "insertCanonicalEventRelationBatches",
   );
   assert.match(
     backfillSource,
@@ -41000,7 +41190,7 @@ check("mail participant repair and global projection parity use only canonical e
   );
   assert.match(
     repairMutationSource,
-    /DELETE FROM proof_indexer\.event_participants existing[\s\S]*existing\.role IN \('sender', 'recipient'\)[\s\S]*NOT EXISTS/u,
+    /DELETE FROM proof_indexer\.event_participants existing[\s\S]*existing\.role IN \('sender', 'recipient'\)[\s\S]*NOT IN \([\s\S]*FROM canonical_candidates/u,
   );
   assert.match(
     repairMutationSource,
@@ -41360,7 +41550,12 @@ check("address-mail exposes exact canonical WORK siblings and fails closed on am
   );
   assert.match(
     addressMailSource,
-    /candidate_mail_transactions[\s\S]*canonical_work_attachments[\s\S]*JOIN candidate_mail_transactions/u,
+    /candidate_mail_transactions[\s\S]*canonical_work_attachments \*\/[\s\S]*transfer_event\.txid = ANY\(\$2::text\[\]\)[\s\S]*rowsResult\.rows\.map\(\(row\) => row\.txid\)/u,
+  );
+  assert.match(
+    addressMailSource,
+    /withReadOnlySnapshot\([\s\S]*proofIndexAddressMailPayload\(network, address, \{ pool: snapshot \}\)/u,
+    "the mails and their attachments come from one state of the database",
   );
   assert.match(
     addressMailSource,
@@ -41390,57 +41585,65 @@ check("raw mail WORK parsing accepts recipient-matched send and send2 only", () 
   const registryAddress = "1workregistry";
   const target = "bc1qtarget";
   const other = "bc1qother";
+  const globals = {
+    TOKEN_MIN_MUTATION_PRICE_SATS: 546,
+    TOKEN_PROTOCOL_PREFIX: "pwt1:",
+    TOKEN_SALE_AUTH_WORK_AMO_V5_VERSION: "pwt-sale-v5",
+    WORK_AMO_V5_ACTIVATION_HEIGHT: 959_621,
+    WORK_TOKEN_DEFAULT_REGISTRY_ADDRESS: registryAddress,
+    WORK_TOKEN_ID: workTokenId,
+    WORK_TOKEN_TICKER: "WORK",
+    decodedProtocolMessages: (outputs) =>
+      outputs.map((output) => output?.message).filter(Boolean),
+    parseTokenPayload: (message) => {
+      const parts = String(message).split(":");
+      if (
+        parts[0] !== "pwt1" ||
+        !["send", "send2"].includes(parts[1]) ||
+        parts.length !== 5
+      ) {
+        return null;
+      }
+      const amountAtoms =
+        parts[1] === "send2"
+          ? parts[3]
+          : `${parts[3]}00000000`;
+      return /^[1-9]\d*$/u.test(amountAtoms)
+        ? {
+            amountAtoms,
+            amountVersion: parts[1],
+            kind: "send",
+            recipientAddress: parts[4],
+            tokenId: parts[2],
+          }
+        : null;
+    },
+    samePaymentAddress: (left, right) =>
+      String(left).toLowerCase() === String(right).toLowerCase(),
+    tokenLedgerAmountFields: (_tokenId, amountAtoms) => ({
+      amount: String(amountAtoms),
+      amountAtoms: String(amountAtoms),
+    }),
+    tokenLedgerAmountFromRecord: (_tokenId, record) => record.amountAtoms,
+    tokenPaymentAmountBeforeProtocol: (outputs, address) =>
+      outputs.reduce(
+        (total, output) =>
+          output?.address === address
+            ? total + Number(output?.value ?? 0)
+            : total,
+        0,
+      ),
+  };
   const attachedWorkCreditsFromVout = isolatedFunction(
     API_PATH,
     "attachedWorkCreditsFromVout",
     {
-      TOKEN_MIN_MUTATION_PRICE_SATS: 546,
-      TOKEN_PROTOCOL_PREFIX: "pwt1:",
-      TOKEN_SALE_AUTH_WORK_AMO_V5_VERSION: "pwt-sale-v5",
-      WORK_AMO_V5_ACTIVATION_HEIGHT: 959_621,
-      WORK_TOKEN_DEFAULT_REGISTRY_ADDRESS: registryAddress,
-      WORK_TOKEN_ID: workTokenId,
-      WORK_TOKEN_TICKER: "WORK",
-      decodedProtocolMessages: (outputs) =>
-        outputs.map((output) => output?.message).filter(Boolean),
-      parseTokenPayload: (message) => {
-        const parts = String(message).split(":");
-        if (
-          parts[0] !== "pwt1" ||
-          !["send", "send2"].includes(parts[1]) ||
-          parts.length !== 5
-        ) {
-          return null;
-        }
-        const amountAtoms =
-          parts[1] === "send2"
-            ? parts[3]
-            : `${parts[3]}00000000`;
-        return /^[1-9]\d*$/u.test(amountAtoms)
-          ? {
-              amountAtoms,
-              amountVersion: parts[1],
-              kind: "send",
-              recipientAddress: parts[4],
-              tokenId: parts[2],
-            }
-          : null;
-      },
-      samePaymentAddress: (left, right) =>
-        String(left).toLowerCase() === String(right).toLowerCase(),
-      tokenLedgerAmountFields: (_tokenId, amountAtoms) => ({
-        amount: String(amountAtoms),
-        amountAtoms: String(amountAtoms),
-      }),
-      tokenLedgerAmountFromRecord: (_tokenId, record) => record.amountAtoms,
-      tokenPaymentAmountBeforeProtocol: (outputs, address) =>
-        outputs.reduce(
-          (total, output) =>
-            output?.address === address
-              ? total + Number(output?.value ?? 0)
-              : total,
-          0,
-        ),
+      ...globals,
+      declaredWorkCreditsFromVout: isolatedFunction(
+        API_PATH,
+        "declaredWorkCreditsFromVout",
+        globals,
+      ),
     },
   );
   const recipients = [
@@ -41806,7 +42009,7 @@ check("reserved bond credits reject generic create and mint supply", () => {
   );
 
   assert.match(
-    topLevelFunctionSource(BACKFILL_PATH, "canonicalRecoveryItemsForTx"),
+    topLevelFunctionSource(BACKFILL_PATH, "mergedCanonicalRecoveryItems"),
     /reservedBondCreditViolationReason\(normalizedItem\)/u,
   );
   assert.match(
@@ -44221,7 +44424,7 @@ check("unproven verifier holder snapshots cannot publish balances", async () => 
       POWB_REGISTRY_ID: "infinity",
       protocolIntegrityItemForPersistence: async (_client, item) => item,
       seedCanonicalBondDefinition: async () => false,
-      upsertEvent: async () => {
+      upsertReadableEvent: async () => {
         upserts += 1;
         return { skipped: false };
       },
@@ -44257,7 +44460,7 @@ check("canonical protocol persistence follows full block-record position", async
       protocolIntegrityItemForPersistence: async (_client, item) => item,
       seedCanonicalBondDefinition: async () => false,
       sourceLabelForProtocolItem: () => "log",
-      upsertEvent: async (_client, _sourceLabel, item) => {
+      upsertReadableEvent: async (_client, _sourceLabel, item) => {
         persisted.push(item.marker);
         return { skipped: false };
       },
@@ -48242,6 +48445,7 @@ check("ordinary catch-up refreshes balances without reopening a completed PWT re
         blockHash: hashes[110],
         height: 110,
       }),
+      removeRefusedCreditDefinitions: async () => {},
       persistCanonicalListingOutpointSpendsFromBlock: async () => ({
         inputs: 0,
         transactions: 0,
@@ -48319,9 +48523,11 @@ check("canonical transaction detail rows preserve full-node input and output tru
     BACKFILL_PATH,
     "canonicalTransactionDetailRows",
     {
+      Buffer,
       PROTOCOL_PREFIXES: ["pwm1:", "pwid1:", "pwdns1:", "pwt1:"],
       addressFromVout,
       canonicalOpReturnPayloadFromVout,
+      canonicalProtocolCandidateFromOutput,
       isHexTxid: (value) => /^[0-9a-f]{64}$/u.test(String(value)),
       prevoutFromOutput,
     },
@@ -49756,6 +49962,7 @@ check("canonical raw tx replaces legacy wrappers without entering event payloads
       itemTime: () => null,
       numberOrNull: (value) =>
         Number.isFinite(Number(value)) ? Number(value) : null,
+      transactionVersion: ({ version }) => version ?? null,
       persistCanonicalTransactionDetails,
     },
   );
@@ -49833,6 +50040,7 @@ check("canonical coinbase protocol rows persist without inventing a miner fee", 
       itemTime: () => "2026-07-14T00:00:00.000Z",
       numberOrNull: (value) =>
         Number.isFinite(Number(value)) ? Number(value) : null,
+      transactionVersion: ({ version }) => version ?? null,
       persistCanonicalTransactionDetails: async () => {},
     },
   );
@@ -51390,12 +51598,13 @@ check("confirmed token scope distinguishes resolved invalid and ambiguous eviden
     "confirmedTokenVerifierScopeFromContext",
     {
       TOKEN_PROTOCOL_PREFIX: "pwt1:",
-      canonicalTokenListingScopeEvidenceFromCore: async () => ({
+      decodedProtocolMessages: (vout) => vout.map((output) => output.message),
+      mapWithConcurrency: isolatedFunction(API_PATH, "mapWithConcurrency"),
+      parseTokenPayload: (message) => message,
+      tokenListingScopeEvidence: async () => ({
         reason: "referenced-listing-does-not-exist",
         status: "deterministically-invalid",
       }),
-      decodedProtocolMessages: (vout) => vout.map((output) => output.message),
-      parseTokenPayload: (message) => message,
       transactionBlockHash: (tx) => tx.status?.block_hash ?? "",
       transactionBlockHeight: (tx) => tx.status?.block_height,
       transactionTxid: (tx) => tx.txid,
@@ -51517,6 +51726,121 @@ check("confirmed token scope distinguishes resolved invalid and ambiguous eviden
   );
   assert.equal(ambiguous.reason, "ambiguous-token-scope");
   assert.equal(ambiguous.status, "unresolved");
+
+  // From V5 on the ordered replay decides every record of a transaction.
+  const later = {
+    ...context,
+    coverageHeight: WORK_AMO_V5_ACTIVATION_HEIGHT,
+    transactions: context.transactions.map((tx) =>
+      tx.status?.block_height === 101
+        ? {
+            ...tx,
+            status: {
+              ...tx.status,
+              block_height: WORK_AMO_V5_ACTIVATION_HEIGHT,
+            },
+          }
+        : tx),
+  };
+  const several = await confirmedTokenVerifierScopeFromContext(
+    later,
+    "livenet",
+    ambiguousTxid,
+  );
+  assert.deepEqual(Array.from(several.scopes), [otherTokenId, tokenId]);
+  assert.equal(several.status, "resolved");
+  const one = await confirmedTokenVerifierScopeFromContext(
+    later,
+    "livenet",
+    mixedTxid,
+  );
+  assert.equal(one.scope, tokenId);
+  assert.equal(one.scopes, undefined);
+});
+
+check("a List that many records name is looked up once per block", async () => {
+  const credit = "8".repeat(64);
+  const listings = Array.from({ length: 6 }, (_, i) => `${i}`.repeat(64));
+  const lookups = [];
+  let atOnce = 0;
+  let mostAtOnce = 0;
+  let coreFails = false;
+  const tokenListingScopeEvidence = isolatedFunction(
+    API_PATH,
+    "tokenListingScopeEvidence",
+    {
+      TOKEN_LISTING_SCOPE_EVIDENCE: new WeakMap(),
+      canonicalTokenListingScopeEvidenceFromCore: async (
+        _context,
+        _network,
+        listingId,
+      ) => {
+        lookups.push(listingId);
+        mostAtOnce = Math.max(mostAtOnce, ++atOnce);
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        atOnce -= 1;
+        return coreFails
+          ? { reason: "canonical-listing-lookup-failed", status: "unresolved" }
+          : listingId === listings[0]
+            ? {
+                reason: "canonical-listing-is-missing-from-index-context",
+                status: "unresolved",
+                tokenIds: [credit],
+              }
+            : {
+                reason: "referenced-listing-does-not-exist",
+                status: "deterministically-invalid",
+              };
+      },
+    },
+  );
+  const scopeOf = isolatedFunction(
+    API_PATH,
+    "confirmedTokenVerifierScopeFromContext",
+    {
+      TOKEN_PROTOCOL_PREFIX: "pwt1:",
+      WORK_AMO_V5_ACTIVATION_HEIGHT: 100,
+      decodedProtocolMessages: (vout) => vout.map((output) => output.message),
+      mapWithConcurrency: isolatedFunction(API_PATH, "mapWithConcurrency"),
+      parseTokenPayload: (message) => message,
+      tokenListingScopeEvidence,
+      transactionBlockHash: () => "6".repeat(64),
+      transactionBlockHeight: () => 101,
+      transactionTxid: (tx) => tx.txid,
+    },
+  );
+  const block = () => ({
+    blockHash: "6".repeat(64),
+    coverageHeight: 101,
+    transactions: ["a", "b"].map((letter) => ({
+      txid: letter.repeat(64),
+      vout: Array.from({ length: 300 }, (_, i) => ({
+        message: {
+          kind: i % 2 ? "buy" : "delist",
+          listingId: listings[i % listings.length],
+        },
+      })),
+    })),
+  });
+  const context = block();
+  for (const { txid } of context.transactions) {
+    const found = await scopeOf(context, "livenet", txid);
+    assert.equal(found.status, "resolved");
+    assert.equal(found.scope, credit);
+  }
+  assert.deepEqual([...lookups].sort(), listings);
+  assert.equal(mostAtOnce, 4);
+
+  // Another block asks again, and so does a look-up that failed.
+  const next = block();
+  lookups.length = 0;
+  coreFails = true;
+  const failed = await scopeOf(next, "livenet", "a".repeat(64));
+  assert.equal(failed.status, "unresolved");
+  assert.equal(failed.reason, "canonical-listing-lookup-failed");
+  coreFails = false;
+  const again = await scopeOf(next, "livenet", "a".repeat(64));
+  assert.equal(again.scope, credit);
 });
 
 check("a canonical listing missing from DB context is unavailable, not invalid", async () => {
@@ -53651,9 +53975,7 @@ check("canonical buy recovery counts price and one registry close only", async (
   const blockHash = "e".repeat(64);
   const previousBlockHash = "f".repeat(64);
   let confirmedVerifierTimeoutMs = 0;
-  const canonicalRecoveryItemsForTx = isolatedFunction(
-    BACKFILL_PATH,
-    "canonicalRecoveryItemsForTx",
+  const canonicalRecoveryItemsForTx = isolatedRecoveryItemsForTx(
     {
       NETWORK: "livenet",
       PENDING_LEGACY_VERIFIER_TIMEOUT_MS: 30_000,
@@ -53756,7 +54078,7 @@ check("canonical buy recovery counts price and one registry close only", async (
   );
   assert.equal(sales.length, 1);
   assert.equal(closes.length, 1);
-  assert.equal(confirmedVerifierTimeoutMs, 120_000);
+  assert.equal(confirmedVerifierTimeoutMs, 5 * 60_000);
   assert.equal(sales[0].item.amountSats, priceSats);
   assert.equal(closes[0].item.amountSats, 546);
   assert.equal(
@@ -53773,9 +54095,7 @@ check("pending PWM envelopes survive unresolved staged verifier companions", asy
   const txid = "9".repeat(64);
   const tokenId = "8".repeat(64);
   let pendingVerifierTimeoutMs = 0;
-  const canonicalRecoveryItemsForTx = isolatedFunction(
-    BACKFILL_PATH,
-    "canonicalRecoveryItemsForTx",
+  const canonicalRecoveryItemsForTx = isolatedRecoveryItemsForTx(
     {
       NETWORK: "livenet",
       PENDING_LEGACY_VERIFIER_TIMEOUT_MS: 30_000,
@@ -55378,7 +55698,7 @@ check("dropped market events cannot re-enter history or close active listings", 
   );
   assert.match(
     walletOverlaySource,
-    /cl_event\.listing_id = lower\(e\.payload->>'listingId'\)[\s\S]*cl_event\.token_id[\s\S]*saleAuthorization'->>'tokenId'/iu,
+    /cl_event\.listing_id = lower\(e\.read_payload->>'listingId'\)[\s\S]*cl_event\.token_id[\s\S]*saleAuthorization'->>'tokenId'/iu,
   );
   assert.match(
     currentTokenListingsSource,
@@ -63263,6 +63583,26 @@ check("marketplace mutation accounting counts one registry payment per transacti
     2,
     "ambiguous blank payment identities fail separate instead of collapsing",
   );
+  const placed = (item, protocolVout) => ({
+    ...item,
+    blockHeight: WORK_AMO_V5_ACTIVATION_HEIGHT,
+    protocolVout,
+    recordOrdinal: 0,
+  });
+  assert.deepEqual(
+    [[3, 5], [3, 3]].map(([sealVout, closeVout]) =>
+      marketplaceMutationPaymentFlowSats(
+        [placed(seal, sealVout), placed(close, closeVout)],
+        TOKEN_MARKETPLACE_MUTATION_KINDS,
+      )),
+    [1_092, 546],
+    "from V5 on two records of one transaction each have a payment of their own",
+  );
+  assert.equal(
+    marketplaceMutationPaymentIdentity({ ...placed(seal, 3), kind: "dns-list" }),
+    marketplaceMutationPaymentIdentity({ ...placed(seal, 5), kind: "dns-seal" }),
+    "DNS records of one transaction share its payment",
+  );
   assert.equal(
     marketplaceMutationPaymentFlowSats(
       activity,
@@ -63626,6 +63966,14 @@ check("Boost events do not enter AMO growth computer buckets", () => {
   };
 
   assert.equal(activityKindHasDedicatedGrowthBucket(boost), true);
+  assert.equal(
+    activityKindHasDedicatedGrowthBucket({
+      ...boost,
+      kind: "dns-subdomain-set",
+    }),
+    true,
+    "a subdomain action pays its own author",
+  );
   assert.equal(activityKindHasDedicatedGrowthBucket(computer), false);
   assert.equal(unbucketedConfirmedComputerLogFlowSats([boost, computer]), 7);
   const replayContributions = growthActualBaseNetworkValueEvents(
@@ -63649,10 +63997,76 @@ check("Boost events do not enter AMO growth computer buckets", () => {
       value: "7",
     }],
   );
-  const delta = growthDeltaForProofIndexEvents([boost, computer]);
+  const delta = growthDeltaForProofIndexEvents([
+    boost,
+    { ...boost, kind: "dns-subdomain-set", txid: "d".repeat(64) },
+    computer,
+  ]);
   assert.equal(delta.computerEventFlowSats, 7);
   assert.equal(delta.computerEventSats, 35);
   assert.equal(delta.totalSats, 35);
+});
+
+check("DNS marketplace payments count once per transaction and every sale keeps its price", () => {
+  const activityAmountSatsBigInt = isolatedFunction(
+    API_PATH,
+    "activityAmountSatsBigInt",
+  );
+  const marketplaceMutationPaymentSatsBigInt = isolatedFunction(
+    API_PATH,
+    "marketplaceMutationPaymentSatsBigInt",
+  );
+  const marketplaceMutationPaymentIdentity = isolatedFunction(
+    API_PATH,
+    "marketplaceMutationPaymentIdentity",
+  );
+  const uniqueMarketplaceMutationActivity = isolatedFunction(
+    API_PATH,
+    "uniqueMarketplaceMutationActivity",
+    {
+      marketplaceMutationPaymentIdentity,
+      marketplaceMutationPaymentSatsBigInt,
+    },
+  );
+  const growthActualBaseNetworkValueEvents = isolatedFunction(
+    API_PATH,
+    "growthActualBaseNetworkValueEvents",
+    {
+      activityAmountSatsBigInt,
+      isBondActivityItem: () => false,
+      isBrowserActivityItem: () => false,
+      isInceptionBondActivityItem: () => false,
+      isInfinityBondActivityItem: () => false,
+      marketplaceMutationPaymentSatsBigInt,
+      publicMarketplaceSales: () => [],
+      uniqueMarketplaceMutationActivity,
+    },
+  );
+  const action = (kind, protocolVout, priceSats) => ({
+    amountSats: 1_000,
+    blockHeight: WORK_AMO_V5_ACTIVATION_HEIGHT,
+    blockIndex: 1,
+    confirmed: true,
+    createdAt: "2026-08-29T02:15:40.000Z",
+    kind,
+    priceSats,
+    protocolVout,
+    recordOrdinal: 0,
+    registryAddress: "dns-registry",
+    txid: "e".repeat(64),
+  });
+  const contributions = growthActualBaseNetworkValueEvents(
+    [],
+    [action("dns-delist", 2), action("dns-buy", 4, 5_000), action("dns-buy", 6, 7_000)],
+    [],
+    [],
+    [],
+  ).map(({ contribution }) => `${contribution.field}:${contribution.value}`);
+  assert.deepEqual(Array.from(contributions), [
+    "dnsMarketplaceFeeSats:1000",
+    "dnsMarketplaceVolumeSats:5000",
+    "dnsMarketplaceVolumeSats:7000",
+  ]);
 });
 
 check("WORK replay counts one canonical miner fee without collapsing same-tx movements", () => {
@@ -65691,6 +66105,7 @@ check("an accepted ID buy projects the buyer as the current owner", async () => 
   const upsertProjection = isolatedFunction(BACKFILL_PATH, "upsertProjection", {
     INFINITY_BOND_KIND: "infinity-bond",
     NETWORK: "livenet",
+    PROOF_INDEX_LONG_ID_KEY_SQL,
     bondTagForKind: () => null,
     eventKind: (item) => item.kind,
     numberOrNull: (value) => (Number.isFinite(Number(value)) ? Number(value) : null),
@@ -68141,6 +68556,7 @@ check("AMO USD quote cardinality counts only fully valid pwa1:usd1 records", () 
       parseWorkAmoUsdQuoteRecord,
       protocolMessagesFromTx: (tx) => tx.messages,
       satsFromVout: (output) => BigInt(output?.value ?? 0),
+      transactionFact: (_tx, _name, read) => read(),
     },
   );
   const transaction = (messages) => ({
@@ -73550,6 +73966,10 @@ check("AMO V5 raw replay never exposes an invalid token definition to a later mi
         previousBlockHash: priorBlockHash,
         transactions: [],
       }),
+      joinedTokenVerifierState: isolatedFunction(
+        API_PATH,
+        "joinedTokenVerifierState",
+      ),
       normalizeTokenScope: (value) =>
         String(value ?? "").trim().toLowerCase(),
       workAmoV5GenericVerifierStateFromProjection:
@@ -73689,7 +74109,10 @@ check("post-V5 INCB verifier binds accepted bond and WORK send3 to exact H-1", a
     transition: {
       openingNetworkValueQ8: workValueQ8,
       replayRecords: [{
-        output: { classification: { kind: "inception-bond" } },
+        output: {
+          classification: { kind: "inception-bond" },
+          recipients: [{ address: recipientAddress, amountSats: "546", vout: 0 }],
+        },
         outcome: { valid: true },
         protocol: "pwm1",
         rawCandidate: true,
@@ -73753,11 +74176,17 @@ check("post-V5 INCB verifier binds accepted bond and WORK send3 to exact H-1", a
       canonicalNonNegativeIntegerText: (value) =>
         typeof value === "string" && /^\d+$/u.test(value) ? value : null,
       inceptionAttachmentMatchesForBond: (_ledger, candidate) => {
-        const matches = candidate.attachedCredits
-          .filter((credit) => credit.protocolVout === 3)
+        const credits = candidate.attachedCredits ?? [];
+        const matches = credits
+          .filter((credit) => [0, 3].includes(credit.protocolVout))
           .map((credit) => ({ protocolVout: credit.protocolVout }));
-        return { matches, unmatchedActions: candidate.attachedCredits.length - matches.length };
+        return { matches, unmatchedActions: credits.length - matches.length };
       },
+      inceptionBondFromReplay: isolatedFunction(
+        API_PATH,
+        "inceptionBondFromReplay",
+        { declaredWorkCreditsFromVout: () => bond.attachedCredits },
+      ),
       inceptionIssuanceMetadataFromMints: (mints) => ({
         complete: mints.every((mint) => mint.validationMode === "canonical-incb-bond-projection"),
         confirmedMints: mints.length,
@@ -73774,7 +74203,7 @@ check("post-V5 INCB verifier binds accepted bond and WORK send3 to exact H-1", a
       isValidBitcoinAddress: () => true,
       mailActivityItemsFromTransactions: (txs) => {
         parsedTransactionCount += txs.length;
-        return txs.map(() => bond);
+        return txs.map(() => ({ ...bond, attachedCredits: [], recipients: [] }));
       },
       transactionTxid: (tx) => tx.txid,
       workAmoV5GenericVerifierStateFromProjection: () => ({
@@ -73789,7 +74218,7 @@ check("post-V5 INCB verifier binds accepted bond and WORK send3 to exact H-1", a
     blockHash,
     indexedThroughBlock: bond.blockHeight,
     previousBlockHash,
-    transactions: [{ txid: "f".repeat(64) }, { txid }],
+    transactions: [{ txid: "f".repeat(64), vout: [] }, { txid, vout: [] }],
   };
   const state = await verifier(projection, context, "livenet");
   assert.equal(parsedTransactionCount, 1);
@@ -73806,11 +74235,13 @@ check("post-V5 INCB verifier binds accepted bond and WORK send3 to exact H-1", a
   earlySendProjection.transition.replayRecords[1].output = {};
   earlySendProjection.transition.replayRecords[2]
     .output.projection.workSendPosition.protocolVout = 0;
+  bond.attachedCredits[0].protocolVout = 0;
   assert.equal(
     (await verifier(earlySendProjection, context, "livenet")).mints[0].amount,
     "547",
     "a WORK send before the PWM carrier still has a derived INCB companion",
   );
+  bond.attachedCredits[0].protocolVout = 3;
   const savedCredits = bond.attachedCredits;
   bond.attachedCredits = [];
   const directOnlyProjection = structuredClone(projection);
@@ -73832,7 +74263,8 @@ check("post-V5 INCB verifier binds accepted bond and WORK send3 to exact H-1", a
   bond.attachedCredits[0].protocolVout = 4;
   await assert.rejects(
     verifier(projection, context, "livenet"),
-    /declared WORK attachment did not pass/u,
+    /issuance totals differ/u,
+    "a send that the block replay did not attach cannot stand in for one it did",
   );
 });
 
@@ -75147,9 +75579,7 @@ check("the first V6 listing crosses replay binding into atomic persistence witho
   );
 
   const previousBlockHash = "e".repeat(64);
-  const canonicalRecoveryItemsForTx = isolatedFunction(
-    BACKFILL_PATH,
-    "canonicalRecoveryItemsForTx",
+  const canonicalRecoveryItemsForTx = isolatedRecoveryItemsForTx(
     {
       NETWORK: "livenet",
       PENDING_LEGACY_VERIFIER_TIMEOUT_MS: 30_000,

@@ -776,6 +776,16 @@ function canonicalSafeInteger(value, { positive = false } = {}) {
 }
 
 function canonicalExactSafeInteger(value, { positive = false } = {}) {
+  // Every record looks at all outputs of its transaction, and nearly all of
+  // their amounts are plain integers already.
+  if (typeof value === "number") {
+    return Number.isSafeInteger(value) && value >= (positive ? 1 : 0)
+      ? value || 0
+      : null;
+  }
+  if (typeof value === "string" && /^[1-9][0-9]{0,14}$/u.test(value)) {
+    return Number(value);
+  }
   const text = canonicalUnsignedIntegerText(value, { positive });
   if (!text) {
     return null;
@@ -1133,6 +1143,9 @@ export function parseWorkAmoUsdQuoteRecord(payload) {
   };
 }
 
+// One fixed nesting limit, so a record reads the same on every machine.
+const WORK_AMO_V5_MAX_JSON_DEPTH = 1_000;
+
 function workAmoV5JsonObjectKeysAreUnique(text) {
   let offset = 0;
   const skipWhitespace = () => {
@@ -1159,7 +1172,10 @@ function workAmoV5JsonObjectKeysAreUnique(text) {
     }
     return null;
   };
-  const parseValue = () => {
+  const parseValue = (depth) => {
+    if (depth > WORK_AMO_V5_MAX_JSON_DEPTH) {
+      return false;
+    }
     skipWhitespace();
     if (text[offset] === "{") {
       offset += 1;
@@ -1181,7 +1197,7 @@ function workAmoV5JsonObjectKeysAreUnique(text) {
           return false;
         }
         offset += 1;
-        if (!parseValue()) {
+        if (!parseValue(depth + 1)) {
           return false;
         }
         skipWhitespace();
@@ -1203,7 +1219,7 @@ function workAmoV5JsonObjectKeysAreUnique(text) {
         return true;
       }
       for (;;) {
-        if (!parseValue()) {
+        if (!parseValue(depth + 1)) {
           return false;
         }
         skipWhitespace();
@@ -1235,7 +1251,7 @@ function workAmoV5JsonObjectKeysAreUnique(text) {
     return true;
   };
   try {
-    const valid = parseValue();
+    const valid = parseValue(0);
     skipWhitespace();
     return valid && offset === text.length;
   } catch {
@@ -1279,6 +1295,11 @@ export function workAmoV5HasNoTextStorageNul(
   value,
   ancestors = new Set(),
 ) {
+  // The nesting limit of a record's own text. Without it the answer for deeper
+  // JSON depends on how much stack is left.
+  if (ancestors.size > WORK_AMO_V5_MAX_JSON_DEPTH) {
+    return false;
+  }
   if (typeof value === "string") {
     return !value.includes("\u0000");
   }
@@ -1342,16 +1363,35 @@ export function decodeWorkAmoV5CanonicalBase64UrlJsonObject(value) {
 const decodedWorkAmoV5Base64UrlJson =
   decodeWorkAmoV5CanonicalBase64UrlJsonObject;
 
+// Every block checks the addresses of all holders again, and a record is read
+// several times. No address has more than 90 characters.
+const WORK_AMO_V5_CHECKED_ADDRESSES_MAX = 200_000;
+const workAmoV5CheckedAddresses = new Map();
+
 export function isWorkAmoV5LivenetAddress(value) {
+  let address;
   try {
-    bitcoin.address.toOutputScript(
-      String(value ?? "").trim(),
-      bitcoin.networks.bitcoin,
-    );
-    return true;
+    address = String(value ?? "").trim();
   } catch {
     return false;
   }
+  const known = workAmoV5CheckedAddresses.get(address);
+  if (known !== undefined) {
+    return known;
+  }
+  let valid = true;
+  try {
+    bitcoin.address.toOutputScript(address, bitcoin.networks.bitcoin);
+  } catch {
+    valid = false;
+  }
+  if (address.length <= 90) {
+    if (workAmoV5CheckedAddresses.size >= WORK_AMO_V5_CHECKED_ADDRESSES_MAX) {
+      workAmoV5CheckedAddresses.clear();
+    }
+    workAmoV5CheckedAddresses.set(address, valid);
+  }
+  return valid;
 }
 
 function workAmoV5NormalizedPowId(value) {
@@ -2124,6 +2164,11 @@ function workAmoV5Base64UrlUtf8Text(value) {
   return text;
 }
 
+// A text cut to length must not end on half of a two-unit character.
+export function workAmoV5WholeText(text) {
+  return text.replace(/[\ud800-\udbff]$/u, "");
+}
+
 function workAmoV5PwmAttachmentPart(
   payload,
   current,
@@ -2179,22 +2224,29 @@ function workAmoV5PwmAttachmentPart(
       current.total === total
       ? current
       : {
-          chunks: Array.from({ length: total }, () => ""),
+          chunks: new Map(),
           mime,
           name,
           sha256: sha256.toLowerCase(),
           size,
           total,
         };
-  accumulator.chunks[index] = chunk;
+  accumulator.chunks.set(index, chunk);
   return accumulator;
 }
 
 function workAmoV5PwmAttachment(accumulator) {
-  if (!accumulator || accumulator.chunks.some((chunk) => !chunk)) {
+  if (
+    !accumulator ||
+    accumulator.chunks.size !== accumulator.total ||
+    [...accumulator.chunks.values()].some((chunk) => !chunk)
+  ) {
     return undefined;
   }
-  const data = accumulator.chunks.join("");
+  const data = Array.from(
+    { length: accumulator.total },
+    (_, index) => accumulator.chunks.get(index),
+  ).join("");
   try {
     const bytes = workAmoV5Base64UrlBytes(data);
     if (
@@ -2209,8 +2261,8 @@ function workAmoV5PwmAttachment(accumulator) {
   }
   return {
     data,
-    mime: accumulator.mime,
-    name: accumulator.name,
+    mime: workAmoV5WholeText(accumulator.mime),
+    name: workAmoV5WholeText(accumulator.name),
     sha256: accumulator.sha256,
     size: accumulator.size,
   };
@@ -2237,10 +2289,12 @@ export function parseWorkAmoV5PwmMessages(
     }
     if (payload.startsWith("s:")) {
       try {
-        subject = workAmoV5Base64UrlUtf8Text(payload.slice(2))
-          .trim()
-          .replace(/\s+/gu, " ")
-          .slice(0, 180);
+        subject = workAmoV5WholeText(
+          workAmoV5Base64UrlUtf8Text(payload.slice(2))
+            .trim()
+            .replace(/\s+/gu, " ")
+            .slice(0, 180),
+        );
       } catch {
         // Subject is optional. Ignore malformed subject records.
       }
@@ -2310,6 +2364,48 @@ export function parseWorkAmoV5PwmMessages(
       (isFile ? "file" : isReply ? "reply" : "mail"),
     memo,
   };
+}
+
+// False when a value inside the JSON cannot be written as text at all.
+export function workAmoV5JsonHasText(value) {
+  const pending = [value];
+  while (pending.length > 0) {
+    const entry = pending.pop();
+    if (!entry || typeof entry !== "object") {
+      continue;
+    }
+    if (!Array.isArray(entry)) {
+      try {
+        String(entry);
+      } catch {
+        return false;
+      }
+    }
+    for (const child of Object.values(entry)) {
+      pending.push(child);
+    }
+  }
+  return true;
+}
+
+function workAmoV5RawSaleAuthorization(encoded) {
+  const decoded = decodedWorkAmoV5Base64UrlJson(encoded);
+  try {
+    const saleAuthorization =
+      decoded?.version === WORK_AMO_V5_GENERIC_SALE_AUTH_VERSION
+        ? parseWorkAmoV5GenericSaleAuthorization(decoded)
+        : decoded;
+    return TXID_PATTERN.test(
+      normalizedLowerText(saleAuthorization?.tokenId),
+    )
+      ? saleAuthorization
+      : null;
+  } catch (error) {
+    if (workAmoV5JsonHasText(decoded)) {
+      throw error;
+    }
+    return null;
+  }
 }
 
 export function parseWorkAmoV5RawPwtRecord(payload) {
@@ -2458,14 +2554,8 @@ export function parseWorkAmoV5RawPwtRecord(payload) {
     };
   }
   if (parts.length === 2 && parts[0] === "list5") {
-    const decoded = decodedWorkAmoV5Base64UrlJson(parts[1]);
-    const saleAuthorization =
-      decoded?.version === WORK_AMO_V5_GENERIC_SALE_AUTH_VERSION
-        ? parseWorkAmoV5GenericSaleAuthorization(decoded)
-        : decoded;
-    return TXID_PATTERN.test(
-      normalizedLowerText(saleAuthorization?.tokenId),
-    )
+    const saleAuthorization = workAmoV5RawSaleAuthorization(parts[1]);
+    return saleAuthorization
       ? { kind: "list", payload: text, saleAuthorization }
       : null;
   }
@@ -2474,14 +2564,8 @@ export function parseWorkAmoV5RawPwtRecord(payload) {
     parts[0] === "seal5" &&
     txid(parts[1])
   ) {
-    const decoded = decodedWorkAmoV5Base64UrlJson(parts[2]);
-    const saleAuthorization =
-      decoded?.version === WORK_AMO_V5_GENERIC_SALE_AUTH_VERSION
-        ? parseWorkAmoV5GenericSaleAuthorization(decoded)
-        : decoded;
-    return TXID_PATTERN.test(
-      normalizedLowerText(saleAuthorization?.tokenId),
-    )
+    const saleAuthorization = workAmoV5RawSaleAuthorization(parts[2]);
+    return saleAuthorization
       ? {
           kind: "seal",
           listingId: txid(parts[1]),
@@ -2507,20 +2591,11 @@ export function parseWorkAmoV5RawPwtRecord(payload) {
     txid(parts[1]) &&
     isWorkAmoV5LivenetAddress(String(parts[2] ?? "").trim())
   ) {
-    const decoded =
-      parts.length === 4
-        ? decodedWorkAmoV5Base64UrlJson(parts[3])
-        : null;
     const saleAuthorization =
-      decoded?.version === WORK_AMO_V5_GENERIC_SALE_AUTH_VERSION
-        ? parseWorkAmoV5GenericSaleAuthorization(decoded)
-        : decoded;
-    if (
-      parts.length === 4 &&
-      !TXID_PATTERN.test(
-        normalizedLowerText(saleAuthorization?.tokenId),
-      )
-    ) {
+      parts.length === 4
+        ? workAmoV5RawSaleAuthorization(parts[3])
+        : null;
+    if (parts.length === 4 && !saleAuthorization) {
       return null;
     }
     return {
@@ -4039,6 +4114,15 @@ function canonicalPayloadCommitment(value, model) {
   };
 }
 
+export function workAmoV5PayloadIsCanonical(value) {
+  try {
+    canonicalStateJsonValue(value, new Set());
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function workAmoV5CanonicalPayloadCommitment(value) {
   return canonicalPayloadCommitment(
     value,
@@ -4267,27 +4351,44 @@ export function assignWorkAmoV5EconomicOutputs(
         Number(left.requiredSats ?? 0) ||
       left.index - right.index,
   );
-  const initiallyClaimed = new Set(
-    canonicalCollectionValues(claimedVouts)
-      .map((value) => canonicalSafeInteger(value))
-      .filter((value) => value !== null),
-  );
-  const rawOutputs = (Array.isArray(outputs) ? outputs : [])
-    .flatMap((output) => {
-      const vout = canonicalSafeInteger(output?.vout);
-      const outputSats = canonicalExactSafeInteger(
-        output?.outputSats ?? output?.amountSats,
-        { positive: true },
-      );
-      const address = String(output?.address ?? "").trim();
-      return vout !== null && outputSats !== null && address
-        ? [{ address, outputSats, vout }]
-        : [];
-    })
-    .sort((left, right) => left.vout - right.vout);
-  if (new Set(rawOutputs.map((output) => output.vout)).size !== rawOutputs.length) {
+  const initiallyClaimed = new Set();
+  for (const value of canonicalCollectionValues(claimedVouts)) {
+    if (canonicalSafeInteger(value) !== null) {
+      initiallyClaimed.add(value);
+    }
+  }
+  // A transaction can hold thousands of records and outputs. The outputs that
+  // no role could take are left out here, so that each record stays cheap.
+  const eligibleForSomeRole = (address, vout) =>
+    normalizedRequirements.some(
+      (requirement) =>
+        requirement.claimAll ||
+        (!initiallyClaimed.has(vout) &&
+          (!requirement.requireBeforeProtocol ||
+            vout < normalizedProtocolVout) &&
+          (!requirement.address || address === requirement.address)),
+    );
+  const rawOutputs = [];
+  const vouts = [];
+  for (const output of Array.isArray(outputs) ? outputs : []) {
+    const vout = canonicalSafeInteger(output?.vout);
+    const outputSats = canonicalExactSafeInteger(
+      output?.outputSats ?? output?.amountSats,
+      { positive: true },
+    );
+    const address = String(output?.address ?? "").trim();
+    if (vout !== null && outputSats !== null && address) {
+      vouts.push(vout);
+      if (eligibleForSomeRole(address, vout)) {
+        rawOutputs.push({ address, outputSats, vout });
+      }
+    }
+  }
+  vouts.sort((left, right) => left - right);
+  if (vouts.some((vout, index) => index > 0 && vout === vouts[index - 1])) {
     return null;
   }
+  rawOutputs.sort((left, right) => left.vout - right.vout);
   const assignments = new Array(normalizedRequirements.length);
   const claimed = new Set(initiallyClaimed);
   for (const requirement of orderedRequirements) {
@@ -4389,6 +4490,87 @@ export function assignWorkAmoV5EconomicOutputs(
       ]),
     ].sort((left, right) => left - right),
     economicOutputs,
+  };
+}
+
+// The unclaimed payments of one transaction to one address, for records that
+// claim them one after the other by the rule above. A transaction can hold
+// thousands of both, so a claim looks only at the outputs that it could take.
+export function workAmoV5PaymentClaims(outputs, { address, role }) {
+  const order = (left, right) =>
+    left.outputSats - right.outputSats || left.vout - right.vout;
+  const unclaimed = (Array.isArray(outputs) ? outputs : [])
+    .map((output) => ({
+      address: String(output?.address ?? "").trim(),
+      outputSats: canonicalExactSafeInteger(
+        output?.outputSats ?? output?.amountSats,
+        { positive: true },
+      ),
+      vout: canonicalSafeInteger(output?.vout),
+    }))
+    .filter(
+      (output) =>
+        output.address === address &&
+        output.outputSats !== null &&
+        output.vout !== null,
+    )
+    .sort(order);
+  const placeOf = (output) => {
+    let low = 0;
+    let high = unclaimed.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (order(unclaimed[middle], output) < 0) {
+        low = middle + 1;
+      } else {
+        high = middle;
+      }
+    }
+    return low;
+  };
+  return ({ protocolVout, requiredSats, vouts = null }) => {
+    const usable = ({ vout }) =>
+      vout < protocolVout && (!vouts || vouts.has(vout));
+    // The smallest output that is enough alone, or else the largest ones.
+    const enough = placeOf({ outputSats: requiredSats, vout: -1 });
+    const selected = [];
+    let missing = requiredSats;
+    for (
+      let index = enough;
+      index < unclaimed.length && missing > 0;
+      index += 1
+    ) {
+      if (usable(unclaimed[index])) {
+        selected.push(unclaimed[index]);
+        missing = 0;
+      }
+    }
+    for (let end = enough; end > 0 && missing > 0; ) {
+      const start = placeOf({ ...unclaimed[end - 1], vout: -1 });
+      for (let index = start; index < end && missing > 0; index += 1) {
+        if (usable(unclaimed[index])) {
+          selected.push(unclaimed[index]);
+          missing -= unclaimed[index].outputSats;
+        }
+      }
+      end = start;
+    }
+    const assignment = assignWorkAmoV5EconomicOutputs(
+      selected,
+      [{
+        address,
+        candidateVouts: [],
+        claimAll: false,
+        requireBeforeProtocol: true,
+        requiredSats: String(requiredSats),
+        role,
+      }],
+      { protocolVout },
+    );
+    for (const output of assignment ? selected : []) {
+      unclaimed.splice(placeOf(output), 1);
+    }
+    return assignment;
   };
 }
 
