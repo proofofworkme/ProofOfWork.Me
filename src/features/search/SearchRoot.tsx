@@ -3,6 +3,7 @@ import { ArrowDown, ArrowUpRight, Check, ChevronRight, CircleAlert, Code2, Copy,
 import { AppHeader } from "../../shared/components/AppHeader";
 import { SocialFooter } from "../../shared/components/SocialFooter";
 import { explorerTxUrl, type BitcoinNetwork } from "../../shared/bitcoin/networks";
+import { typedAddresses } from "../../shared/bitcoin/useAddressField";
 import { BROWSER_APP_URL, LOCAL_BROWSER_APP_URL, CODE_APP_URL, LOCAL_CODE_APP_URL, PAY_APP_URL, LOCAL_PAY_APP_URL } from "../../app/appLinks";
 import { appHref } from "../../app/routeRegistry";
 import { DEFAULT_SEARCH_QUERY, exactProofs, fetchSearch, fetchSearchDetail, searchApiHref, searchQueryFromLocation,
@@ -244,7 +245,7 @@ export default function SearchRoot({ embedded = false, initialNetwork = "livenet
       </section>
       <form className="search-query-form" onSubmit={submit} role="search" aria-label="Computer records">
         <label className="search-query-label" htmlFor={`${formId}-query`}>Search the Computer</label>
-        <div className="search-query-box"><Search size={22} aria-hidden="true" /><input id={`${formId}-query`} type="search" value={draft} onChange={event => setDraft(event.target.value)} maxLength={512} placeholder="A topic, PowID, address, txid, or protocol…" autoComplete="off" /><button type="submit">Search <ChevronRight size={17} /></button></div>
+        <div className="search-query-box"><Search size={22} aria-hidden="true" /><input id={`${formId}-query`} type="search" value={draft} onChange={event => setDraft(typedAddresses(event.target.value))} maxLength={512} placeholder="A topic, PowID, address, txid, or protocol…" autoComplete="off" /><button type="submit">Search <ChevronRight size={17} /></button></div>
         <div className="search-query-hint"><span>Public text and exact source data. Confirmed, valid records by default.</span><a href={searchApiHref(query)} target="_blank" rel="noreferrer"><Code2 size={14} /> JSON API <ArrowUpRight size={12} /></a></div>
       </form>
       <section className="search-filters" aria-label="Search filters">

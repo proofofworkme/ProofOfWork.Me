@@ -168,7 +168,9 @@ test('pending V8 listings use the signed face at the same checkpoint and unknown
   const network = '10000000000000000013';
   const reserve = 25000n * (21000000n * scale) * 100000000n / BigInt(network);
   const expanded = 250000n * (21000000n * scale) * 100000000n / BigInt(network);
+  const newest = 2500000n * (21000000n * scale) * 100000000n / BigInt(network);
   assert.notEqual(expanded, reserve * 10n);
+  assert.notEqual(newest, expanded * 10n);
   const l = listing(1, { version: 'pwt-sale-v8', amountSubatoms: undefined, amount: '99', estimate: { estimateOnly: true } });
   l.saleAuthorization.unitFaceProofs = 25000;
   differential(payload({ bound: { network, reserve: reserve.toString() }, listings: [l] }), 10n * scale - reserve);
@@ -177,7 +179,9 @@ test('pending V8 listings use the signed face at the same checkpoint and unknown
   differential(payload(both), both.confirmed - reserve - expanded);
   differential(payload({ ...both, listings: [large, { ...large, saleAuthorization: { ...large.saleAuthorization, unitFaceProofs: 25000 } }] }), 0n);
   differential(payload({ ...both, reservations: [{ listingId: large.listingId, amountSubatoms: '123' }] }), both.confirmed - reserve - 123n);
-  for (const face of [undefined, '025000', '250000.0', 50000]) {
+  const largest = { ...large, listingId: id(3), saleAuthorization: { ...large.saleAuthorization, unitFaceProofs: 2500000, anchorTxid: id(3) } };
+  differential(payload({ ...both, confirmed: 1000n * scale, listings: [l, large, largest, largest] }), 1000n * scale - reserve - expanded - newest);
+  for (const face of [undefined, '025000', '250000.0', '2500000.0', 50000, 500000]) {
     differential(payload({ ...both, listings: [{ ...large, saleAuthorization: { ...large.saleAuthorization, unitFaceProofs: face } }] }), 0n);
   }
   differential(payload({ listings: [l] }), 0n);

@@ -246,7 +246,7 @@ for (const width of [390, 1440]) {
     await page.getByRole("button", { name: "Reply, 2 replies", exact: true }).click();
     const reply = page.getByRole("dialog", { name: "Replying to Boost" });
     await expect(reply).toBeVisible();
-    await expect(reply.getByRole("textbox")).toHaveAttribute("maxlength", "140");
+    await expect(reply.getByPlaceholder("Reply with a proof-backed thought")).toHaveAttribute("maxlength", "140");
     await page.keyboard.press("Escape");
     const layout = await page.evaluate(() => ({ width: document.documentElement.scrollWidth, overflow: [...document.querySelectorAll("body *")].filter(element => element.getBoundingClientRect().right > window.innerWidth + 1).map(element => ({ tag: element.tagName, class: element.className, right: element.getBoundingClientRect().right })).slice(0, 16) }));
     expect(layout.width, JSON.stringify(layout.overflow)).toBeLessThanOrEqual(width + 1);
@@ -449,6 +449,24 @@ test("unknown signed publication blocks another article signature", async ({ pag
   expect(await page.evaluate(() => window.publishSignatureCalls)).toBe(0);
 });
 
+test("Publish preserves article proof input entered before the title across reload and connection", async ({ page }) => {
+  await fixture(page, { wallet: true, emptyWalletDraft: true });
+  await page.goto("/?publish=1&write=1");
+  const signal = page.getByLabel("Article proof signal", { exact: true });
+  await signal.fill("546.000");
+  await expect.poll(async () => (await storedPublishDraft(page, "disconnected"))?.signalInput).toBe("546.000");
+  await page.reload();
+  await expect(signal).toHaveValue("546.000");
+  await page.getByRole("button", { name: "Connect to publish", exact: true }).click();
+  const prepare = page.getByRole("button", { name: "Review publication", exact: true });
+  await expect(prepare).toBeVisible();
+  await expect(signal).toHaveValue("546.000");
+  await page.getByLabel("Article title", { exact: true }).fill(article.title);
+  await page.getByLabel("Article text", { exact: true }).fill(body);
+  await expect(prepare).toBeDisabled();
+  await expectPreservedUnsignedArticle(page);
+});
+
 test("connecting preserves the active guest article over an existing empty wallet draft", async ({ page }) => {
   await fixture(page, { wallet: true, emptyWalletDraft: true });
   await page.goto("/?publish=1");
@@ -483,6 +501,39 @@ async function expectPreservedUnsignedArticle(page) {
 
 for (const embedded of [false, true]) {
   const surface = embedded ? "Computer Publish" : "standalone Publish";
+
+  test(`${surface} preserves article proof input and reviews the exact whole amount`, async ({ page }) => {
+    await fixture(page, { wallet: true, selectedIdentity: true });
+    await openIdentifiedWriter(page, embedded);
+    const signal = page.getByRole("textbox", { name: "Article proof signal", exact: true });
+    const prepare = page.getByRole("button", { name: "Review publication", exact: true });
+    await expect(signal).toHaveValue("546");
+    await expect(prepare).toBeEnabled();
+    for (const raw of ["", "545", "546.000", "546,000", "1e6", "9007199254740993", "1.000.000"]) {
+      await signal.fill(raw);
+      await signal.blur();
+      await expect(signal).toHaveValue(raw);
+      await expect(signal).toHaveAttribute("aria-invalid", "true");
+      await expect(prepare).toBeDisabled();
+    }
+    await page.getByRole("button", { name: "Save draft and back", exact: true }).click();
+    await page.getByRole("button", { name: "Write your next article" }).click();
+    await expect(signal).toHaveValue("1.000.000");
+    await expect(prepare).toBeDisabled();
+    await expectPreservedUnsignedArticle(page);
+    await signal.fill("1000000");
+    await prepare.click();
+    const review = page.getByRole("dialog", { name: "Publish article", exact: true });
+    const payment = review.getByRole("listitem").filter({ hasText: "Article proof signal returned to your wallet" });
+    await expect(payment.getByText("1000000 proofs", { exact: true })).toBeVisible();
+    await review.getByText("Inspect exact transaction evidence").click();
+    const record = await review.locator("pre.review-protocol").filter({ hasText: /^pwb1:post:/ }).innerText();
+    expect(JSON.parse(Buffer.from(record.slice("pwb1:post:".length), "base64url").toString()).proofSignalSats).toBe(1_000_000);
+    expect((await storedPublishDraft(page, address)).signal).toBe(1_000_000);
+    await review.getByRole("button", { name: "Back to task", exact: true }).click();
+    await expect(signal).toHaveValue("1000000");
+    expect(await page.evaluate(() => window.publishSignatureCalls)).toBe(0);
+  });
 
   test(`${surface}: selected confirmed PowID opens exact publication review while new-ID availability is unavailable`, async ({ page }) => {
     const identityRead = await fixture(page, { wallet: true, selectedIdentity: true, availabilityUnavailable: true });
@@ -641,6 +692,22 @@ test("Publish failed draft read allows explicit Back without changing saved draf
   expect(await page.evaluate(()=>window.draftMutations)).toBe(0);
   await page.evaluate(()=>{IDBObjectStore.prototype.get=window.originalDraftGet;});
   expect(await storedPublishDraft(page,"disconnected")).toEqual(originalDraft);
+});
+
+test("Publish keeps the proof entry from a restored article available for editing", async ({ page }) => {
+  await fixture(page, { wallet: true, recovery: "dropped",
+    recoveryFields: [["Title", article.title], ["Body", body], ["Proof signal", "546.000"]] });
+  await page.goto("/?publish=1");
+  await page.getByRole("button", { name: "Connect UniSat", exact: true }).click();
+  await page.getByText("Transaction recovery · 0 unresolved · 1 resolved", { exact: true }).click();
+  await page.getByText("Resolved transaction history (1)", { exact: true }).click();
+  await page.getByRole("button", { name: "Restore task fields", exact: true }).click();
+  const signal = page.getByLabel("Article proof signal", { exact: true });
+  await expect(signal).toHaveValue("546.000");
+  await expect(page.getByRole("button", { name: "Review publication", exact: true })).toBeDisabled();
+  await expectPreservedUnsignedArticle(page);
+  await signal.fill("546000");
+  await expect(page.getByRole("button", { name: "Review publication", exact: true })).toBeEnabled();
 });
 
 test("Publish delayed linked receipt recovery cannot overwrite a newer writer session", async ({ page }) => {

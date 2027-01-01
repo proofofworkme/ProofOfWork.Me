@@ -90,12 +90,18 @@ an empty array permits only self payments; a list permits those addresses plus
 self/change. WORK actions additionally require explicit `workLimits`:
 `maxAmountSubatoms`, `minSaleProofs`, `maxPurchaseProofs`, and `maxOpenListings`.
 A null WORK policy denies asset operations even when an action is listed.
-WORK uses its canonical asset ID. Permission v1 AMO actions cover WORK only. The 250,000-proof List uses the same
-`amo.listwork` grant checks as the original face. Its review and spending
-limits include the distinct 5,460-sat liquidity payment. Both faces retain the
-546-sat registry payment, the seller-controlled ticket and the separate Seal
-authorization and publication. The grant's amount, sale-price, purchase,
-open-listing, spending and fee limits continue to apply.
+WORK uses its canonical asset ID. Permission v1 AMO actions cover WORK only. The 250,000-proof and 2,500,000-proof
+Lists use the same `amo.listwork` grant checks as the original face. Their
+review and spending limits include the distinct liquidity payments: 5,460 sats
+for a 250,000-proof List, or both 54,600 and 5,460 sats for a 2,500,000-proof
+List. Every face retains the 546-sat registry payment, the seller-controlled
+ticket and the separate Seal authorization and publication. The grant's amount,
+sale-price, purchase, open-listing, spending and fee limits continue to apply.
+A grant names no largest sale face. A 2,500,000-proof List costs 60,606 sats
+plus the miner fee, so `maxAmountSubatoms` and the spending limits bound it.
+`allowedRecipients` does not: it limits payments, and a List always pays its
+fixed registry and liquidity addresses. The face stays refused until its own
+declaration and admission are live.
 
 Replacement metadata adds `grant` and `parent` TXIDs before `label` and `policy`.
 Revocation contains only `v`, `network`, `grant`, and `parent`. Versions 1 and 2

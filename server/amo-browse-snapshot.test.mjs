@@ -5,6 +5,7 @@ import vm from "node:vm";
 import {
   AMO_BROWSE_DEFAULT_LIMITS, AMO_BROWSE_OBSERVED_COST, createAmoBrowseSnapshotStore,
 } from "./amo-browse-snapshot.mjs";
+import { WORK_AMO_FACE_PROOFS, WORK_AMO_LIQUIDITY_TIERS } from "../src/shared/protocol/workAmoExpandedLiquidity.mjs";
 
 const hash = (number) => number.toString(16).padStart(64, "0");
 const assets = { work: hash(1), powb: hash(2), incb: hash(3) };
@@ -185,15 +186,19 @@ test("WORK books bind the signed face before counts, exact lookup, ordering and 
   const mismatched = work(5, 25_000, "999999999999999999999", true);
   mismatched.workAmoV8FrozenTerms = { ...mismatched.frozenTerms, unitFaceProofs: 250_000 };
   const bond = listing(6, { tokenId: assets.powb });
+  const largest = work(7, 2_500_000, "2520000000000000000000", true);
+  largest.liquidityFees = WORK_AMO_LIQUIDITY_TIERS.at(-1).fees.map(({ address, sats }, index) => ({ address, sats, vout: 3 + index }));
+  const largestUnsealed = work(8, 2_500_000, "9000000000000000000000", false);
+  largestUnsealed.sealTxid = large.listingId;
   const h = harness();
-  h.set(candidate([legacy, large, fresh, mismatched, bond, unsealed]));
+  h.set(candidate([legacy, large, fresh, mismatched, bond, unsealed, largestUnsealed, largest]));
   assert.equal(await h.store.refresh(), true);
   const read = (face, options = {}) => h.store.read(params({ asset: assets.work, unitFaceProofs: String(face), ...options }));
   const smallBook = read(25_000, { limit: "1" });
   assert.equal(smallBook.query.unitFaceProofs, 25_000);
   assert.equal(smallBook.book.unitFaceProofs, 25_000);
   assert.equal(smallBook.book.totalCount, 2);
-  assert.equal(smallBook.book.assetCounts[assets.work].all, 5);
+  assert.equal(smallBook.book.assetCounts[assets.work].all, 7);
   assert.deepEqual({ ...smallBook.book.counts }, { all: 2, sealed: 2, unsealed: 0 });
   assert.equal(smallBook.book.items[0].listingId, fresh.listingId);
   assert.equal(read(25_000, { limit: "1", cursor: smallBook.book.nextCursor }).book.items[0].listingId, legacy.listingId);
@@ -202,21 +207,60 @@ test("WORK books bind the signed face before counts, exact lookup, ordering and 
   assert.equal(largeBook.book.items[0].listingId, large.listingId);
   assert.equal(BigInt(largeBook.book.bestWorkArb.numerator), 50_000n * BigInt(largeBook.book.bestWorkArb.denominator));
   assert.deepEqual(largeBook.book.bestWorkArb, smallBook.book.bestWorkArb);
+  const largestBook = read(2_500_000, { limit: "1" });
+  assert.equal(largestBook.query.unitFaceProofs, 2_500_000);
+  assert.equal(largestBook.book.totalCount, 2);
+  assert.equal(largestBook.book.items[0].listingId, largest.listingId);
+  assert.equal(JSON.stringify(largestBook.book.items[0].liquidityFees), JSON.stringify(largest.liquidityFees));
+  assert.deepEqual(largestBook.book.bestWorkArb, smallBook.book.bestWorkArb);
+  assert.deepEqual(Object.fromEntries(Object.entries(largestBook.book.workFaceCounts).map(([face, value]) => [face, { ...value }])), {
+    25000: { all: 2, sealed: 2, unsealed: 0 }, 250000: { all: 2, sealed: 1, unsealed: 1 },
+    2500000: { all: 2, sealed: 1, unsealed: 1 },
+  });
   assert.equal(read(25_000, { q: legacy.listingId.toUpperCase() }).book.totalCount, 1);
   assert.equal(h.store.read(params({ asset: assets.work, q: legacy.listingId })).book.totalCount, 2);
-  for (const [face, own, other] of [[25_000, legacy, large], [25_000, fresh, unsealed], [250_000, large, legacy]]) {
+  for (const [face, own, other] of [[25_000, legacy, large], [25_000, fresh, unsealed], [250_000, large, legacy],
+    [250_000, unsealed, largest], [2_500_000, largest, large], [2_500_000, largestUnsealed, fresh]]) {
     assert.deepEqual(read(face, { q: own.listingId }).book.items.map((item) => item.listingId), [own.listingId]);
     assert.equal(read(face, { q: other.listingId }).book.totalCount, 0);
     assert.equal(read(face, { q: mismatched.listingId }).book.totalCount, 0);
   }
-  for (const [face, cursor] of [[25_000, largeBook.book.nextCursor], [250_000, smallBook.book.nextCursor]]) {
-    assert.throws(() => read(face, { limit: "1", cursor }), code("AMO_BROWSE_CURSOR_CONFLICT"));
+  const books = new Map([[25_000, smallBook], [250_000, largeBook], [2_500_000, largestBook]]);
+  assert.deepEqual([...books.keys()], [...WORK_AMO_FACE_PROOFS]);
+  for (const face of books.keys()) {
+    for (const [source, { book: { nextCursor: cursor } }] of books) {
+      if (source === face) assert.equal(read(face, { limit: "1", cursor }).book.items.length, 1);
+      else assert.throws(() => read(face, { limit: "1", cursor }), code("AMO_BROWSE_CURSOR_CONFLICT"));
+    }
   }
   assert.equal(read(250_000, { status: "unsealed" }).book.items[0].listingId, unsealed.listingId);
+  assert.equal(read(2_500_000, { status: "unsealed" }).book.items[0].listingId, largestUnsealed.listingId);
   assert.equal(h.store.read(params({ asset: assets.powb })).book.items[0].listingId, bond.listingId);
   for (const values of [{ asset: assets.powb, unitFaceProofs: "25000" }, { asset: "all", unitFaceProofs: "250000" },
+    { asset: "all", unitFaceProofs: "2500000" }, { asset: assets.work, unitFaceProofs: "25000000" },
     { asset: assets.work, unitFaceProofs: "025000" }, { asset: assets.work, unitFaceProofs: "20000" }]) {
     assert.throws(() => h.store.read(params(values)), code("AMO_BROWSE_REQUEST_INVALID"));
+  }
+});
+
+test("the display copy closes every larger WORK listing size and adds none that its source did not state", async () => {
+  const h = harness();
+  const source = candidate();
+  const tiers = Object.fromEntries(WORK_AMO_LIQUIDITY_TIERS.map(({ statusKey }, index) => [statusKey, {
+    declaration: { txid: hash(200 + index) }, tipHeight: checkpoint.height, tipHash: checkpoint.blockHash,
+    listingWritesEnabled: true, schemaReady: true, replayReady: true, reasonCode: "",
+  }]));
+  assert.deepEqual(Object.keys(tiers), ["expandedLiquidity", "expandedLiquidityV2"]);
+  source.summary.workAmoV8 = { ...source.summary.workFloor.workAmoV8, ...tiers };
+  source.summary.workAmoV6 = { version: "pwt-sale-v6", listingWritesEnabled: true };
+  h.set(source);
+  assert.equal(await h.store.refresh(), true);
+  const { workAmoV6, workAmoV8, workFloor } = h.store.read().summary;
+  for (const statusKey of Object.keys(tiers)) {
+    assert.equal(JSON.stringify(workAmoV8[statusKey]), JSON.stringify({ ...tiers[statusKey], listingWritesEnabled: false }));
+    assert.equal(source.summary.workAmoV8[statusKey].listingWritesEnabled, true);
+    assert.equal(Object.hasOwn(workFloor.workAmoV8, statusKey), false);
+    assert.equal(Object.hasOwn(workAmoV6, statusKey), false);
   }
 });
 

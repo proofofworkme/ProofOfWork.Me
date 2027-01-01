@@ -5,6 +5,7 @@ import {
   normalizeDnsSubdomainLabel,
   parseDnsSubdomainName,
 } from "../../shared/protocol/dnsSubdomains.mjs";
+import { typedAddresses } from "../../shared/bitcoin/useAddressField";
 
 export type DnsOwnershipEpoch = { txid: string; protocolVout: number; recordOrdinal: number };
 export type DnsSubdomainDraft = { parent: string; label: string; action: "create" | "update" | "revoke"; resolver: string };
@@ -175,7 +176,7 @@ export function DnsSubdomains({ address, network, busy, registryReady, roots, dr
       <div className="compose-grid"><label>Subdomain label<input disabled={busy} autoComplete="off" spellCheck={false} placeholder="abc" value={draft.label} onChange={event => setDraft({ ...draft, parent, label: event.target.value })} /></label>
         <label>Subdomain action<select disabled={busy} value={draft.action} onChange={event => setDraft({ ...draft, parent, action: event.target.value as DnsSubdomainDraft["action"] })}><option value="create">Create</option><option value="update">Update resolver</option><option value="revoke">Revoke</option></select></label></div>
       <p className="field-note">{normalizeDnsSubdomainLabel(draft.label) || "abc"}.{parent || "alice"}.pow</p>
-      {draft.action !== "revoke" ? <label>Resolver override (optional)<input disabled={busy} autoComplete="off" spellCheck={false} placeholder="Leave empty to inherit the parent resolver" value={draft.resolver} onChange={event => setDraft({ ...draft, parent, resolver: event.target.value })} /></label> : null}
+      {draft.action !== "revoke" ? <label>Resolver override (optional)<input disabled={busy} autoComplete="off" spellCheck={false} placeholder="Leave empty to inherit the parent resolver" value={draft.resolver} onChange={event => setDraft({ ...draft, parent, resolver: typedAddresses(event.target.value) })} /></label> : null}
       {current?.parent ? <p className="field-note">Parent resolver: <code className="review-exact">{current.parent.receiveAddress}</code> Inherited subdomains follow the current parent resolver.</p> : null}
       {feeControl}
       {disabledReason ? <p role="status" className="field-note">{disabledReason}</p> : null}

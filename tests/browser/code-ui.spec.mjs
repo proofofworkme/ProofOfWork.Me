@@ -232,7 +232,7 @@ async function writeSourceDraft(page) {
   await page.getByRole("textbox", { name: "Exact file path", exact: true }).fill("src/retained.ts");
   await page.getByRole("textbox", { name: "Source text", exact: true }).fill("\ufeff// Exact unsent café\nconst retained = true;  \n");
   await page.getByRole("textbox", { name: "Commit message", exact: true }).fill("Keep every unsent byte");
-  await page.getByRole("spinbutton", { name: "Fee proofs/vB", exact: true }).fill("0.2");
+  await page.getByRole("textbox", { name: "Fee proofs/vB", exact: true }).fill("0.2");
   await expect.poll(async () => (await savedDraft(page)).feeRate).toBe(0.2);
   return savedDraft(page);
 }
@@ -262,7 +262,7 @@ for (const surface of ["code=1", "folder=code"]) {
     await expect(page.getByRole("textbox", { name: "Exact file path", exact: true })).toHaveValue(retained.path);
     await expect(page.getByRole("textbox", { name: "Source text", exact: true })).toHaveValue(retained.content);
     await expect(page.getByRole("textbox", { name: "Commit message", exact: true })).toHaveValue(retained.message);
-    await expect(page.getByRole("spinbutton", { name: "Fee proofs/vB", exact: true })).toHaveValue("0.2");
+    await expect(page.getByRole("textbox", { name: "Fee proofs/vB", exact: true })).toHaveValue("0.2");
     expect(await savedDraft(page)).toEqual(retained);
     await page.getByRole("button", { name: "Changes", exact: true }).click();
     await expect(page.locator(".code-diff-added")).toContainText("const retained = true;");

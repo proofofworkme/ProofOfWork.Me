@@ -5,6 +5,7 @@ import { CURRENT_GROWTH_INPUTS as defaults, CURRENT_GROWTH_MODEL_VERSION, CURREN
   CURRENT_GROWTH_MODEL_CHART_ROWS, CURRENT_GROWTH_PRODUCT_COVERAGE, currentGrowthModelRow, growthPublicationFootprint } from "../src/features/growth/currentGrowthModel.mjs";
 import { GROWTH_MODEL_INPUTS as base, GROWTH_MODEL_ROWS, GROWTH_MODEL_VERSION, GROWTH_VALUE_LANES, growthModelRow, growthModelStartRow } from "../src/features/growth/growthForecast.mjs";
 import { encodePowcatPart, encodePowcatManifest, POWCAT_MAX_FILE_BYTES, POWCAT_MAX_PART_BYTES } from "../src/shared/protocol/powcat1.mjs";
+import { WORK_AMO_LIQUIDITY_TIERS } from "../src/shared/protocol/workAmoExpandedLiquidity.mjs";
 const horizon = { label: "two IDs", years: 1, adoption: 1 };
 const roomy = { ...base, bitnodesReachableNodes: 2, agentShare: 1, nodeCagr: 0, blockspaceVbytesPerYear: 1e30 };
 const scenario = { ...defaults, feeRate: 0.01 };
@@ -163,4 +164,16 @@ test("published assumptions retain exact values rather than rounded result forma
   const report=readFileSync(new URL("../output/proofofwork-computer-growth-model-2026-11-12-products-v2.md",import.meta.url),"utf8");
   for (const [key,value] of Object.entries(defaults)) assert.ok(report.includes(`| ${key} | ${String(value)} |`),key);
   assert.match(report,/dnsCancelledListingsPerIdPerYear \| 0\.005 \|/u);
+});
+
+test("the AMO scenario assumes no larger WORK listings and names every fee such a List pays", () => {
+  const { assumption } = CURRENT_GROWTH_PRODUCT_COVERAGE.find(item => item.product === "amo");
+  assert.match(assumption, /assumes 25,000-proof sales and zero 250,000-proof or 2,500,000-proof listings/u);
+  const published=JSON.parse(readFileSync(new URL("../output/proofofwork-computer-growth-model-2026-11-12-products-v2.json",import.meta.url),"utf8"));
+  const [basket]=published.limitations.filter(text=>text.startsWith("The WORK basket"));
+  assert.match(basket,/zero demand for 250,000-proof listings.*and for 2,500,000-proof listings/u);
+  for (const { unitFaceProofs, fees } of WORK_AMO_LIQUIDITY_TIERS) for (const text of [assumption,basket]) {
+    assert.ok(text.includes(`${unitFaceProofs.toLocaleString("en-US")}-proof`));
+    for (const { sats } of fees) assert.match(text,new RegExp(`\\b${sats.toLocaleString("en-US")}\\b`,"u"));
+  }
 });

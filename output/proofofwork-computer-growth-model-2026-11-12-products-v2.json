@@ -12,7 +12,7 @@
     "A model row does not enable capability, prove transaction admission or change any confirmed balance or record.",
     "Jobs offered rewards add nothing; accepted payment behavior is covered only by existing shared carrier assumptions.",
     "Pay invoices and derived receipts add no separate forecast or payment value; confirmed transfers remain in existing Mail and WORK accounting once.",
-    "The WORK basket models the 25,000-proof tier. It assumes zero demand for 250,000-proof listings and their 5,460-proof List fee. Live seller volume uses the frozen sale price and excludes fees and returned ticket principal.",
+    "The WORK basket models the 25,000-proof tier. It assumes zero demand for 250,000-proof listings and their 5,460-proof List fee, and for 2,500,000-proof listings and their 54,600-proof and 5,460-proof List fees. Live seller volume uses the frozen sale price and excludes fees and returned ticket principal.",
     "DNS owner self-payments and linked parts/linkers have no added scenario payment value. DNS trades appear only in AMO.",
     "Standalone social payment estimates use direct owner payments; historical Boost registry wording is not current policy."
   ],
@@ -349,7 +349,7 @@
       "owner": "AMO / Boost",
       "modeledLane": "marketplaceSats (including DNS); Boost sales in boostSats",
       "activity": "ID, credit, WORK, POWB, INCB, and Boost markets; legacy Marketplace hostname",
-      "assumption": "The AMO basket includes IDs, DNS, credits, WORK, POWB and INCB. The WORK scenario assumes 25,000-proof sales and zero 250,000-proof listings. Live accounting counts the 546-proof registry fee and the 5,460-proof expanded List fee once. Only the frozen sale price enters seller volume. Ticket principal is excluded.",
+      "assumption": "The AMO basket includes IDs, DNS, credits, WORK, POWB and INCB. The WORK scenario assumes 25,000-proof sales and zero 250,000-proof or 2,500,000-proof listings. Live accounting counts the 546-proof registry fee and every liquidity fee once: 5,460 proofs on a 250,000-proof List, and 54,600 and 5,460 proofs on a 2,500,000-proof List. Only the frozen sale price enters seller volume. Ticket principal is excluded.",
       "source": "MARKETPLACE.md current sale-ticket protocols"
     },
     {

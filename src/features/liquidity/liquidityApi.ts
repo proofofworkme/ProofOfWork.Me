@@ -1,10 +1,11 @@
 import { fetchProofApiJson, ProofApiRequestError } from "../../shared/api/proofApiClient";
 import { JOBS_WORK_REGISTRY_ADDRESS } from "../../shared/protocol/jobs.mjs";
 import { WORK_BATCH_TOKEN_ID } from "../../shared/protocol/workBatch.mjs";
+import type { WorkBookFace } from "../../shared/protocol/workAmoBookFace.mjs";
 import { buyBackCandidate, oldestWindowCovered, type BuyBackCandidate } from "./liquidityRanking.mjs";
 
 /** Display reads only. Nothing here establishes signing authority or current buyability. */
-export type BookFace = 25000 | 250000;
+export type BookFace = WorkBookFace;
 export type BookRead = {
   face: BookFace;
   checkpoint: { height: number; blockHash: string };
@@ -83,6 +84,10 @@ export async function fetchBook(face: BookFace, signal: AbortSignal): Promise<Bo
   } catch (error) {
     // A snapshot can rotate between pages; one restart reads a single version.
     if (error instanceof ProofApiRequestError && error.status === 409 && !signal.aborted) return readBookOnce(face, signal);
+    // An API from before a size was added refuses it by name.
+    if (error instanceof ProofApiRequestError && error.code === "AMO_BROWSE_REQUEST_INVALID") {
+      throw new Error("The API does not serve this size yet.");
+    }
     throw error;
   }
 }

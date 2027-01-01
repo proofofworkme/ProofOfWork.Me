@@ -7,6 +7,7 @@ import { WORK_AMO_FACE_PROOFS } from "../../shared/protocol/workAmoExpandedLiqui
 import { workAmoBookFace, workAmoBookLookupId, type WorkBookFace } from "../../shared/protocol/workAmoBookFace.mjs";
 
 export type BrowseCounts = { all: number; sealed: number; unsealed: number };
+export type WorkFaceCounts = Partial<Record<WorkBookFace, BrowseCounts>>;
 export type MarketplaceBrowseQuery = {
   asset: string;
   unitFaceProofs?: WorkBookFace;
@@ -32,7 +33,7 @@ export type MarketplaceBrowseResponse<T = unknown, S = unknown> = {
     totalCount: number;
     counts: BrowseCounts;
     assetCounts: Record<string, BrowseCounts>;
-    workFaceCounts?: Record<WorkBookFace, BrowseCounts>;
+    workFaceCounts?: WorkFaceCounts;
     bestWorkArb?: { numerator: string; denominator: string } | null;
     unitFaceProofs?: WorkBookFace;
     hasMore: boolean;
@@ -49,6 +50,13 @@ export type MarketplaceBrowseResponse<T = unknown, S = unknown> = {
 
 export function browseQueryKey(query: MarketplaceBrowseQuery) {
   return JSON.stringify([query.asset, query.unitFaceProofs, query.status, query.q.trim().toLowerCase(), query.sort]);
+}
+
+const NEWEST_WORK_FACE = WORK_AMO_FACE_PROOFS[WORK_AMO_FACE_PROOFS.length - 1];
+
+/** An API older than the newest book answers without its count. Never request that book from it. */
+export function workBookServed(counts: WorkFaceCounts | undefined, face: WorkBookFace) {
+  return face !== NEWEST_WORK_FACE || counts?.[face] !== undefined;
 }
 
 /** Display evidence is deliberately separate from current signing authority. */
@@ -95,13 +103,13 @@ export function assertMarketplaceBrowseResponse<T, S>(
   const keys = ["all", "sealed", "unsealed"] as const;
   if ((best != null && (typeof best.numerator !== "string" || typeof best.denominator !== "string" ||
         !/^-?(0|[1-9]\d{0,239})$/u.test(best.numerator) || !/^[1-9]\d{0,239}$/u.test(best.denominator))) ||
-      (faceCounts && (WORK_AMO_FACE_PROOFS.some((tier) => !validCounts(faceCounts[tier])) ||
-        keys.some((key) => WORK_AMO_FACE_PROOFS.reduce((sum, tier) => sum + faceCounts[tier][key], 0) >
+      (faceCounts && (WORK_AMO_FACE_PROOFS.some((tier) => workBookServed(faceCounts, tier) && !validCounts(faceCounts[tier])) ||
+        keys.some((key) => WORK_AMO_FACE_PROOFS.reduce((sum, tier) => sum + (faceCounts[tier]?.[key] ?? 0), 0) >
           (payload.book.assetCounts[WORK_BATCH_TOKEN_ID]?.[key] ?? 0)))) ||
       (face !== undefined && (!WORK_AMO_FACE_PROOFS.includes(face) || !faceCounts ||
         ![WORK_BATCH_TOKEN_ID, "work"].includes(payload.book.asset) ||
         !keys.some((key) => key === payload.book.status) ||
-        keys.some((key) => faceCounts[face][key] !== payload.book.counts[key]) ||
+        keys.some((key) => faceCounts[face]?.[key] !== payload.book.counts[key]) ||
         (!payload.book.query && payload.book.totalCount !== payload.book.counts[payload.book.status as keyof BrowseCounts]) ||
         payload.book.totalCount > payload.book.counts[payload.book.status as keyof BrowseCounts]))) {
     throw new Error("The WORK book scope or counts could not be verified.");

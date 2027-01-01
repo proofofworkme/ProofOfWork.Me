@@ -18,6 +18,17 @@ function evaluate(source, dependencies = {}) {
 }
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 const wallet = evaluate(read("../src/walletUtxos.ts")).exports;
+const typedFee = evaluate(read("../src/shared/feeRate.ts")).exports;
+
+// A fee field is text. What is not a plain number counts as 0 and is refused, never read as another number.
+for (const [text, rate] of [["1.5", 1.5], [" 0.35 ", 0.35], ["1.", 1], [".5", 0.5], ["015", 15],
+  ["", 0], [".", 0], ["1,5", 0], ["1 5", 0], ["1.500.5", 0], ["1e3", 0], ["0x10", 0], ["-1", 0], ["2 proofs/vB", 0], ["9".repeat(400), 0]]) {
+  assert.equal(typedFee.feeRateFromText(text), rate, text);
+}
+for (const rate of [0.1, 0.35, 0.12345678, 1, 150]) assert.doesNotThrow(() => typedFee.assertUsableFeeRate(rate));
+for (const rate of [0, 0.09, -1, 0.123456789, NaN, Infinity]) {
+  assert.throws(() => typedFee.assertUsableFeeRate(rate), /at least 0\.1 proofs\/vB with up to 8 decimal places/);
+}
 
 // Independent decimal-string oracle: no Number multiplication or production parser.
 function rationalFee(vbytes, decimalRate) {
@@ -148,7 +159,7 @@ const payload = "pwm1:m:" + "a".repeat(19);
 let fixture;
 const dependencies = {
   bitcoin, Buffer, DUST_SATS: 546, MAX_DATA_CARRIER_BYTES: 100000,
-  ...wallet, ...boostNumeric,
+  ...wallet, ...typedFee, ...boostNumeric,
   readPowcatReservedInputs: async (network, address) => {
     assert.equal(network, "livenet");
     assert.equal(address, fromAddress);
@@ -202,6 +213,13 @@ for (const [input, fee, outputs] of [[100000, 77, [546, 0, 99377]], [1169, 77, [
     fixedOutputs: [{ address: toAddress, amountSats: 546 }, { script: app.opReturnScriptForPayload(payload), amountSats: 0 }] });
   verifyPsbt(chained, input, fee, outputs);
   unsignedFixtures++;
+}
+// A fee field that is empty or cannot be read counts as 0. No transaction is prepared for it.
+for (const feeRate of [0, 0.05]) {
+  await assert.rejects(() => app.buildPaymentPsbt({ amountSats: 546, feeRate, fromAddress, toAddress,
+    network: "livenet", prefetchedWalletUtxos: [fixture.utxo], protocolPayloads: [payload] }), /at least 0\.1 proofs\/vB/);
+  assert.throws(() => app.buildChainedMintPsbt({ feeRate, fromAddress, network: "livenet", isLast: true,
+    inputs: [], fixedOutputs: [] }), /at least 0\.1 proofs\/vB/);
 }
 // Exercise the actual Boost/Publish PSBT builder as well as the shared selector.
 // Its default remains unchanged for Permission and every other existing caller.

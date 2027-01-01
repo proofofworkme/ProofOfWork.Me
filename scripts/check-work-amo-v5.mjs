@@ -1,7 +1,10 @@
 import * as fixtureSecp from "@bitcoinerlab/secp256k1";
 import { normalizeExpandedLiquidityPins } from "../server/work-amo-expanded-liquidity.mjs";
-import { WORK_AMO_LIQUIDITY_FEE_ADDRESS, WORK_AMO_LIQUIDITY_FEE_SCRIPT } from "../src/shared/protocol/workAmoExpandedLiquidity.mjs";
-import { workListingLiquidityPayment } from "../server/token-listing-lifecycle.mjs";
+import { normalizeExpandedLiquidityV2Pins } from "../server/work-amo-expanded-liquidity-v2.mjs";
+import {
+  WORK_AMO_FACE_PROOFS, WORK_AMO_LIQUIDITY_FEE_ADDRESS, WORK_AMO_LIQUIDITY_FEE_SCRIPT, workAmoLiquidityTier,
+} from "../src/shared/protocol/workAmoExpandedLiquidity.mjs";
+import { workListingLiquidityFeeSats, workListingLiquidityPayment } from "../server/token-listing-lifecycle.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -4391,6 +4394,7 @@ function replayRawAdversarialContext(
     openingWorkState = rawAdversarialOpeningWorkState,
     workAmoV8 = null,
     expandedLiquidity = null,
+    expandedLiquidityV2 = null,
   } = {},
 ) {
   return replayWorkAmoV5RawBlock({
@@ -4406,6 +4410,7 @@ function replayRawAdversarialContext(
     records: context.records,
     workAmoV8,
     expandedLiquidity,
+    expandedLiquidityV2,
   });
 }
 
@@ -4799,6 +4804,7 @@ assert.equal(
   assert.deepEqual([row(openedRows, large).liquidityFeeSats, row(openedRows, large).liquidityFeeVout], [5460, 3]);
   assert.deepEqual(workListingLiquidityPayment({ ...row(openedRows, large), tokenId: WORK_TOKEN_ID }),
     { liquidityFeeSats: 5460, liquidityFeeVout: 3, liquidityFeeAddress: WORK_AMO_LIQUIDITY_FEE_ADDRESS });
+  assert.equal(workListingLiquidityFeeSats({ ...row(openedRows, large), tokenId: WORK_TOKEN_ID }), 5460);
   assert.equal(row(openedRows, old).liquidityFeeSats, undefined);
   assert.equal(row(openedRows, old).liquidityFeeVout, undefined);
   const carriedRows = projectWorkAmoV5RawEvents(openedRows, [], opened.workState);
@@ -4820,6 +4826,193 @@ assert.equal(
     const result = replay([invalid.record]);
     assert.equal(result.events[0].valid, false);
     assert.equal(result.economicState.baseState.tokenMarketplaceFeeSats, "0");
+  }
+
+  // The 2,500,000-proof book opens beside the 250,000 one, under its own
+  // declaration, from transaction 5 of this block. Both fees are required.
+  const [fee15uu, fee1Grr] = workAmoLiquidityTier(2500000).fees.map(({ scriptPubKeyHex, sats }) =>
+    ({ scriptpubkey: scriptPubKeyHex, value: sats }));
+  const tierPins = normalizeExpandedLiquidityV2Pins({ txid: hash("5"), blockHash: hash("6"),
+    blockHeight: rawAdversarialBlockHeight - 144, blockTransactionIndex: 1, protocolVout: 1,
+    registryPaymentVout: 0, recordOrdinal: 0, firstEligibleBlockOffset: 144, firstEligibleTransactionIndex: 5 });
+  const replayTier = (records, options = {}) => replayRawAdversarialContext(rawAdversarialBlockContext(records), {
+    openingEconomicState, openingWorkState, workAmoV8: { activationHeight: rawAdversarialBlockHeight - 10 },
+    expandedLiquidity: fixturePins, expandedLiquidityV2: tierPins, ...options });
+  const twoFees = [fee15uu, fee1Grr];
+
+  // Before that position the face has no rule, whatever the List pays. These
+  // commitments come from the engine that did not know the face: a block sealed
+  // by it must replay to the same bytes.
+  const early = [listing(1, 2500000, []), listing(2, 2500000, [fee]), listing(3, 2500000, twoFees),
+    listing(4, 250000), listing(5, 2500000, twoFees, 547)].map(item => item.record);
+  for (const [pins, expected] of [[null, "11180a5541756df3ad2158cd64c5cd8e7ff8ef27fcbfd580b87327de601839bb"], [fixturePins, "bc374d9d7e584725a76915a3455d13e8f18c898dd9dae5a05c10d1eadc97df6d"]]) {
+    const sealedBefore = replayTier(early, { expandedLiquidity: pins, expandedLiquidityV2: null });
+    for (const event of sealedBefore.events.filter(item => item.parsed.saleAuthorization.unitFaceProofs === 2500000)) {
+      assert.equal(event.reasonCode, "work-amo-v5-raw-list-authorization-invalid");
+    }
+    assert.equal(sealedBefore.expandedLiquidityV2, undefined);
+    assert.equal(sealedBefore.transitionChainCommitment.sha256, expected);
+  }
+  assert.equal(replayTier([listing(4, 2500000, twoFees).record]).events[0].reasonCode,
+    "work-amo-v5-raw-list-authorization-invalid");
+  // A refused List gives back the outputs it looked at. A Mail record in the same
+  // transaction then takes them as its payment, as it did before this face.
+  const shared = listing(1, 2500000, twoFees);
+  const sharedOutputs = [registry, { scriptpubkey: rawAdversarialOpReturnScript(shared.record.message), value: 0 },
+    { scriptpubkey: sellerScript, value: 546 }, ...twoFees, { scriptpubkey: rawAdversarialOpReturnScript("pwm1:m:companion"), value: 0 }];
+  const sharedList = record(1, shared.record.message, sharedOutputs, 1);
+  const sharedMail = rawAdversarialRecord({ blockHash: rawAdversarialBlockHash, blockHeight: rawAdversarialBlockHeight,
+    blockTransactionIndex: 1, feeSats: 41, protocol: "pwm1", message: "pwm1:m:companion", protocolVout: 5, tx: sharedList.tx });
+  const sharedReplay = replayTier([sharedList, sharedMail], { expandedLiquidityV2: null });
+  assert.deepEqual(sharedReplay.events.map(item => item.reasonCode), ["work-amo-v5-raw-list-authorization-invalid", ""]);
+  assert.equal(sharedReplay.transitionChainCommitment.sha256, "dfd6cbca872bb9cfae0f42bd1fa8294659b70746c6bdea67c98df4f36809f07d");
+
+  const huge = listing(5, 2500000, twoFees);
+  const large2 = listing(6, 250000);
+  const small2 = listing(7, 25000, []);
+  const swapped = listing(8, 2500000, [fee1Grr, { scriptpubkey: sellerScript, value: 9000 }, fee15uu]);
+  const hugeSeal = seal(9, huge);
+  const large2Seal = seal(10, large2);
+  const hugeBuyMessage = "pwt1:buy5:" + huge.record.txid + ":" + rawAdversarialActor + ":" + encode(hugeSeal.auth);
+  const hugeBuy = record(11, hugeBuyMessage, [registry, { scriptpubkey: sellerScript, value: 2500546 },
+    { scriptpubkey: rawAdversarialOpReturnScript(hugeBuyMessage), value: 0 }], 2, [
+    { txid: hash("a"), vout: 8, prevout: { scriptpubkey_address: rawAdversarialActor } },
+    { txid: huge.record.txid, vout: 2, prevout: { scriptpubkey_address: seller.address } } ]);
+  const delistMessage = "pwt1:delist5:" + swapped.record.txid;
+  const delist = record(12, delistMessage, [registry, { scriptpubkey: rawAdversarialOpReturnScript(delistMessage), value: 0 }], 1, [
+    { txid: swapped.record.txid, vout: 2, prevout: { scriptpubkey_address: seller.address } } ]);
+  const lifecycle = [huge.record, large2.record, small2.record, swapped.record,
+    hugeSeal.record, large2Seal.record, hugeBuy, delist];
+  const three = replayTier(lifecycle);
+  assert.deepEqual(three.events.map(item => item.reasonCode), lifecycle.map(() => ""));
+  // From the first eligible block on, these bytes are history: every later engine has to seal the same.
+  assert.equal(three.transitionChainCommitment.sha256, "27239abf9d73f8f1ecb77804877523e5a75488c0b24e4cb70027759d38866a07");
+  const otherPins = normalizeExpandedLiquidityV2Pins({ ...tierPins, txid: hash("9") });
+  assert.notEqual(replayTier(lifecycle, { expandedLiquidityV2: otherPins }).transitionChainCommitment.sha256,
+    three.transitionChainCommitment.sha256, "the seal names its declaration");
+  assert.deepEqual(three.expandedLiquidityV2, tierPins);
+  assert.deepEqual(three.expandedLiquidity, fixturePins);
+  assert.deepEqual(outcome(three, huge.record.txid).output.liquidityFees, [
+    { address: "15uuUe7ZUgHKxEKp2KSXTkSGJr6yoGNvhs", sats: 54600, vout: 3 },
+    { address: "1GrrXUmBftWhGCF7XfVUQENY8Js6vUiueR", sats: 5460, vout: 4 }]);
+  // Output order is free; the recorded order follows the rule.
+  assert.deepEqual(outcome(three, swapped.record.txid).output.liquidityFees.map(item => [item.sats, item.vout]),
+    [[54600, 5], [5460, 3]]);
+  for (const txid of [huge.record.txid, swapped.record.txid]) {
+    assert.equal(outcome(three, txid).output.liquidityFeeSats, undefined);
+    assert.equal(outcome(three, txid).output.liquidityFeeVout, undefined);
+    assert.deepEqual(outcome(three, txid).stateDelta.baseContributions,
+      [{ field: "tokenMarketplaceFeeSats", value: String(546 + 54600 + 5460) }]);
+    assert.equal(outcome(three, txid).stateDelta.creditFixedSats, "60606");
+    assert.deepEqual(outcome(three, txid).stateDelta.economicOutputs.map(item => [item.role, item.attributedSats, item.outputSats]),
+      [["pwt-token-registry", "546", "546"], ["pwt-liquidity-fee", "54600", "54600"], ["pwt-liquidity-fee", "5460", "5460"]]);
+  }
+  assert.equal(outcome(three, large2.record.txid).output.liquidityFees, undefined);
+  assert.equal(outcome(three, large2.record.txid).output.liquidityFeeVout, 3);
+  // Every fee counts once: eight registry fees, two two-fee Lists, one 250k List.
+  assert.equal(three.economicState.baseState.tokenMarketplaceFeeSats, String(8 * 546 + 2 * 60060 + 5460));
+  assert.equal(three.economicState.baseState.tokenSaleVolumeSats, "2500000");
+  const hugeTerms = outcome(three, huge.record.txid).output.frozenTerms;
+  assert.equal(hugeTerms.unitFaceProofs, 2500000);
+  assert.equal(hugeTerms.unitPriceSats, "2500000");
+  // Terms use the value before this List; its own fees enter only afterwards.
+  assert.equal(hugeTerms.listingNetworkValueBeforeQ8, openingEconomicState.networkValueQ8);
+  assert.equal(BigInt(hugeTerms.unitAmountSubatoms),
+    2500000n * 21000000n * 10n ** 16n * 10n ** 8n / BigInt(openingEconomicState.networkValueQ8));
+  assert.deepEqual(outcome(three, hugeSeal.record.txid).output.frozenTerms, hugeTerms);
+  assert.deepEqual(outcome(three, hugeBuy.txid).output.frozenTerms, hugeTerms);
+  assert.equal(three.workState.holders.find(holder => holder.address === rawAdversarialActor).balanceSubatoms,
+    hugeTerms.unitAmountSubatoms);
+  assert.deepEqual(three.workState.listings.map(item => item.listingId).sort(),
+    [large2.record.txid, small2.record.txid].sort());
+
+  // Every listed face states its rule: with its fees it opens, without it does not.
+  for (const [index, face] of WORK_AMO_FACE_PROOFS.entries()) {
+    const fees = (workAmoLiquidityTier(face)?.fees ?? []).map(({ scriptPubKeyHex, sats }) =>
+      ({ scriptpubkey: scriptPubKeyHex, value: sats }));
+    assert.equal(fees.length, index, "a larger face without its own fees");
+    assert.equal(replayTier([listing(5, face, fees).record]).events[0].valid, true);
+    if (index > 0) {
+      assert.equal(replayTier([listing(5, face, []).record]).events[0].valid, false);
+      assert.equal(replayTier([listing(5, face, fees).record], { expandedLiquidity: null, expandedLiquidityV2: null })
+        .events[0].valid, false);
+    }
+  }
+
+  // A 2,500,000-proof row keeps both fees through later blocks, a seal and a
+  // sale, and never carries the 250,000-proof fields that bind the first rule.
+  const tierOpened = replayTier([huge.record, large2.record]);
+  const tierRows = projectWorkAmoV5RawEvents({}, tierOpened.events, tierOpened.workState);
+  const tierFees = [{ address: "15uuUe7ZUgHKxEKp2KSXTkSGJr6yoGNvhs", sats: 54600, vout: 3 },
+    { address: "1GrrXUmBftWhGCF7XfVUQENY8Js6vUiueR", sats: 5460, vout: 4 }];
+  const checkRow = rows => {
+    assert.deepEqual(row(rows, huge).liquidityFees, tierFees);
+    assert.equal(row(rows, huge).liquidityFeeSats, undefined);
+    assert.equal(row(rows, huge).liquidityFeeVout, undefined);
+    assert.deepEqual(workListingLiquidityPayment({ ...row(rows, huge), tokenId: WORK_TOKEN_ID }), { liquidityFees: tierFees });
+    assert.equal(workListingLiquidityFeeSats({ ...row(rows, huge), tokenId: WORK_TOKEN_ID }), 60060);
+    assert.equal(row(rows, large2).liquidityFees, undefined);
+    assert.equal(row(rows, large2).liquidityFeeSats, 5460);
+  };
+  checkRow(tierRows);
+  const tierCarried = projectWorkAmoV5RawEvents(tierRows, [], tierOpened.workState);
+  assert.deepEqual(row(tierCarried, huge), row(tierRows, huge));
+  const tierSealed = replayTier([huge.record, large2.record, hugeSeal.record, large2Seal.record]);
+  assert.deepEqual(tierSealed.events.map(item => item.reasonCode), ["", "", "", ""]);
+  for (const rows of [projectWorkAmoV5RawEvents({}, tierSealed.events, tierSealed.workState),
+    projectWorkAmoV5RawEvents(tierCarried, tierSealed.events.slice(2), tierSealed.workState)]) {
+    checkRow(rows);
+    assert.equal(row(rows, huge).saleAuthorization.anchorSignature, hugeSeal.auth.anchorSignature);
+  }
+  const sold = replayTier([huge.record, large2.record, hugeSeal.record, hugeBuy]);
+  const soldRows = projectWorkAmoV5RawEvents(tierCarried, sold.events.slice(2), sold.workState);
+  assert.equal(row(soldRows, huge), undefined);
+  assert.equal(soldRows.sales.length, 1);
+
+  // One wrong payment refuses the whole List and moves no value.
+  const at = (fees, registrySats) => listing(5, 2500000, fees, registrySats);
+  for (const [label, invalid] of [
+    ["no fees", at([])], ["only 1Grr", at([fee1Grr])], ["only 15uu", at([fee15uu])],
+    ["15uu one short", at([{ ...fee15uu, value: 54599 }, fee1Grr])],
+    ["15uu one over", at([{ ...fee15uu, value: 54601 }, fee1Grr])],
+    ["1Grr one short", at([fee15uu, { ...fee1Grr, value: 5459 }])],
+    ["1Grr one over", at([fee15uu, { ...fee1Grr, value: 5461 }])],
+    ["amounts exchanged", at([{ ...fee15uu, value: 5460 }, { ...fee1Grr, value: 54600 }])],
+    ["15uu twice", at([fee15uu, fee15uu, fee1Grr])], ["1Grr twice", at([fee15uu, fee1Grr, fee1Grr])],
+    ["both to 15uu", at([fee15uu, { ...fee15uu, value: 5460 }])],
+    ["one combined payment", at([{ ...fee15uu, value: 60060 }])],
+    ["registry one over", at(twoFees, 547)], ["registry one short", at(twoFees, 545)],
+  ]) {
+    const result = replayTier([invalid.record]);
+    assert.equal(result.events[0].valid, false, label);
+    assert.equal(result.events[0].reasonCode, label === "registry one short"
+      ? "work-amo-v5-distinct-registry-payment-unavailable" : "work-amo-expanded-liquidity-v2-fee-invalid", label);
+    assert.equal(result.economicState.baseState.tokenMarketplaceFeeSats, "0", label);
+    assert.equal(result.economicState.networkValueQ8, openingEconomicState.networkValueQ8, label);
+    assert.deepEqual(result.workState.listings, [], label);
+  }
+  // An output that a Mail in the same transaction already counted pays no fee.
+  const listMessage = listing(5, 2500000, twoFees).record.message;
+  const together = { vin: [{ txid: hash("d"), vout: 5, prevout: { scriptpubkey_address: seller.address } }], vout: [fee15uu,
+    { scriptpubkey: rawAdversarialOpReturnScript("pwm1:m:first"), value: 0 }, { scriptpubkey: sellerScript, value: 546 }, registry,
+    { scriptpubkey: rawAdversarialOpReturnScript(listMessage), value: 0 }, fee1Grr] };
+  const countedTwice = replayTier([["pwm1", "pwm1:m:first", 1], ["pwt1", listMessage, 4]].map(([protocol, message, protocolVout]) =>
+    rawAdversarialRecord({ blockHash: rawAdversarialBlockHash, blockHeight: rawAdversarialBlockHeight, blockTransactionIndex: 5,
+      feeSats: 41, protocol, message, protocolVout, tx: together })));
+  assert.deepEqual(countedTwice.events.map(item => item.reasonCode), ["", "work-amo-expanded-liquidity-v2-fee-invalid"]);
+  assert.deepEqual(["mailFlowSats", "tokenMarketplaceFeeSats"].map(field => countedTwice.economicState.baseState[field]), ["54600", "0"]);
+  // Neither declaration opens the other book.
+  assert.equal(replayTier([listing(5, 250000).record], { expandedLiquidity: null }).events[0].reasonCode,
+    "work-amo-expanded-liquidity-declaration-unavailable");
+  assert.equal(replayTier([huge.record], { expandedLiquidityV2: null }).events[0].reasonCode,
+    "work-amo-v5-raw-list-authorization-invalid");
+  assert.equal(replayTier([huge.record], { expandedLiquidity: null }).events[0].valid, true);
+  // A declaration that does not cover this block stops the replay. Dropping it
+  // would seal the block without the tier.
+  for (const context of [{ ...tierPins, recordSha256: hash("0") }, { ...tierPins, firstEligibleBlockOffset: 145 },
+    { ...tierPins, model: "work-amo-expanded-liquidity-v1" }, fixturePins, {}]) {
+    assert.throws(() => replayTier([huge.record], { expandedLiquidityV2: context }),
+      /work-amo-expanded-liquidity-v2-context-invalid/u);
   }
 }
 

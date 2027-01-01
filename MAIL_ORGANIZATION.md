@@ -721,6 +721,10 @@ Behavior:
 - Confirmed txs move into Sent.
 - Confirmed sent mail is also reconstructed from the connected address transaction history, so Sent and Files survive stale local browser state.
 - Dropped txs remain in Outbox with a restore-to-draft action.
+  Rebuild Draft restores To and CC with the original proofs and WORK per
+  recipient. The payments must agree with the saved total. If the evidence
+  is incomplete or the payments differ, Mail leaves the current draft in
+  place. Older records naming one address can still use their single payment.
 - Dropped txs should not appear in Sent or Files.
 - Pending txs should not appear in Files by default.
 - Pending visibility is best-effort because mempool transactions are gossip. The API can merge local node/proof-indexer mempool state with a pending fallback, but confirmation is the only durable state.
@@ -760,7 +764,7 @@ Drafts, archive, and favorite state can stay serverless at first.
 Drafts:
 
 - Store one draft per wallet address and network at first.
-- Save recipient, CC recipient, subject, proofs, fee rate, message body, attachment, reply parent txid, and update time.
+- Save recipient, CC recipient, subject, proofs, WORK amount, fee rate, message body, attachment, reply parent txid, and update time.
 - Keep drafts in `localStorage`; they are not written on-chain.
 - Clear the draft after successful broadcast or explicit discard.
 - Key drafts by `network + address`.
@@ -798,6 +802,7 @@ Contacts:
 
 - Store contacts locally in `localStorage`.
 - A contact can be a ProofOfWork address or a confirmed `user@proofofwork.me` ID resolved to its receive address.
+- An address typed in capital letters is kept in small letters. Two stored entries of one address in both spellings become one when the list is read: the newer one stays, and keeps the older one's name if it has none of its own.
 - Pending IDs should not be saved as routable contacts.
 - Confirmed registry rows can expose an `Add Contact` action next to `View TX`.
 - Compose should offer saved contacts as suggestions.
@@ -807,6 +812,8 @@ Multi-recipient mail:
 
 - Compose accepts addresses, confirmed ProofOfWork IDs, and saved Contacts separated by commas, semicolons, or new lines.
 - The To field and CC field both resolve through the same confirmed-ID/address logic.
+- Proofs each takes a positive whole number. Unfinished text stays editable
+  in the local draft. Send requires valid amounts for the recipients.
 - Each resolved recipient gets a normal ProofOfWork payment output before the first `pwm1:` OP_RETURN output.
 - The OP_RETURN payload is written once per transaction, so all recipients share the same txid and thread root.
 - The reader derives recipients from payment outputs, not OP_RETURN data.
@@ -833,6 +840,10 @@ WORK attachment admission:
   Mail uses one `mailbatch1` attachment and one 546-proof registry payment for its full
   ordered recipient vector. An unavailable or active-but-unready Mail batch gate never
   falls back to legacy fees; verified inactive status permits legacy attachments.
+- A WORK amount the sender typed stays in the letter and in its saved draft,
+  also one that cannot be read or cannot be sent right now. Its field stays
+  visible and Send stays closed until the amount can go out or the sender sets
+  it to 0 or empties it. The composer never drops it by itself.
 - A positive WORK attachment fails closed while wallet authority or protocol
   admission is loading, unavailable, stale, paused, or inconsistent. The Send
   control stays disabled and the composer renders a visible status explaining

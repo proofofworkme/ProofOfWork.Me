@@ -1,5 +1,7 @@
+import { saleEndState } from "../../shared/protocol/saleEnd.mjs";
 import { WORK_BATCH_TOKEN_ID } from "../../shared/protocol/workBatch.mjs";
 import { workAmoBookFace } from "../../shared/protocol/workAmoBookFace.mjs";
+import { WORK_AMO_BUY_BACK_BOOKS } from "../../shared/protocol/workAmoBuyBack.mjs";
 
 // The browse snapshot orders "oldest" by block time, which may move backward
 // between blocks. Read this much past the first buyable listing, then rank by
@@ -22,13 +24,20 @@ function position(value) {
   return Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
-/** A listing the buy-back address could buy now, or null. Display evidence only. */
+/** A listing can name the one buyer it is for. A buy from any other address is refused. */
+function reservedForAnother(listing, face) {
+  const { buyerAddress } = listing.saleAuthorization;
+  return Boolean(buyerAddress) && buyerAddress !== WORK_AMO_BUY_BACK_BOOKS.find((book) => book.unitFaceProofs === face).address;
+}
+
+/** A listing the book's buy-back address could buy now, or null. Display evidence only. */
 export function buyBackCandidate(item, face) {
   if (!item || item.tokenId !== WORK_BATCH_TOKEN_ID || item.valid !== true || item.confirmed !== true ||
       item.sealConfirmed !== true || item.unspent !== true || item.dropped === true ||
       item.closedConfirmed === true || item.closeTxid || item.closedTxid ||
       !TXID.test(item.listingId ?? "") || typeof item.sellerAddress !== "string" || !item.sellerAddress ||
-      workAmoBookFace(item) !== face) return null;
+      workAmoBookFace(item) !== face || reservedForAnother(item, face) ||
+      saleEndState(item.saleAuthorization.expiresAt) !== "open") return null;
   const terms = item.frozenTerms;
   const amountSubatoms = positiveInteger(terms?.unitAmountSubatoms);
   const priceSats = positiveInteger(terms?.unitPriceSats);

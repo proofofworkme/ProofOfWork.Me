@@ -4,6 +4,7 @@ import ts from "typescript";
 import { parseDnsSubdomainName } from "../src/shared/protocol/dnsSubdomains.mjs";
 import { readDnsSubdomainPageLinkSnapshot } from "../src/features/pages/dnsSubdomainPageLinkClient.mjs";
 import { dnsChildPageSnapshot } from "../tests/fixtures/dnsChildPageSnapshot.mjs";
+import { addressesInSmallLetters } from "../src/shared/bitcoin/typedAddress.mjs";
 const transpile = (source) => ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText;
 const source = await readFile("src/shared/api/surfaceReadState.ts", "utf8");
 const { completeRegistryCounts, assertCompleteTokenDirectory, assertCompleteIdReservations, walletReservationsReady, listingDisplayProjectionFingerprint } = await import(`data:text/javascript;base64,${Buffer.from(transpile(source)).toString("base64")}`);
@@ -564,7 +565,7 @@ for (const fence of ["network", "workspace", "clear", "empty-target", "cleanup"]
       return { record };
     },
   });
-  const resolveRecipientInput = appFunction("resolveRecipientInput", { normalizePowId, isValidBitcoinAddress: () => false, networkLabel: value => value });
+  const resolveRecipientInput = appFunction("resolveRecipientInput", { addressesInSmallLetters, normalizePowId, isValidBitcoinAddress: () => false, networkLabel: value => value });
   const resolvePagesIdentity = appFunction("resolvePagesIdentity", { network: "livenet", registryAddressForNetwork: () => "registry", fetchIdRecordState });
   const h = desktopReadHarness();
   Object.assign(h.bindings, { fetchIdRecordState, resolveRecipientInput });

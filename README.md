@@ -109,7 +109,7 @@ Production app roles:
 - `permission.proofofwork.me` manages confirmed wallet-bound agent grants and their replacement/revocation history, also at Computer `/?folder=permission`. Human grant writes use local UniSat review with a mainnet P2PKH wallet and verified output-committing signatures. New grants record a chosen agent fee rate using the shared presets/custom control; older absolute-cap grants retain their original rules. Autonomous signing stays closed until its protected bridge is verified. See [PERMISSION.md](PERMISSION.md).
 - `amo.proofofwork.me` is the canonical Autonomous Money Organization surface. Governed WORK units plus ID, DNS, credit, POWB, and INCB sale-ticket markets share this app.
 - `marketplace.proofofwork.me` is a retained URI-preserving compatibility route to AMO.
-- `liquidity.proofofwork.me` is the read-only WORK buy-back view: the 25,000-proof and 250,000-proof buy-back addresses, how far each confirmed balance covers its next listing, the next listing chosen by earliest listing block then highest buyer arb, and the WORK, ID and DNS registry addresses. It connects no wallet and has no Computer workspace. See [MARKETPLACE.md](MARKETPLACE.md#work-buy-back).
+- `liquidity.proofofwork.me` is the read-only WORK buy-back view: the 25,000-proof, 250,000-proof and 2,500,000-proof buy-back addresses, how far each confirmed balance covers its next listing, the next listing chosen by earliest listing block then highest buyer arb, and the WORK, ID and DNS registry addresses. It connects no wallet and has no Computer workspace. See [MARKETPLACE.md](MARKETPLACE.md#work-buy-back).
 - `credit.proofofwork.me` is the standalone mainnet credit creation and mint app.
 - `token.proofofwork.me` and `tokens.proofofwork.me` redirect permanently to `https://credit.proofofwork.me/`.
 - `wallet.proofofwork.me` is the standalone credit wallet for confirmed balances, transfers, listings, delistings, and sale history touching the connected address.
@@ -387,6 +387,18 @@ or creating document-level horizontal overflow. Components contain their own
 long values with tabular figures, local overflow, and explicit copy/reveal
 behavior where needed. Display formatting never changes the canonical integer
 or decimal-string value used by protocol and read-model code.
+
+An address that starts with `bc1`, or `tb1` on a test network, is also valid in
+all capital letters, and many QR codes use them. Records name an address by its
+exact text, and wallets and the chain use small letters, so credits or an ID
+sent to the capitals would belong to nobody. Every form that pays an address,
+saves it as a contact or writes it into a record therefore turns a complete one
+into small letters as it is typed or pasted, and an ID that stores one is paid at
+the small letters.
+Searches ignore letter size. Everything else stays as typed. A purchase still
+repeats the receive address its listing locked, letter for letter. The API, the
+indexer and records already on chain keep their own rules. The code is in
+`src/shared/bitcoin/typedAddress.mjs`.
 
 Account counts and empty states require a connected account and a verified
 read. A disconnected or unread mailbox, ID collection, or credit balance is
@@ -753,14 +765,14 @@ Current production behavior:
 - A generic credit mint is valid only when its confirmed definition precedes the mint in canonical block/transaction order. Generic `pwt1:create` and `pwt1:mint` events cannot create or issue reserved POWB/INCB assets; only their matching confirmed bond projections can issue them.
 - Legacy whole-credit transfers use `pwt1:send:<token-create-txid>:<amount>:<recipient-address>` and remain replayable exactly as signed. Historical atomic WORK transfers use `pwt1:send2:<canonical-work-token-id>:<amount-atoms>:<recipient-address>`, where one WORK is 100,000,000 atoms. After the approved V8 WORK Precision Protocol V2 declaration confirms in block `D` and activates at `D+1`, new WORK transfers use `pwt1:send3:<canonical-work-token-id>:<amount-subatoms>:<recipient-address>`, where one WORK is 10,000,000,000,000,000 subatoms. The earlier V7 proposal never activated. Other credits continue to use `send`. Every form requires the normal 546-proof registry mutation payment; confirmed transfers debit the first input address and credit the recipient address, while pending transfers are visibility only. Multiple same-era WORK transfers may use separate qualifying registry outputs or one singular exact `546 * transferCount` aggregate output before every transfer; the aggregate shape permits only those WORK `pwt1:` records and earlier `pwm1:` mail-envelope records.
 - Spendable-WORK message senders can combine the era-valid canonical WORK transfer with ProofOfWork mail in one transaction. Mail recipients remain the normal payment outputs before the first `pwm1:` output. The WORK registry mutation payment is placed after the mail `pwm1:` outputs and before the `pwt1:` transfer outputs so mail delivery and WORK transfer parsing stay separate while sharing one txid. `send2` remains valid replay before the Q16 activation boundary; legacy `send3` is required afterward. The separately gated [Mail batch extension](WORK_MAIL_BATCH_SENDS.md) adds `mailbatch1` for 1–256 ordinary Mail recipients with one 546-proof registry payment per transaction.
-- WORK attachments to normal messages are exposed to every connected mainnet sender whose authoritative wallet-scoped state proves positive spendable WORK after active listing reservations, pending outgoing transfers, and uncovered pending sales. Infinity Bonds remain a V1 allowlisted sender feature for `1447TsdXtFSnVrWawSamyyQKPDNW4ALtBT`, `1BPVvi1GK4QkfqFMU4jHGjsQjyGwjJJJ7x`, and `1F1p9UEHuH5KTFR7Zsx93Khdrqhj6t5nFv`. Inception Bonds expose WORK attachment to every connected mainnet address whose authoritative wallet-scoped state proves a positive confirmed WORK balance. The pre-sign check fails closed and subtracts active listing reservations, pending outgoing transfers, and uncovered pending sales; pending incoming WORK does not qualify until confirmation. A holder with no currently spendable WORK can still create a proof-only Inception Bond.
+- WORK attachments to normal messages are exposed to every connected mainnet sender whose authoritative wallet-scoped state proves positive spendable WORK after active listing reservations, pending outgoing transfers, and uncovered pending sales. Infinity Bonds remain a V1 allowlisted sender feature for `1447TsdXtFSnVrWawSamyyQKPDNW4ALtBT`, `1BPVvi1GK4QkfqFMU4jHGjsQjyGwjJJJ7x`, and `1F1p9UEHuH5KTFR7Zsx93Khdrqhj6t5nFv`. Inception Bonds expose WORK attachment to every connected mainnet address whose authoritative wallet-scoped state proves a positive confirmed WORK balance. The pre-sign check fails closed and subtracts active listing reservations, pending outgoing transfers, and uncovered pending sales; pending incoming WORK does not qualify until confirmation. A holder with no currently spendable WORK can still create a proof-only Inception Bond. Once a WORK amount is entered, the bond form reads the WORK transfer state itself and says why Create bond is still locked. An amount or a balance it cannot read locks it too, and the typed amount stays in its field, so a bond is not signed without the WORK that was typed. A letter follows the same rule, and its saved draft keeps the amount too, also one that cannot be read.
 - AMO credit and bond browsing uses a complete, versioned market snapshot verified in the background. The summary renders independently from the requested listing page and optional USD quote. Server-side search, sorting, filters and counts cover the complete snapshot; the browser fetches only the requested page. Results carry their last-verified time and never authorize a transaction. DNS and Boost keep their existing read contracts. Unavailable reads offer retry or retain qualified prior data.
   Summary and listing observations match by canonical block height/hash, not
   their independent generation timestamps. Listing pages still share one
   timestamp, snapshot, content digests, and complete Core evidence. The
   `display-v2` listing transport omits internal record envelopes while keeping
   exact amounts, frozen terms, authorizations, and retrievable full evidence.
-- The DNS tab inside AMO is the shared market surface for `.pow` names using `pwdns1:list5`, `pwdns1:seal5`, `pwdns1:delist5`, and `pwdns1:buy5` with `pwdns-sale-v1` sale-ticket authorizations. The Credit tab is the shared market surface for non-bond credit trades, including governed WORK units. The Bonds tab is the shared market surface for POWB and INCB sale-ticket trades, with sub-tabs for Inception and Infinity. The Boost tab is the shared read surface for active `pwb1:list5` Boost sale tickets created from the public Boost app or from the original Mail item. Credit `list5` events reserve seller balance and create a seller-controlled sale-ticket output, `seal5` publishes the seller's `SIGHASH_SINGLE|ANYONECANPAY` ticket signature without spending that output, `delist5` spends the ticket to cancel, and `buy5` spends the ticket while paying the seller plus the credit registry mutation fee. POWB and INCB hard-price listings keep signed `pwt-sale-v1` terms: the seller chooses any positive whole bond quantity and exact total proof price, and confirmation freezes those terms without a governed face, derived amount, or later repricing. The on-chain POWB/INCB hard-price declaration source is `server/bond-hard-price-declaration.mjs`; `npm run build:bond-hard-price-declaration` emits its exact `pwm1:m:` commitment and `npm run prepare:bond-hard-price-declaration` emits the local-wallet signing draft with authority and post-confirmation pin fields. Mail recipients, self-send outputs, attached WORK, additional payments, and miner fees can signal value but are not declaration evidence. Historical non-WORK and whole-credit tickets keep signed `pwt-sale-v1` terms, and historical fractional WORK tickets keep their earlier immutable terms. Pre-V6 governed WORK actions use `pwt-sale-v5`: a listing commits only `$20`, `$50`, or `$100`, while canonical position, the preceding USD quote, and network value immediately before confirmation derive and freeze the exact WORK atoms and proof price. V6 commits only 20,000, 50,000, or 100,000 proofs and derives exact Q8 WORK atoms from network value immediately before confirmation, with no USD consensus input. The unactivated V7 proposal would have preserved those faces at Q16; it remains historical only. The original V8 declaration admits the 25,000-proof face under `pwt-sale-v8` and derives exact Q16 `unitAmountSubatoms`. The separately gated 250,000-proof WORK book adds a 5,460-sat liquidity fee at List. See [expanded WORK liquidity](MARKETPLACE.md#expanded-work-liquidity) for its activation, ticket and fee rules. At V8 activation every active or sealing pre-V8 WORK listing becomes a non-actionable relic, its reservation is released, and legacy seal, buy, and delist actions are unavailable. Only a confirmed V8 listing can later seal or purchase against frozen terms without repricing. The `list5`/`seal5`/`buy5`/`delist5` envelopes and sale-ticket anchoring remain compatible for V8.
+- The DNS tab inside AMO is the shared market surface for `.pow` names using `pwdns1:list5`, `pwdns1:seal5`, `pwdns1:delist5`, and `pwdns1:buy5` with `pwdns-sale-v1` sale-ticket authorizations. The Credit tab is the shared market surface for non-bond credit trades, including governed WORK units. The Bonds tab is the shared market surface for POWB and INCB sale-ticket trades, with sub-tabs for Inception and Infinity. The Boost tab is the shared read surface for active `pwb1:list5` Boost sale tickets created from the public Boost app or from the original Mail item. Credit `list5` events reserve seller balance and create a seller-controlled sale-ticket output, `seal5` publishes the seller's `SIGHASH_SINGLE|ANYONECANPAY` ticket signature without spending that output, `delist5` spends the ticket to cancel, and `buy5` spends the ticket while paying the seller plus the credit registry mutation fee. POWB and INCB hard-price listings keep signed `pwt-sale-v1` terms: the seller chooses any positive whole bond quantity and exact total proof price, and confirmation freezes those terms without a governed face, derived amount, or later repricing. The on-chain POWB/INCB hard-price declaration source is `server/bond-hard-price-declaration.mjs`; `npm run build:bond-hard-price-declaration` emits its exact `pwm1:m:` commitment and `npm run prepare:bond-hard-price-declaration` emits the local-wallet signing draft with authority and post-confirmation pin fields. Mail recipients, self-send outputs, attached WORK, additional payments, and miner fees can signal value but are not declaration evidence. Historical non-WORK and whole-credit tickets keep signed `pwt-sale-v1` terms, and historical fractional WORK tickets keep their earlier immutable terms. Pre-V6 governed WORK actions use `pwt-sale-v5`: a listing commits only `$20`, `$50`, or `$100`, while canonical position, the preceding USD quote, and network value immediately before confirmation derive and freeze the exact WORK atoms and proof price. V6 commits only 20,000, 50,000, or 100,000 proofs and derives exact Q8 WORK atoms from network value immediately before confirmation, with no USD consensus input. The unactivated V7 proposal would have preserved those faces at Q16; it remains historical only. The original V8 declaration admits the 25,000-proof face under `pwt-sale-v8` and derives exact Q16 `unitAmountSubatoms`. The separately gated 250,000-proof WORK book adds a 5,460-sat liquidity fee at List. The separately gated 2,500,000-proof book adds two, of 54,600 and 5,460 sats. See [expanded WORK liquidity](MARKETPLACE.md#expanded-work-liquidity) for its activation, ticket and fee rules. At V8 activation every active or sealing pre-V8 WORK listing becomes a non-actionable relic, its reservation is released, and legacy seal, buy, and delist actions are unavailable. Only a confirmed V8 listing can later seal or purchase against frozen terms without repricing. The `list5`/`seal5`/`buy5`/`delist5` envelopes and sale-ticket anchoring remain compatible for V8.
 - Credit active listings are spend-state aware. A sale-ticket outpoint spend closes the listing; production Core-backed spend checks keep Wallet and AMO aligned while summaries warm. If the spend is a valid `pwt1:buy5`, the sale appears in credit sales, credit market logs, Growth, and summary endpoints after refresh.
 - Infinity Bonds use the canonical `pwm1:m:powb` message memo. Each confirmed recipient payment mints the same number of POWB to that recipient address. POWB is a reserved, uncapped synthetic credit backed by confirmed bond proofs and registered through `infinity@proofofwork.me`; `infinity.proofofwork.me` exposes `/api/v1/infinity-summary`, the bond composer, POWB balances, and the POWB sale-ticket market. POWB supply has no maximum and can trend to infinity.
 - POWB floor accounting is confirmed bond network value divided by confirmed POWB supply. Bond network value includes confirmed bond proof payments, POWB seller sale volume, POWB transfer fees, and POWB marketplace mutation fees. POWB sale volume and mutation fees also contribute to the broader ProofOfWork Computer/WORK network floor alongside the rest of confirmed marketplace flow.
@@ -809,9 +821,10 @@ Current production behavior:
   mempool transactions remains bounded best-effort visibility and cannot
   indefinitely pause confirmed V8 state. From
   activation, current transfers
-  require `pwt1:send3`; new governed listings require `pwt-sale-v8` and the
-  sole `unitFaceProofs=25000`. For Q8 network value `N` immediately before the
-  listing, `F=25000`, `S=21000000`, `A=10000000000000000`, and `Q=100000000`,
+  require `pwt1:send3`; new governed listings require `pwt-sale-v8` and
+  `unitFaceProofs=25000`, or a larger face that its own confirmed declaration
+  has opened. For Q8 network value `N` immediately before the
+  listing, `F=unitFaceProofs`, `S=21000000`, `A=10000000000000000`, and `Q=100000000`,
   exact terms are `unitPriceSats=F`,
   `unitAmountSubatoms=floor(F*S*A*Q/N)`, and
   `unitMinimumPriceSats=ceil(unitAmountSubatoms*N/(S*A*Q))`. Multiplication
@@ -1594,6 +1607,18 @@ Important implementation points:
 - ID refund log: `ID_REFUNDS.md`.
 - AMO protocol notes: `MARKETPLACE.md` (retained historical filename).
 
+### Whole amounts in payment forms
+
+Enter the credit supply, units per mint, proof price per mint, bond proofs,
+Mail proofs per recipient and proof signals as digits. For example, enter
+`1000` for one thousand. The forms require exact whole amounts within the
+safe integer range. WORK keeps its own decimal precision.
+
+Boost shows the miner fee rate for a listing and for a direct transfer.
+The form holds the selected terms through the wallet prompt. A change of
+wallet or network requires a fresh review. The sale ticket, registry
+payments and ownership records keep their existing formats.
+
 ### Custom miner fee precision
 
 Every miner fee-rate field, including listing, seal, and mint/transfer UTXO
@@ -1601,14 +1626,17 @@ preparation, accepts up to eight decimal places in sat/vB (for example, `0.35`,
 `0.45`, or `0.12345678`). The existing 0.1 sat/vB input minimum and presets
 remain unchanged. Transaction preparation preserves the selected rate and
 rounds the calculated total miner fee upward to whole proofs; precision beyond
-eight decimal places is rejected rather than silently rounded.
+eight decimal places is rejected rather than silently rounded. Every comma
+counts as a point in these fields, typed or pasted: `1,5` is 1.5, and `1,000`
+is 1. Text that is then still no plain number stays in the field and is refused.
 The accepted decimal rate is converted to an integer Q8 value before fee
 multiplication and ceiling division. Computer, Boost, chained mint budgets and
 UTXO split previews use the same calculation; for 275 vB at 0.28 sat/vB the
 estimated fee is exactly 77 proofs. Draft rates beyond eight decimal places or
 estimates outside the safe whole-proof range display an unavailable preview and
-cannot prepare a transaction. Existing empty/nonpositive input defaults remain
-unchanged.
+cannot prepare a transaction. An empty rate, or one below the minimum, is
+refused before anything is signed. A UTXO split preview counts an empty or
+unreadable rate as 1 until then.
 
 Audit 30 adds `npm run check:audit30-first-batch` for independent rational fee
 and unsigned preparation fixtures, exact relocation/namespace reporting,

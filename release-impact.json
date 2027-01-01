@@ -1,15 +1,43 @@
 {
   "format": "pow-upgrade-impact-v1",
-  "upgrade": "transaction-records-and-batch-payments",
-  "liveCheck": "scripts/check-wallet-reservations-live.mjs",
+  "upgrade": "work-amo-2500000-tier",
+  "liveCheck": "scripts/check-amo-liquidity-live.mjs",
   "ciTests": [
+    "server/work-amo-liquidity-tiers.test.mjs",
+    "scripts/check-work-amo-tier-lifecycle.test.mjs",
+    "scripts/check-work-amo-checks.test.mjs",
+    "server/work-amo-v8-metadata-readiness.test.mjs",
+    "server/amo-browse-snapshot.test.mjs",
+    "scripts/check-marketplace-read-budget.test.mjs",
+    "scripts/check-transition-read-cost.test.mjs",
+    "src/features/marketplace/marketplaceBrowse.test.mjs",
+    "src/features/liquidity/liquidityRanking.test.mjs",
+    "src/shared/bitcoin/typedAddress.test.mjs",
+    "src/shared/protocol/saleEnd.test.mjs",
+    "server/search-projection.test.mjs",
+    "scripts/build-work-amo-expanded-liquidity-declaration.test.mjs",
+    "scripts/check-amo-liquidity-live.test.mjs",
+    "scripts/check-liquidity-surface-live.test.mjs",
+    "scripts/check-current-growth.test.mjs",
+    "scripts/check-work-batch-growth.test.mjs",
+    "server/work-wallet-capacity.test.mjs",
+    "scripts/check-permission-wallet-commitment.test.mjs",
+    "server/permission-verification-store.test.mjs",
+    "scripts/check-jobs-work-capacity.test.mjs",
+    "scripts/check-boost-tip-work-capacity.test.mjs",
+    "scripts/check-code-client.test.mjs",
+    "scripts/check-pay-client.test.mjs",
+    "scripts/check-amo-id-ownership.test.mjs",
+    "scripts/check-amo-sale-terms.test.mjs",
+    "scripts/check-fee-capacity-regression.test.mjs",
+    "scripts/check-seo-metadata.test.mjs",
+    "scripts/check-upgrade-impact.test.mjs",
     "server/db/work-mail-batch-reader.test.mjs",
     "server/db/work-transfer-projection-store.test.mjs",
     "server/mail-article-projection.test.mjs",
     "scripts/check-activity-fee-factor.test.mjs",
     "scripts/check-credit-balance-step.test.mjs",
     "scripts/check-transaction-records.test.mjs",
-    "scripts/check-upgrade-impact.test.mjs",
     "server/notification-history.test.mjs",
     "server/notification-boost-history.test.mjs",
     "server/notification-dns-authority.test.mjs"
@@ -17,107 +45,208 @@
   "reviews": [
     {
       "targets": [
-        "accounting",
-        "activity",
-        "api",
-        "backfill-reorg",
-        "boost",
-        "browser",
-        "code",
-        "dns",
-        "files",
-        "growth",
-        "id",
-        "inception",
-        "indexer",
-        "infinity",
-        "jobs",
-        "mail",
         "marketplace",
-        "notifications",
-        "pay",
-        "publish",
-        "search",
-        "token",
-        "wallet",
-        "work"
+        "computer",
+        "desktop",
+        "nft"
       ],
       "disposition": "affected",
-      "reason": "The indexer stores one event for each governed record at its replay position. Confirmed rows preserve raw evidence and commitments. Eight full WORK batches keep all 2,056 replay records in their original order and retain all 16 traces. ID and DNS readers use the matching transaction and historical owner. Credit, Mail, file and bond payments reconcile with replay once, including earlier rows. Confirmation replaces pending observations and retires refused provisional definitions. Search and Log retain event identity. Code, Pay and Jobs share a block replay. Growth reads each Boost payment output once. A WORK batch keeps its full family proof and can reuse a successful check only while all input versions and the checking code agree. Summary previews omit repeated Mail recipient vectors. Detail readers recover the full envelope. Boost feeds and notifications across Computer, Publish and standalone Boost verify each payment against the outputs preceding that record. Full lists remain readable alongside transaction ranges. Both readers require the same complete history. The notification reader checks related history for events with a matching participant or possible reference. Each candidate still requires the same proof. Notification queries keep their statement deadline and disable just-in-time compilation within the read transaction. Install all nineteen runtime files together and restart the gateway, worker and both API processes. Compare the preflight checks before rollback. Check for both partitioned Boost payments and short WORK Mail replays. If either may have been stored, keep the new readers and repair forward. The previous indexer cannot store the next short replay.",
+      "reason": "Standalone AMO and the Computer marketplace browse a third WORK book at the existing endpoint. Signed face and frozen terms decide which book a listing is in; counts, continuation, exact lookup and the visible page follow the selected face. The third tab reads \"Not available yet\" until the API reports the 2,500,000 book, and its List form stays closed until that tier's own declaration, index, schema and switch agree. The 25,000 and 250,000 books keep their requests, rows and signing. The 250,000 List form now also names the fee address and adds up every output, and its book says \"Checked when a listing is signed\" where the browse copy used to say \"Temporarily unavailable\". The site now buys an ID only for the connected wallet. When a listing is reserved for another buyer, the form names that buyer instead of leaving Buy grey without a reason. For an ID, a .pow name or a credit, a listing with an end closes to buyers a day before it. The ID and .pow books and forms say so; in the credit and bond books Buy says so when it is pressed. The review shows the end, and the last check before the signature repeats the rule. In that last day the seller can still delist, but not seal. A sale price is a whole number of at least 1 proof and is never rounded. Desktop and NFT use the shared Computer build.",
       "evidence": [
-        "scripts/backfill-proof-indexer.mjs",
-        "scripts/check-activity-fee-factor.test.mjs",
-        "scripts/check-boost-growth.mjs",
-        "scripts/check-boost-regressions.mjs",
-        "scripts/check-code-log-coverage.test.mjs",
-        "scripts/check-credit-balance-step.test.mjs",
-        "scripts/check-incb-components-forward.test.mjs",
-        "scripts/check-incb-h-minus-one.test.mjs",
-        "scripts/check-index-recovery-behavior.mjs",
-        "scripts/check-live-data-contract.mjs",
-        "scripts/check-pending-base-worker.test.mjs",
-        "scripts/check-pending-discovery-worker.test.mjs",
-        "scripts/check-transaction-records.test.mjs",
-        "scripts/check-work-batch-summary-projection.test.mjs",
-        "scripts/run-proof-indexer-worker.mjs",
-        "server/boost-growth.mjs",
-        "server/boost-projection.mjs",
-        "server/browser-growth.test.mjs",
-        "server/db/canonical-mint-payment.test.mjs",
-        "server/db/canonical-transfer-fee.test.mjs",
-        "server/db/expanded-batch-parent.mjs",
-        "server/db/proof-index-reader.mjs",
-        "server/db/shared-batch-evidence.test.mjs",
-        "server/db/work-batch-reader.mjs",
-        "server/db/work-batch-reader.test.mjs",
-        "server/db/work-mail-batch-reader.mjs",
-        "server/db/work-mail-batch-reader.test.mjs",
-        "server/db/work-transfer-projection-store.mjs",
-        "server/db/work-transfer-projection-store.test.mjs",
-        "server/dns-subdomain-discovery.test.mjs",
-        "server/dns-subdomain-page-links.test.mjs",
-        "server/event-history-pages.test.mjs",
-        "server/incb-replay-components.mjs",
-        "server/mail-article-projection.test.mjs",
-        "server/notification-boost-history.test.mjs",
-        "server/notification-dns-authority.mjs",
-        "server/notification-dns-authority.test.mjs",
-        "server/notification-history.test.mjs",
-        "server/notification-id-scope.test.mjs",
-        "server/notification-query.mjs",
-        "server/powcat-index.mjs",
-        "server/powcat-index.test.mjs",
-        "server/proof-api.mjs",
-        "server/proof-index-event-relations.mjs",
-        "server/publish-linked.test.mjs",
-        "server/pwid-rejection-projection.mjs",
-        "server/pwid-rejection-projection.test.mjs",
-        "server/work-amo-v5-raw.mjs",
-        "server/work-amo-v5.mjs",
-        "server/work-mail-batch-transaction.mjs"
+        "src/App.tsx",
+        "src/features/marketplace/marketplaceBrowse.test.mjs",
+        "server/amo-browse-snapshot.test.mjs",
+        "scripts/check-marketplace-read-budget.test.mjs",
+        "scripts/check-ui-contract.mjs",
+        "tests/browser/amo-browse.spec.mjs",
+        "tests/browser/mail-compose.spec.mjs",
+        "src/shared/protocol/saleEnd.test.mjs",
+        "scripts/check-amo-sale-terms.test.mjs"
       ]
     },
     {
       "targets": [
-        "compatibility",
-        "computer",
-        "desktop",
-        "landing",
-        "liquidity",
-        "local-signing",
-        "nft",
-        "pages",
+        "wallet",
         "permission",
-        "wire"
+        "local-signing"
+      ],
+      "disposition": "affected",
+      "reason": "A 2,500,000 List is reviewed as five separate amounts before the wallet opens: 546 to the WORK registry, 54,600 and 5,460 to the two named liquidity addresses, the 546 sale ticket at output 2, and the miner fee. Seal keeps its two reviews and pays 546. The local Permission signer has a separate switch for each larger size, accepts the signed face only with both exact fee outputs in the tier's order, and refuses a missing, changed, swapped, duplicated or misdirected one. A buyer lock, a recipient and a permitted recipient typed in capital letters are reviewed and signed in small letters. Every miner fee field is one shared text field that reads a decimal comma as a point, so 1,5 is 1.5, typed or pasted. An empty rate, one below 0.1 and any other text are refused before anything is signed. The fee calculation stays the same. Keys stay local. A 25,000 or 250,000 List builds the same transaction as before.",
+      "evidence": [
+        "src/App.tsx",
+        "scripts/check-h19-work-capacity-client.mjs",
+        "scripts/check-permission-wallet-commitment.test.mjs",
+        "server/permission-verification-store.test.mjs",
+        "tests/browser/mail-compose.spec.mjs",
+        "scripts/check-work-amo-checks.test.mjs",
+        "src/shared/bitcoin/typedAddress.test.mjs",
+        "tests/browser/permission-ui.spec.mjs",
+        "src/shared/components/FeeRateControl.tsx",
+        "tests/browser/social-fees.spec.mjs",
+        "scripts/check-fee-capacity-regression.test.mjs"
+      ]
+    },
+    {
+      "targets": [
+        "liquidity"
+      ],
+      "disposition": "affected",
+      "reason": "Liquidity shows a third buy-back row: 15uuUe7ZUgHKxEKp2KSXTkSGJr6yoGNvhs buys the 2,500,000 book from its 54,600 fee. 1Grr keeps the 250,000 book, now funded by the 5,460 fee of both larger Lists. A book without a sealed listing no longer waits for the WORK floor. It names the block it was read at and says when that is only the last verified read. In every book a listing that is reserved for another buyer, ended or ends within a day is now skipped, because AMO refuses the buy-back address there. The order of the others and the coverage rule are unchanged, and the page never signs.",
+      "evidence": [
+        "src/shared/protocol/workAmoBuyBack.mjs",
+        "src/features/liquidity/liquidityRanking.test.mjs",
+        "tests/browser/liquidity.spec.mjs",
+        "scripts/check-liquidity-surface-live.test.mjs"
+      ]
+    },
+    {
+      "targets": [
+        "wire",
+        "work",
+        "indexer",
+        "api",
+        "backfill-reorg"
+      ],
+      "disposition": "affected",
+      "reason": "The face opens under its own declaration, beside the live 250,000 one, whose record, pins, stored key and settings keep their exact bytes. Sealed blocks carry the new pins only from the first eligible block, so earlier blocks replay to the same commitments. A List needs exactly one output for each fee and exactly 546 to the registry. Pins that cannot be read or verified at the first eligible block stop the indexer for a retry instead of sealing without the tier. The API and broadcast admit a List only when declaration, index, schema, replay and switch agree at the current tip. A broadcast waits only for its own size and does not depend on a visitor's read, so one slow read of the new declaration holds up no List of the other two. The previous runtime refuses the three-face database check, so the check is widened only after the API, the worker and the summary builder run the new code. The node tools prove that first, and also that visitors can reach the API, before any step that opens the tier further. The installer checks that the running files include the earlier changes through PR 204. Replay retains the position of each record and the envelopes and payment ranges of earlier WORK batches. Larger List decisions and estimates require pending evidence that is still current when the API finishes its checks. Confirmed replay is independent.",
+      "evidence": [
+        "server/work-amo-expanded-liquidity-v2.mjs",
+        "server/work-amo-v5-raw.mjs",
+        "server/work-amo-v8.mjs",
+        "server/work-amo-liquidity-tiers.test.mjs",
+        "scripts/check-work-amo-v5.mjs",
+        "scripts/check-work-amo-checks.test.mjs",
+        "scripts/check-work-amo-tier-lifecycle.test.mjs",
+        "scripts/backfill-proof-indexer.mjs",
+        "server/db/proof-index-reader.mjs",
+        "server/work-amo-v8-metadata-readiness.test.mjs",
+        "scripts/check-index-recovery-behavior.mjs",
+        "scripts/check-work-precision-v2.mjs",
+        "deploy/amo-tier-2500000/check-tools.test.py",
+        "deploy/amo-tier-2500000/runtime-node.py",
+        "scripts/check-transaction-records.test.mjs",
+        "server/db/work-mail-batch-reader.test.mjs",
+        "server/db/work-transfer-projection-store.test.mjs",
+        "scripts/check-api-truth-contract.mjs"
+      ]
+    },
+    {
+      "targets": [
+        "activity",
+        "search",
+        "growth",
+        "accounting"
+      ],
+      "disposition": "affected",
+      "reason": "One confirmed 2,500,000 List adds 60,606 sats of marketplace fees, once, after its own terms are derived: 546, 54,600 and 5,460. The ticket stays principal and seller volume uses the frozen price. Log shows both liquidity payments on the opening event, and Search reads that same canonical record. While they wait, a larger List states its full fees and its Seal 546, as they do once confirmed. Growth keeps its demand assumption of zero larger Lists and names the new size and fee; its generated reports change only in that wording. Batch payment ranges still resolve against the complete transaction. The activity and notification readers keep the original payment identity.",
+      "evidence": [
+        "server/token-listing-lifecycle.mjs",
+        "scripts/check-work-amo-tier-lifecycle.test.mjs",
+        "scripts/check-work-amo-v8-gates.mjs",
+        "server/search-projection.test.mjs",
+        "src/features/growth/currentGrowthModel.mjs",
+        "scripts/check-current-growth.test.mjs",
+        "scripts/check-work-batch-growth.test.mjs",
+        "scripts/check-activity-fee-factor.test.mjs",
+        "server/notification-boost-history.test.mjs",
+        "server/notification-history.test.mjs"
+      ]
+    },
+    {
+      "targets": [
+        "id",
+        "dns",
+        "token",
+        "inception",
+        "infinity",
+        "mail",
+        "boost",
+        "pay",
+        "notifications"
+      ],
+      "disposition": "affected",
+      "reason": "Every form that pays an address or writes one into a record, here and in the Computer, Desktop, AMO, Wallet, Permission and Publish, turns a complete one typed in capital letters into its small letters before it is checked, shown or signed. So do the lookups of Log, Search, Boost and Notifications. Records name an address by its exact text, so credits, an ID or a name sent to the capitals belonged to nobody, and a credit listing locked to them could not be bought. An address that comes from a confirmed ID is used in small letters too, and one saved as a contact in both spellings becomes one contact. A purchase still repeats the receive address its listing locked, letter for letter. The bond form of Inception and Infinity reads the WORK transfer state itself once WORK is attached. Before, the bond could not be created there unless another page had read it. The form now says why the bond is still locked, and an amount or a balance it cannot read no longer creates a bond without the WORK that was typed. Mail follows the same rule: a WORK amount that was typed stays in the letter and in its saved draft until it goes out or the sender sets it to 0, and Send says why it is closed. The miner fee fields of these products follow the rule named under wallet, and a Boost is listed for a whole price of at least 1 proof. Credit supply, mint units and proof price, direct bond proofs, Mail payments and Boost proof signals take whole numbers. Mail restores matching per-recipient payments and WORK to To and CC. Boost holds one set of listing or transfer terms through wallet approval and shows the transfer fee rate. The same controls serve standalone and Computer views. Record formats, registry fees, replay and accounting remain unchanged.",
+      "evidence": [
+        "src/shared/bitcoin/typedAddress.mjs",
+        "src/shared/bitcoin/typedAddress.test.mjs",
+        "src/shared/bitcoin/useAddressField.ts",
+        "src/App.tsx",
+        "tests/browser/mail-compose.spec.mjs",
+        "tests/browser/dns-subdomains.spec.mjs",
+        "tests/browser/boost-social-ui.spec.mjs",
+        "tests/browser/boost-tips.spec.mjs",
+        "tests/browser/pay-ui.spec.mjs",
+        "scripts/check-amo-id-ownership.test.mjs",
+        "src/features/notifications/NotificationsButton.tsx",
+        "src/shared/components/WholeProofInput.tsx",
+        "src/features/boost/BoostRoot.tsx",
+        "scripts/check-h19-work-capacity-client.mjs"
+      ]
+    },
+    {
+      "targets": [
+        "jobs",
+        "code",
+        "pages",
+        "files"
+      ],
+      "disposition": "affected",
+      "reason": "WORK send, tip, payment, repository and job records keep their format and fees. Jobs, Pay and Boost read WORK capacity from the same receipt, whose own bound stays at the smallest face. Jobs, Pay and Boost tips hold back a waiting listing at its own signed size, and confirmed tickets keep their exact frozen quantity. Code spends no WORK; it only keeps the ticket coins of the wallet's listings out of its payments. Files has no field for a wallet address, and Pages has none of its own; both keep their readers and routes. Pages publishes through the Mail form, and Files through its linked file form. The miner fee field of all four is the shared one, which now reads a decimal comma as a point.",
+      "evidence": [
+        "src/shared/work/canonicalWorkCapacity.ts",
+        "server/work-wallet-capacity.test.mjs",
+        "scripts/check-boost-tip-work-capacity.test.mjs",
+        "scripts/check-jobs-work-capacity.test.mjs",
+        "scripts/check-code-client.test.mjs",
+        "scripts/check-pay-client.test.mjs",
+        "tests/browser/code-ui.spec.mjs",
+        "src/features/pages/PagesWorkspace.tsx",
+        "src/features/powcat/PowcatPublisher.tsx",
+        "tests/browser/powcat-files-mail.spec.mjs"
+      ]
+    },
+    {
+      "targets": [
+        "compatibility"
       ],
       "disposition": "compatible",
-      "reason": "Existing standalone products and Computer workspaces keep their routes, copy, transaction formats, local signing and fees. The homepage catalog, launcher, metadata and navigation already expose these products. No new economic action or demand enters the Growth assumptions or generated reports. Existing history remains readable and the index never changes wallet authority.",
+      "reason": "Existing 25,000 and 250,000 listings, seals, buys and delists keep their identity, terms and signatures. Every record keeps its format and fees, and listings that are already on chain keep their meaning for the index. The new end check never stops a delisting.",
       "evidence": [
-        "server/db/log-history-page.test.mjs",
-        "scripts/check-transaction-records.test.mjs",
-        "scripts/check-publish-articles.mjs",
-        "scripts/check-boost-growth.mjs",
-        "src/App.tsx"
+        "scripts/check-work-amo-tier-lifecycle.test.mjs",
+        "server/work-amo-liquidity-tiers.test.mjs"
+      ]
+    },
+    {
+      "targets": [
+        "landing",
+        "browser"
+      ],
+      "disposition": "compatible",
+      "reason": "The homepage, product directory, navigation, titles and Computer launcher already list AMO and Liquidity as products, and neither gains a page or a route. Browser has no field for a wallet address and none for a miner fee, and keeps its readers, routes and signing scopes.",
+      "evidence": [
+        "src/features/landing/LandingApp.tsx",
+        "src/app/appLinks.ts",
+        "src/app/seoMetadata.mjs",
+        "src/App.tsx",
+        "src/features/browser/BrowserWindow.tsx",
+        "scripts/check-seo-metadata.test.mjs",
+        "tests/browser/amo-browse.spec.mjs"
+      ]
+    },
+    {
+      "targets": [
+        "publish"
+      ],
+      "disposition": "affected",
+      "reason": "Publish keeps the entered proof signal in a local draft. Both writers verify a whole amount before preparing the article. The commitment and published page format stay the same. The Transfer and Profile fields of the Publish tools show an address in small letters, as in Boost, and their miner fee field follows the rule named under wallet. The renderer on the UI host runs its own copy of src/app/seoMetadata.mjs, where this release rewords the Liquidity description. It has to be reinstalled after the UI is published, and the release synchronization check refuses until then.",
+      "evidence": [
+        "src/app/seoMetadata.mjs",
+        "scripts/check-seo-metadata.test.mjs",
+        "scripts/check-release-sync.mjs",
+        "deploy/publish-render/package.py",
+        "src/features/boost/BoostRoot.tsx",
+        "src/features/publish/PublishComposer.tsx",
+        "tests/browser/publish-ui.spec.mjs"
       ]
     }
   ]

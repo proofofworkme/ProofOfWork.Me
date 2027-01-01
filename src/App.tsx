@@ -35,10 +35,9 @@ import { assertDnsPageLinkAction, readDnsPageLinkSnapshot } from "./features/pag
 import { buildDnsPageLinkPayload, dnsPageLinkNameError, DNS_PAGE_LINK_SELF_PAYMENT_SATS, normalizeDnsPageLinkName } from "./shared/protocol/dnsPages.mjs";
 import { readActionReceipts, saveActionReceipt, type ActionReceipt } from "./shared/wallet/actionRecovery";
 import { createWalletConnectionController } from "./shared/wallet/walletConnection.mjs";
-import { FEE_RATE_STEP } from "./shared/feeRate";
 import { createInFlightRequestPool } from "./shared/api/inFlightRequestPool";
 import { createVisibleReadLoop, waitForDisplayRead, consumeDisplayRead } from "./shared/api/useVisibleReadLoop";
-import { fetchMarketplaceBrowse, useMarketplaceBrowse, type BrowseCounts, type MarketplaceBrowseResponse } from "./features/marketplace/marketplaceBrowse";
+import { fetchMarketplaceBrowse, useMarketplaceBrowse, workBookServed, type BrowseCounts, type MarketplaceBrowseResponse, type WorkFaceCounts } from "./features/marketplace/marketplaceBrowse";
 import { workAmoBookFace, workAmoBookLookupId, type WorkBookFace } from "./shared/protocol/workAmoBookFace.mjs";
 import { TransactionReview, type MailTransactionReview } from "./shared/components/TransactionReview";
 import { BackupPreview } from "./shared/components/BackupPreview";
@@ -46,8 +45,12 @@ import { applyLocalRestore, isBackupStorageKey, prepareLocalRestore, type Restor
 import { inspectPreparedPayment } from "./shared/wallet/paymentReview";
 import { DnsSubdomains, assertDnsSubdomainAction, readDnsSubdomainSnapshot, type DnsSubdomainDraft } from "./features/dns/DnsSubdomains";
 import { buildDnsSubdomainPayload, DNS_SUBDOMAIN_SELF_PAYMENT_SATS, normalizeDnsSubdomainLabel, parseDnsSubdomainName } from "./shared/protocol/dnsSubdomains.mjs";
-import { assertFeeRatePrecision } from "./walletUtxos";
-import { WORK_AMO_FACE_PROOFS, WORK_AMO_EXPANDED_FACE_PROOFS, WORK_AMO_LIQUIDITY_FEE_ADDRESS, WORK_AMO_LIQUIDITY_FEE_SATS } from "./shared/protocol/workAmoExpandedLiquidity.mjs";
+import { assertUsableFeeRate } from "./shared/feeRate";
+import { addressesInSmallLetters } from "./shared/bitcoin/typedAddress.mjs";
+import { typedAddresses, useAddressField } from "./shared/bitcoin/useAddressField";
+import { WORK_AMO_FACE_PROOFS, workAmoLiquidityTier, type WorkAmoLiquidityTier } from "./shared/protocol/workAmoExpandedLiquidity.mjs";
+import { WORK_AMO_BUY_BACK_BOOKS } from "./shared/protocol/workAmoBuyBack.mjs";
+import { saleEndState } from "./shared/protocol/saleEnd.mjs";
 import { canonicalWorkCapacityAddress, pendingWorkListingReserveForFace, requireCanonicalWorkCapacity, type CanonicalWorkCapacity } from "./shared/work/canonicalWorkCapacity";
 import { assertCompleteTokenDirectory, assertCompleteIdReservations, walletReservationsReady, listingDisplayProjectionFingerprint } from "./shared/api/surfaceReadState";
 import {
@@ -239,8 +242,11 @@ import {
 import {
   FEE_RATE_PRESETS,
   FeeRateControl,
+  FeeRateInput,
 } from "./shared/components/FeeRateControl";
 import { ProgressBar } from "./shared/components/ProgressBar";
+import { WholeProofInput, wholeProofAmount } from "./shared/components/WholeProofInput";
+import { assertSalePrice, salePriceReason, WholePriceInput } from "./shared/components/WholePriceInput";
 import { SocialFooter } from "./shared/components/SocialFooter";
 import {
   explorerAddressUrl,
@@ -598,6 +604,7 @@ type DraftMessage = {
   recipient: string;
   ccRecipient?: string;
   amountSats: number;
+  amountInput?: string;
   workAmount?: string | number;
   feeRate: number;
   subject?: string;
@@ -716,6 +723,7 @@ type SentMessage = MailArticleEvidence & {
   recipients?: MailRecipient[];
   toRecipients?: MailRecipient[];
   ccRecipients?: MailRecipient[];
+  draftPaymentsIncomplete?: boolean;
   amountSats: number;
   feeRate: number;
   subject?: string;
@@ -1276,7 +1284,7 @@ type PowTokenSummaryMetadata = Pick<
   | "unitScale"
 > & {
   browseAssetCounts?: Record<string, BrowseCounts>;
-  browseWorkFaceCounts?: Record<WorkBookFace, BrowseCounts>;
+  browseWorkFaceCounts?: WorkFaceCounts;
   browseBestWorkArb?: { numerator: string; denominator: string } | null;
   browseBondReferences?: Record<string, MarketplaceBrowseBondReference>;
   browseVersion?: string;
@@ -2423,7 +2431,7 @@ type WorkAmoV6Estimate = {
   estimateOnly: true;
   unitAmountAtoms?: string;
   unitAmountSubatoms?: string;
-  unitFaceProofs: 20000 | 25000 | 50000 | 100000 | 250000;
+  unitFaceProofs: 20000 | 50000 | 100000 | WorkBookFace;
   unitMinimumPriceSats: string;
   unitNetworkValueBeforeQ8?: string;
   unitPriceSats: string;
@@ -2558,7 +2566,9 @@ type WorkAmoV6Status = {
 };
 
 type WorkAmoV8Status = {
+  displayOnly?: boolean;
   expandedLiquidity?: { listingWritesEnabled?: boolean };
+  expandedLiquidityV2?: { listingWritesEnabled?: boolean };
   activation?: WorkAmoV6Activation;
   estimates?: Record<string, WorkAmoV6Estimate> | WorkAmoV6Estimate[];
   indexReady?: boolean;
@@ -3884,7 +3894,7 @@ function resolveRecipientInput(
       displayRecipient,
       id,
       isId: true,
-      paymentAddress: confirmedRecord.receiveAddress,
+      paymentAddress: addressesInSmallLetters(confirmedRecord.receiveAddress),
       record: confirmedRecord,
     };
   }
@@ -3969,8 +3979,8 @@ function resolvePowIdOwnerInput(
       displayRecipient,
       id,
       isId: true,
-      ownerAddress: confirmedRecord.ownerAddress,
-      receiveAddress: confirmedRecord.receiveAddress,
+      ownerAddress: addressesInSmallLetters(confirmedRecord.ownerAddress),
+      receiveAddress: addressesInSmallLetters(confirmedRecord.receiveAddress),
       record: confirmedRecord,
     };
   }
@@ -4596,37 +4606,70 @@ function attachedCreditLabel(credits: MailAttachedCredit[] | undefined) {
   return `${formatWorkAmount(totalAtoms)} WORK${recipientText}`;
 }
 
-function attachedCreditDraftAmount(credits: MailAttachedCredit[] | undefined) {
-  const workCredits = (credits ?? []).filter(
-    (credit) =>
-      credit.tokenId === WORK_TOKEN_ID &&
-      normalizeTokenTicker(credit.ticker) === WORK_TOKEN_TICKER &&
-      (workRecordAtoms(
-        credit.amount,
-        credit.amountAtoms,
-        credit.amountSubatoms,
-      ) ?? 0n) > 0n,
+// A sent record has a total. Compose has one payment and one WORK amount per recipient.
+// Only rebuild a record that fits those fields exactly.
+function sentDraftPayments(message: SentMessage, receipt?: ActionReceipt) {
+  if (message.draftPaymentsIncomplete || !Number.isSafeInteger(message.amountSats)) return null;
+  const cc = message.ccRecipients ?? [];
+  let to = message.toRecipients ?? message.recipients?.filter(
+    row => !cc.some(copy => samePaymentAddress(copy.address, row.address)),
   );
-  if (workCredits.length === 0) {
-    return "0";
+  if (!to) {
+    // Older single-address records have no payment rows.
+    if (cc.length || !isValidBitcoinAddress(message.to, message.network)) return null;
+    to = [{ address: message.to, display: message.to, amountSats: message.amountSats }];
+  }
+  const rows = [...to, ...cc];
+  const amountSats = to[0]?.amountSats;
+  if (!to.length || rows.length > MAX_RECIPIENTS || !Number.isSafeInteger(amountSats) ||
+      amountSats < 1 || amountSats * rows.length !== message.amountSats ||
+      (message.recipients && message.recipients.length !== rows.length)) return null;
+  if (message.socialMode && (rows.length !== 1 || to[0].id ||
+      !samePaymentAddress(to[0].address, message.from))) return null;
+  const seenIds = new Set<string>();
+  for (const [i, row] of rows.entries()) {
+    if (row.amountSats !== amountSats || splitRecipientInputs(row.display).length !== 1 ||
+        rows.some((other, j) => j < i && samePaymentAddress(other.address, row.address)) ||
+        (message.recipients && !message.recipients.some(other =>
+          samePaymentAddress(other.address, row.address) && other.amountSats === amountSats))) return null;
+    if (row.id) {
+      if (row.display !== `${row.id}@proofofwork.me` || seenIds.has(row.id)) return null;
+      seenIds.add(row.id);
+    } else if (!samePaymentAddress(row.display, row.address)) return null;
   }
 
-  const firstAmountAtoms = workRecordAtoms(
-    workCredits[0].amount,
-    workCredits[0].amountAtoms,
-    workCredits[0].amountSubatoms,
-  );
-  return firstAmountAtoms !== null &&
-    workCredits.every(
-      (credit) =>
-        workRecordAtoms(
-          credit.amount,
-          credit.amountAtoms,
-          credit.amountSubatoms,
-        ) === firstAmountAtoms,
-    )
-    ? workDecimalFromAtoms(firstAmountAtoms)
-    : "0";
+  const credits = message.attachedCredits ?? [];
+  let workEach = 0n;
+  if (credits.length) {
+    if (credits.length !== rows.length) return null;
+    for (const row of rows) {
+      const credit = credits.find(item => samePaymentAddress(item.recipientAddress, row.address));
+      if (!credit || credit.tokenId !== WORK_TOKEN_ID || credit.ticker !== WORK_TOKEN_TICKER) return null;
+      const units = workRecordAtoms(credit.amount, credit.amountAtoms, credit.amountSubatoms);
+      if (!units || (workEach && workEach !== units)) return null;
+      workEach = units;
+    }
+  }
+  if (receipt) {
+    const fields = Object.fromEntries(receipt.fields);
+    const each = workAtomsFromDecimal(fields["WORK each"]);
+    const total = workAtomsFromDecimal(fields["Total WORK"]);
+    if (receipt.key !== "mail-work-batch:" + message.txid || receipt.txid !== message.txid ||
+        !samePaymentAddress(receipt.address, message.from) || receipt.network !== message.network ||
+        Object.keys(fields).length !== receipt.fields.length || !each || (workEach && each !== workEach) ||
+        total !== each * BigInt(rows.length)) return null;
+    let routes: unknown;
+    try { routes = JSON.parse(fields.Recipients); } catch { return null; }
+    if (!Array.isArray(routes) || routes.length !== rows.length) return null;
+    for (const [i, row] of rows.entries()) {
+      const route = routes[i];
+      if (typeof route?.address !== "string" || !samePaymentAddress(route.address, row.address) ||
+          route.role !== (i < to.length ? "To" : "CC") || route.id !== row.id) return null;
+    }
+    workEach = each;
+  }
+  return { amountSats, workAmount: workDecimalFromAtoms(workEach),
+    recipient: recipientListText(to, ""), ccRecipient: recipientListText(cc, "") };
 }
 
 function mailAttachedWorkCredits(message: MailMessage) {
@@ -5725,12 +5768,27 @@ function marketplaceTransferVersionForListing(
       : "buy5";
 }
 
+/** Why nobody can buy a listing any more, or an empty text. */
+function listingEndReason({ expiresAt }: { expiresAt?: string }) {
+  const end = saleEndState(expiresAt);
+  if (end === "open") return "";
+  return end === "closing"
+    ? `This listing ends ${formatDate(expiresAt!)}. Buying stops a day before that.`
+    : "This listing has ended.";
+}
+
+function assertListingHasNotEnded(authorization: { expiresAt?: string }) {
+  const reason = listingEndReason(authorization);
+  if (reason) throw new Error(reason);
+}
+
 function listingCanBePurchased(listing: PowIdListing) {
   return (
-    listing.listingVersion === "list3" ||
-    listing.listingVersion === "list4" ||
-    (listing.listingVersion === "list5" &&
-      saleAuthorizationUsesSaleTicketAnchor(listing.saleAuthorization))
+    !listingEndReason(listing.saleAuthorization) &&
+    (listing.listingVersion === "list3" ||
+      listing.listingVersion === "list4" ||
+      (listing.listingVersion === "list5" &&
+        saleAuthorizationUsesSaleTicketAnchor(listing.saleAuthorization)))
   );
 }
 
@@ -6113,9 +6171,18 @@ function loadSentMessages(): SentMessage[] {
         sent.attachedCredits,
         network,
       );
+      // The reader can display a partial record. Retain that distinction across local saves.
+      const incomplete = (input: MailRecipient[] | undefined, rows: MailRecipient[]) =>
+        input != null && (!Array.isArray(input) || input.length !== rows.length ||
+          input.some((row, i) => row.amountSats !== rows[i].amountSats));
+      const draftPaymentsIncomplete = sent.draftPaymentsIncomplete || !Number.isSafeInteger(sent.amountSats) ||
+        incomplete(sent.recipients, recipients) || incomplete(sent.toRecipients, toRecipients) ||
+        incomplete(sent.ccRecipients, ccRecipients) || (sent.attachedCredits != null &&
+          (!Array.isArray(sent.attachedCredits) || sent.attachedCredits.length !== attachedCredits.length));
 
       return [
         {
+          ...(draftPaymentsIncomplete ? { draftPaymentsIncomplete: true } : {}),
           amountSats:
             typeof sent.amountSats === "number"
               ? sent.amountSats
@@ -6345,9 +6412,14 @@ function storedContact(value: unknown): ContactRecord | undefined {
 
   const powId =
     typeof contact.powId === "string" ? normalizePowId(contact.powId) : "";
-  const target = powId
-    ? `${powId}@proofofwork.me`
-    : shortAddress(contact.address);
+  const address = addressesInSmallLetters(contact.address);
+  const target = powId ? `${powId}@proofofwork.me` : shortAddress(address);
+  // Without a name of its own, a contact is called by its short address.
+  const name =
+    typeof contact.name === "string" &&
+    contact.name !== shortAddress(contact.address)
+      ? contact.name
+      : "";
   const createdAt =
     typeof contact.createdAt === "string" &&
     !Number.isNaN(Date.parse(contact.createdAt))
@@ -6360,12 +6432,9 @@ function storedContact(value: unknown): ContactRecord | undefined {
       : createdAt;
 
   return {
-    address: contact.address,
+    address,
     createdAt,
-    name: normalizeContactName(
-      typeof contact.name === "string" ? contact.name : "",
-      target,
-    ),
+    name: normalizeContactName(name, target),
     network,
     powId: powId || undefined,
     source: contact.source === "registry" ? "registry" : "manual",
@@ -6381,12 +6450,24 @@ function loadContacts(): ContactRecord[] {
       return [];
     }
 
-    return sortContacts(
-      parsed.flatMap((contact): ContactRecord[] => {
+    const contacts = parsed
+      .flatMap((contact): ContactRecord[] => {
         const normalized = storedContact(contact);
         return normalized ? [normalized] : [];
-      }),
-    );
+      })
+      .sort((left, right) => left.updatedAt.localeCompare(right.updatedAt));
+    // One address saved both in capitals and in small letters is one contact. The newer
+    // one stays, and keeps the name of the older one if it has none of its own.
+    const merged = new Map<string, ContactRecord>();
+    for (const contact of contacts) {
+      const older = merged.get(contactKey(contact));
+      const unnamed = contact.name === shortAddress(contact.address);
+      merged.set(
+        contactKey(contact),
+        older && unnamed ? { ...contact, name: older.name } : contact,
+      );
+    }
+    return sortContacts([...merged.values()]);
   } catch {
     return [];
   }
@@ -6419,7 +6500,10 @@ function refreshRegistryContactsFromRecords(
   const confirmedReceivers = new Map(
     registryRecords
       .filter((record) => record.network === targetNetwork && record.confirmed)
-      .map((record) => [record.id, record.receiveAddress]),
+      .map((record) => [
+        record.id,
+        addressesInSmallLetters(record.receiveAddress),
+      ]),
   );
   const refreshedAt = new Date().toISOString();
   let changed = false;
@@ -6449,7 +6533,7 @@ function refreshRegistryContactsFromRecords(
 function contactFromRegistryRecord(record: PowIdRecord): ContactRecord {
   const target = `${record.id}@proofofwork.me`;
   return {
-    address: record.receiveAddress,
+    address: addressesInSmallLetters(record.receiveAddress),
     createdAt: new Date().toISOString(),
     name: target,
     network: record.network,
@@ -6601,15 +6685,15 @@ function loadDraft(
     }
 
     const draft = JSON.parse(stored) as Partial<DraftMessage>;
-    const amountSats =
-      typeof draft.amountSats === "number" && Number.isFinite(draft.amountSats)
-        ? draft.amountSats
-        : DEFAULT_AMOUNT_SATS;
+    const rawAmount = typeof draft.amountInput === "string"
+      ? draft.amountInput
+      : draft.amountSats === undefined ? String(DEFAULT_AMOUNT_SATS)
+      : typeof draft.amountSats === "number" ? String(draft.amountSats) : "";
     const feeRate =
       typeof draft.feeRate === "number" && Number.isFinite(draft.feeRate)
         ? draft.feeRate
         : DEFAULT_FEE_RATE;
-    const workAmount = canonicalWorkDecimal(draft.workAmount) || "0";
+    const workAmount = draftWorkAmount(draft.workAmount);
     const parentTxid =
       typeof draft.parentTxid === "string" &&
       /^[0-9a-fA-F]{64}$/.test(draft.parentTxid)
@@ -6622,7 +6706,7 @@ function loadDraft(
         : new Date().toISOString();
 
     return {
-      amountSats,
+      ...draftProofs(rawAmount),
       attachment: storedAttachment(draft.attachment),
       ccRecipient:
         typeof draft.ccRecipient === "string" ? draft.ccRecipient : "",
@@ -6643,6 +6727,14 @@ function loadDraft(
   }
 }
 
+// A draft with an unfinished amount is not payable, even in an older reader.
+function draftProofs(raw: string) {
+  const amount = wholeProofAmount(raw);
+  return Number.isSafeInteger(amount)
+    ? { amountSats: amount }
+    : { amountSats: 0, amountInput: raw };
+}
+
 function saveDraft(draft: DraftMessage) {
   localStorage.setItem(
     draftKey(draft.from, draft.network),
@@ -6652,6 +6744,16 @@ function saveDraft(draft: DraftMessage) {
 
 function clearDraft(address: string, network: BitcoinNetwork) {
   localStorage.removeItem(draftKey(address, network));
+}
+
+// A draft keeps an amount nobody can read as it was typed. As 0 the letter
+// would come back ready to go without its WORK.
+function draftWorkAmount(value: DraftMessage["workAmount"]) {
+  return (
+    canonicalWorkDecimal(value) ||
+    (typeof value === "string" ? value.trim() : "") ||
+    "0"
+  );
 }
 
 function isDraftContentful(draft: DraftMessage) {
@@ -6664,7 +6766,7 @@ function isDraftContentful(draft: DraftMessage) {
     draft.parentTxid ||
     draft.socialMode ||
     draft.amountSats !== DEFAULT_AMOUNT_SATS ||
-    (positiveWorkAtoms(draft.workAmount) ?? 0n) > 0n ||
+    draftWorkAmount(draft.workAmount) !== "0" ||
     draft.feeRate !== DEFAULT_FEE_RATE,
   );
 }
@@ -7778,7 +7880,7 @@ function workAmoV6FaceProofsAllowed(
   );
 }
 
-function workAmoV8FaceProofsAllowed(value: unknown): value is 25000 | 250000 {
+function workAmoV8FaceProofsAllowed(value: unknown): value is WorkBookFace {
   return WORK_AMO_FACE_PROOFS.some((face) => face === value);
 }
 
@@ -8302,13 +8404,24 @@ function workAmoSettlementCanRetryFreshPreflight(
   );
 }
 
+// Every V8 face above 25,000 opens through its own tier. The V6 faces have none.
+function workAmoFaceNeedsTier(quote: WorkFloorQuote | undefined, faceProofs: number) {
+  return faceProofs > WORK_AMO_FACE_PROOFS[0] &&
+    (workV8DeclarationBoundaryObserved(quote) || !workAmoV6FaceProofsAllowed(faceProofs));
+}
+
+function workAmoTierListingAdmitted(quote: WorkFloorQuote | undefined, faceProofs: number) {
+  const tier = workAmoLiquidityTier(faceProofs);
+  return Boolean(tier && workV8WriteAdmissionReady(quote) &&
+    quote?.workAmoV8?.[tier.statusKey]?.listingWritesEnabled === true);
+}
+
 function workAmoListingCanAttemptFreshPreflight(
   quote: WorkFloorQuote | undefined,
   faceProofs?: number,
 ) {
-  if (faceProofs === WORK_AMO_EXPANDED_FACE_PROOFS) {
-    return workV8WriteAdmissionReady(quote) && workAmoListingWritesReady(quote) &&
-      quote?.workAmoV8?.expandedLiquidity?.listingWritesEnabled === true;
+  if (faceProofs !== undefined && workAmoFaceNeedsTier(quote, faceProofs)) {
+    return workAmoTierListingAdmitted(quote, faceProofs) && workAmoListingWritesReady(quote);
   }
   return (
     workAmoListingWritesReady(quote) ||
@@ -8346,9 +8459,8 @@ function workAmoListingWritesReady(quote: WorkFloorQuote | undefined) {
 }
 
 function assertWorkAmoListingEnabled(quote: WorkFloorQuote | undefined, faceProofs: number) {
-  if (faceProofs === WORK_AMO_EXPANDED_FACE_PROOFS &&
-      (!workV8WriteAdmissionReady(quote) || quote?.workAmoV8?.expandedLiquidity?.listingWritesEnabled !== true)) {
-    throw new Error("250,000-proof listings require verified declaration, index and live admission.");
+  if (workAmoFaceNeedsTier(quote, faceProofs) && !workAmoTierListingAdmitted(quote, faceProofs)) {
+    throw new Error(`${faceProofs.toLocaleString("en-US")}-proof listings require verified declaration, index and live admission.`);
   }
   if (!workV8DeclarationBoundaryObserved(quote)) {
     assertWorkAmoV6ListingEnabled(quote);
@@ -8360,6 +8472,10 @@ function assertWorkAmoListingEnabled(quote: WorkFloorQuote | undefined, faceProo
       `AMO V8 subatom listing writes are paused${reason ? ` (${reason})` : ""}. No listing was created.`,
     );
   }
+}
+
+function workAmoTierWaitingText(faceProofs: number) {
+  return `New ${faceProofs.toLocaleString("en-US")}-proof listings are waiting for verified declaration, index and live admission.`;
 }
 
 function workAmoV6UnitTerms(
@@ -9322,6 +9438,12 @@ function bondUiConfigForTokenId(tokenId: string) {
   return BOND_UI_CONFIGS.find((config) => config.tokenId === normalized);
 }
 
+function validCreditAmounts(supply: number, mint: number, price: number) {
+  return Number.isSafeInteger(supply) && supply >= 1 &&
+    Number.isSafeInteger(mint) && mint >= 1 && mint <= supply &&
+    Number.isSafeInteger(price) && price >= TOKEN_MIN_MUTATION_PRICE_SATS;
+}
+
 function buildTokenCreatePayload({
   maxSupply,
   mintAmount,
@@ -9339,12 +9461,15 @@ function buildTokenCreatePayload({
   if (reservationError) {
     throw new Error(`${reservationError} No credit creation transaction was created.`);
   }
+  if (!validCreditAmounts(maxSupply, mintAmount, mintPriceSats)) {
+    throw new Error("Check the whole amounts for this credit.");
+  }
   return [
     `${TOKEN_PROTOCOL_PREFIX}${TOKEN_CREATE_ACTION}`,
     normalizeTokenTicker(ticker),
-    Math.floor(maxSupply),
-    Math.floor(mintAmount),
-    Math.floor(mintPriceSats),
+    maxSupply,
+    mintAmount,
+    mintPriceSats,
     registryAddress.trim(),
   ].join(":");
 }
@@ -10081,18 +10206,30 @@ function tokenSaleAuthorizationTermsMatch(
   );
 }
 
+// Several liquidity fees are told apart by the book each one buys back.
+function workAmoLiquidityFeeLabel(tier: WorkAmoLiquidityTier, address: string) {
+  const book = tier.fees.length > 1 && WORK_AMO_BUY_BACK_BOOKS.find((entry) => entry.address === address);
+  return book ? `Liquidity fee for the ${book.unitFaceProofs.toLocaleString()}-proof book` : "Liquidity fee";
+}
+
 function tokenListingPayments(authorization: PowTokenSaleAuthorization) {
   const registryPayment = { address: authorization.registryAddress, amountSats: TOKEN_MIN_MUTATION_PRICE_SATS };
   const postProtocolPayments = [{ address: authorization.sellerAddress, amountSats: TOKEN_LISTING_ANCHOR_VALUE_SATS }];
   const labels = ["Listing registry fee", "Seller-controlled ticket locked until purchase or delisting"];
   if (authorization.version === TOKEN_SALE_AUTH_WORK_AMO_SUBATOM_VERSION &&
-      authorization.unitFaceProofs === WORK_AMO_EXPANDED_FACE_PROOFS) {
+      authorization.unitFaceProofs !== WORK_AMO_FACE_PROOFS[0]) {
+    const tier = workAmoLiquidityTier(authorization.unitFaceProofs);
+    if (!tier) {
+      throw new Error("This AMO proof face has no listing rule. No listing was created.");
+    }
     if (authorization.tokenId !== WORK_TOKEN_ID || authorization.registryAddress !== WORK_TOKEN_REGISTRY_ADDRESS) {
-      throw new Error("The 250,000-proof listing requires the canonical WORK credit and listing registry.");
+      throw new Error(`The ${tier.unitFaceProofs.toLocaleString("en-US")}-proof listing requires the canonical WORK credit and listing registry.`);
     }
     // The committed sale ticket stays at vout 2, immediately after list5.
-    postProtocolPayments.push({ address: WORK_AMO_LIQUIDITY_FEE_ADDRESS, amountSats: WORK_AMO_LIQUIDITY_FEE_SATS });
-    labels.push("Liquidity fee");
+    for (const { address, sats } of tier.fees) {
+      postProtocolPayments.push({ address, amountSats: sats });
+      labels.push(workAmoLiquidityFeeLabel(tier, address));
+    }
   }
   return { registryPayment, postProtocolPayments, labels };
 }
@@ -20616,7 +20753,7 @@ function buildChainedMintPsbt({
   isLast: boolean;
   network: BitcoinNetwork;
 }): ChainedMintBuildResult {
-  assertFeeRatePrecision(feeRate);
+  assertUsableFeeRate(feeRate);
   const selectedNetwork = bitcoinNetwork(network);
   const chainScript = scriptForAddress(
     fromAddress,
@@ -20751,6 +20888,7 @@ async function buildPaymentPsbt({
   toAddress?: string;
   utxoSelectionStrategy?: UtxoSelectionStrategy;
 }) {
+  assertUsableFeeRate(feeRate);
   const selectedNetwork = bitcoinNetwork(network);
   const paymentOutputs =
     payments ??
@@ -21550,6 +21688,7 @@ async function buildAnchoredMarketplacePsbt({
   protocolPayloads: string[];
   requireConfirmedUtxos?: boolean;
 }) {
+  assertUsableFeeRate(feeRate);
   const selectedNetwork = bitcoinNetwork(network);
   const anchor = await assertListingAnchorUnspent(listing, network);
   const normalizedPayments = payments.map((payment, index) => {
@@ -22471,10 +22610,16 @@ export default function App() {
   const [hasUnisat, setHasUnisat] = useUnisatPresence();
   const [network, setNetwork] = useState<BitcoinNetwork>(() => pagesRoute ? networkFromBrowserLocation() : "livenet");
   const [address, setAddress] = useState("");
-  const [recipient, setRecipient] = useState("");
-  const [ccRecipient, setCcRecipient] = useState("");
-  const [amountSats, setAmountSats] = useState(DEFAULT_AMOUNT_SATS);
-  const [messageWorkAmount, setMessageWorkAmount] = useState("0");
+  const [recipient, setRecipient] = useAddressField();
+  const [ccRecipient, setCcRecipient] = useAddressField();
+  const [amountInput, setAmountInput] = useState(String(DEFAULT_AMOUNT_SATS));
+  const amountSats = wholeProofAmount(amountInput);
+  function setAmountSats(amount: number, raw = String(amount)) {
+    setAmountInput(raw);
+  }
+  // null: nobody typed an amount for this letter. A typed one keeps its field.
+  const [typedMessageWorkAmount, setMessageWorkAmount] = useState<string | null>(null);
+  const messageWorkAmount = typedMessageWorkAmount ?? "0";
   const [feeRate, setFeeRate] = useState(DEFAULT_FEE_RATE);
   const [subject, setSubject] = useState("");
   const [memo, setMemo] = useState(DEFAULT_MEMO);
@@ -22500,18 +22645,18 @@ export default function App() {
     PowIdRecord | undefined
   >();
   const [idName, setIdName] = useState("");
-  const [idReceiveAddress, setIdReceiveAddress] = useState("");
+  const [idReceiveAddress, setIdReceiveAddress] = useAddressField();
   const [idPgpKey, setIdPgpKey] = useState("");
   const [managedIdName, setManagedIdName] = useState("");
-  const [idUpdateReceiveAddress, setIdUpdateReceiveAddress] = useState("");
-  const [idTransferOwnerAddress, setIdTransferOwnerAddress] = useState("");
-  const [idTransferReceiveAddress, setIdTransferReceiveAddress] = useState("");
+  const [idUpdateReceiveAddress, setIdUpdateReceiveAddress] = useAddressField();
+  const [idTransferOwnerAddress, setIdTransferOwnerAddress] = useAddressField();
+  const [idTransferReceiveAddress, setIdTransferReceiveAddress] = useAddressField();
   const [idSalePriceSats, setIdSalePriceSats] = useState(1000);
-  const [idSaleBuyerAddress, setIdSaleBuyerAddress] = useState("");
-  const [idSaleReceiveAddress, setIdSaleReceiveAddress] = useState("");
+  const [idSaleBuyerAddress, setIdSaleBuyerAddress] = useAddressField();
+  const [idSaleReceiveAddress, setIdSaleReceiveAddress] = useAddressField();
   const [idSaleAuthorization, setIdSaleAuthorization] = useState("");
   const [idSelectedListingId, setIdSelectedListingId] = useState("");
-  const [idPurchaseOwnerAddress, setIdPurchaseOwnerAddress] = useState("");
+  // A listing can lock the receive address, and a purchase has to repeat it exactly. Only what is typed changes.
   const [idPurchaseReceiveAddress, setIdPurchaseReceiveAddress] = useState("");
   const [dnsRegistry, setDnsRegistry] = useState<PowIdRecord[]>([]);
   const [dnsRegistryReadState, setDnsRegistryReadState] =
@@ -22529,7 +22674,7 @@ export default function App() {
     PowIdRecord | undefined
   >();
   const [dnsName, setDnsName] = useState("");
-  const [dnsReceiveAddress, setDnsReceiveAddress] = useState("");
+  const [dnsReceiveAddress, setDnsReceiveAddress] = useAddressField();
   const [managedDnsName, setManagedDnsName] = useState("");
   const [dnsSubdomainDraft, setDnsSubdomainDraft] = useState<DnsSubdomainDraft>({ parent: "", label: "", action: "create", resolver: "" });
   const [dnsSubdomainRefreshNonce, setDnsSubdomainRefreshNonce] = useState(0);
@@ -22537,11 +22682,11 @@ export default function App() {
   const dnsSubdomainInFlightRef = useRef(false);
   useEffect(() => { setDnsSubdomainDraft({ parent: "", label: "", action: "create", resolver: "" }); }, [address, network]);
   const [dnsSalePriceSats, setDnsSalePriceSats] = useState(1000);
-  const [dnsSaleBuyerAddress, setDnsSaleBuyerAddress] = useState("");
-  const [dnsSaleReceiveAddress, setDnsSaleReceiveAddress] = useState("");
+  const [dnsSaleBuyerAddress, setDnsSaleBuyerAddress] = useAddressField();
+  const [dnsSaleReceiveAddress, setDnsSaleReceiveAddress] = useAddressField();
   const [dnsSaleAuthorization, setDnsSaleAuthorization] = useState("");
   const [dnsSelectedListingId, setDnsSelectedListingId] = useState("");
-  const [dnsPurchaseOwnerAddress, setDnsPurchaseOwnerAddress] = useState("");
+  const [dnsPurchaseOwnerAddress, setDnsPurchaseOwnerAddress] = useAddressField();
   const [dnsPurchaseReceiveAddress, setDnsPurchaseReceiveAddress] =
     useState("");
   const [tokenDefinitions, setTokenDefinitions] = useState<
@@ -22602,15 +22747,15 @@ export default function App() {
         : tokenRouteTarget(),
   );
   const [tokenCreateTicker, setTokenCreateTicker] = useState("");
-  const [tokenCreateMaxSupply, setTokenCreateMaxSupply] = useState(0);
-  const [tokenCreateMintAmount, setTokenCreateMintAmount] = useState(0);
-  const [tokenCreateMintPriceSats, setTokenCreateMintPriceSats] = useState(0);
+  const [tokenCreateMaxSupply, setTokenCreateMaxSupply] = useState(NaN);
+  const [tokenCreateMintAmount, setTokenCreateMintAmount] = useState(NaN);
+  const [tokenCreateMintPriceSats, setTokenCreateMintPriceSats] = useState(NaN);
   const [tokenCreateRegistryAddress, setTokenCreateRegistryAddress] =
-    useState("");
+    useAddressField();
   const [tokenTransferTokenId, setTokenTransferTokenId] = useState("");
   const [tokenTransferAmount, setTokenTransferAmount] = useState("1");
-  const [tokenTransferRecipient, setTokenTransferRecipient] = useState("");
-  const [workBatchRecipients, setWorkBatchRecipients] = useState("");
+  const [tokenTransferRecipient, setTokenTransferRecipient] = useAddressField();
+  const [workBatchRecipients, setWorkBatchRecipients] = useAddressField();
   const [workBatchAmountEach, setWorkBatchAmountEach] = useState("1");
   const workBatchInFlightRef = useRef(false);
   const loadWorkBatchStatus = useCallback((signal?: AbortSignal) =>
@@ -22640,7 +22785,7 @@ export default function App() {
     String(WORK_TOKEN_MINT_AMOUNT),
   );
   const [tokenListFaceProofs, setTokenListFaceProofs] = useState(20_000);
-  const [tokenListBuyerAddress, setTokenListBuyerAddress] = useState("");
+  const [tokenListBuyerAddress, setTokenListBuyerAddress] = useAddressField();
   const [tokenListPriceSats, setTokenListPriceSats] = useState(1000);
   const [tokenBtcUsd, setTokenBtcUsd] = useState(0);
   const [workFloorQuote, setWorkFloorQuote] = useState<
@@ -22667,8 +22812,11 @@ export default function App() {
     InfinitySummarySnapshot | undefined
   >();
   const [infinityBondAmount, setInfinityBondAmount] = useState(1000);
-  const [bondWorkAmount, setBondWorkAmount] = useState("0");
-  const [infinityBondRecipient, setInfinityBondRecipient] = useState("");
+  // null until somebody types in the field. It then stays in view, whatever it holds.
+  const [bondWorkAmount, setBondWorkAmount] = useState<string | null>(null);
+  const bondWorkAmountWalletRef = useRef("");
+  const workStateReadPagesRef = useRef(new Set<string>());
+  const [infinityBondRecipient, setInfinityBondRecipient] = useAddressField();
   const [workFloorLoading, setWorkFloorLoading] = useState(false);
   const displayedWorkFloorQuote = workFloorDisplayRead?.quote;
   const displayedWorkFloorStatus = workFloorDisplayRead?.lastGood
@@ -22753,7 +22901,7 @@ export default function App() {
     loadCustomFolders(),
   );
   const [newFolderName, setNewFolderName] = useState("");
-  const [desktopQuery, setDesktopQuery] = useState("");
+  const [desktopQuery, setDesktopQuery] = useAddressField();
   const [desktopProfile, setDesktopProfile] = useState<
     DesktopProfile | undefined
   >();
@@ -22945,7 +23093,7 @@ export default function App() {
       setCcRecipient("");
       setSubject("");
       setMemo(DEFAULT_MEMO);
-      setMessageWorkAmount("0");
+      setMessageWorkAmount(null);
       setReplyParentTxid(undefined);
       setSocialMode(false);
     }
@@ -22959,7 +23107,7 @@ export default function App() {
   const computerLocalDataTriggerRef = useRef<HTMLElement | null>(null);
   const computerNavigationOverlay = compactComputerNavigation || computerLocalDataOpen;
   const [replyParentTxid, setReplyParentTxid] = useState<string | undefined>();
-  pagesMailStateRef.current = JSON.stringify([address, network, activeFolder, composeOpen, recipient, ccRecipient, amountSats, messageWorkAmount, feeRate, subject, memo, attachment?.sha256, replyParentTxid, socialMode]);
+  pagesMailStateRef.current = JSON.stringify([address, network, activeFolder, composeOpen, recipient, ccRecipient, amountInput, messageWorkAmount, feeRate, subject, memo, attachment?.sha256, replyParentTxid, socialMode]);
   const [busy, setBusy] = useState(false);
   const onCheckWorkReadiness = network === "livenet" && address && !busy
     ? () => { void refreshWorkFloor(false, true); }
@@ -24483,23 +24631,31 @@ export default function App() {
     : accountAllTokenLaneClean
       ? accountTokenState
       : undefined;
-  const workAttachmentPreviewSpendability = useMemo(() => {
+  const workAttachmentPreview = useMemo(() => {
     if (!address || !accountWorkSpendabilityState) {
-      return undefined;
+      return { spendability: undefined, error: "" };
+    }
+    // The index lists no holder row for a wallet without WORK. Its receipt says 0.
+    if (accountWorkSpendabilityState.canonicalWorkCapacities?.some((capacity) =>
+      capacity.address === canonicalWorkCapacityAddress(address) && capacity.confirmedBalanceSubatoms === "0")) {
+      return { spendability: { confirmedBalanceSubatoms: "0", spendableBalanceSubatoms: "0" }, error: "" };
     }
 
     try {
-      return tokenSpendabilityForWallet(
-        address,
-        WORK_TOKEN_DEFINITION,
-        accountWorkSpendabilityState,
-        tokenListings,
-        tokenClosedListings,
-        tokenTransfers,
-        tokenSales,
-      );
-    } catch {
-      return undefined;
+      return {
+        spendability: tokenSpendabilityForWallet(
+          address,
+          WORK_TOKEN_DEFINITION,
+          accountWorkSpendabilityState,
+          tokenListings,
+          tokenClosedListings,
+          tokenTransfers,
+          tokenSales,
+        ),
+        error: "",
+      };
+    } catch (error) {
+      return { spendability: undefined, error: errorMessage(error, "") };
     }
   }, [
     accountWorkSpendabilityState,
@@ -24509,6 +24665,7 @@ export default function App() {
     tokenSales,
     tokenTransfers,
   ]);
+  const workAttachmentPreviewSpendability = workAttachmentPreview.spendability;
   const workAttachmentSpendableAtoms =
     workAtomsFromIntegerString(
       workAttachmentPreviewSpendability?.spendableBalanceSubatoms,
@@ -24569,8 +24726,7 @@ export default function App() {
     !workWriteActionCanAttemptFreshPreflight(workFloorQuote);
   const mailWorkPauseReason = workWritePauseReason(workFloorQuote);
   const workAttachmentVisible =
-    (messageWorkAttachmentAllowed && workAttachmentSpendableAtoms > 0n) ||
-    messageWorkAmountAtoms > 0n;
+    messageWorkAttachmentAllowed || typedMessageWorkAmount !== null;
   const messageWorkRecipientAddresses = mailRecipientRoutes.map(item => item.address);
   const mailWorkAttachmentPreview = useMemo((): { plan?: WorkMailAttachmentPlan; error: string } => {
     if (!mailWorkAttachmentRequested || !mailRecipientRoutes.length) return { error: "" };
@@ -24598,22 +24754,20 @@ export default function App() {
       (messageWorkAttachmentAllowed && mailBondWorkAllowed &&
         workAttachmentPayloads.length > 0 &&
         workAttachmentTotalAtoms <= workAttachmentSpendableAtoms));
+  // Only a first read counts as loading. A read that failed keeps its reason
+  // while it is repeated, so the form does not change its text every minute.
   const mailWorkWalletAuthorityLoading =
     mailWorkAttachmentRequested &&
     !accountWorkSpendabilityState &&
-    (accountTokenLaneStatuses.work.loading ||
-      accountTokenLaneStatuses.all.loading ||
-      (!accountTokenLaneStatuses.work.loaded &&
-        !accountTokenLaneStatuses.work.error &&
-        !accountTokenLaneStatuses.all.loaded &&
-        !accountTokenLaneStatuses.all.error));
+    [accountTokenLaneStatuses.work, accountTokenLaneStatuses.all].some(
+      (lane) => !lane.loaded && !lane.error,
+    );
   const mailWorkWalletAuthorityError =
     mailWorkAttachmentRequested &&
     !workAttachmentPreviewSpendability &&
     !mailWorkWalletAuthorityLoading
-      ? accountTokenLaneStatuses.work.error ||
-        accountTokenLaneStatuses.all.error ||
-        "Canonical WORK capacity is unavailable. Refresh the wallet before spending WORK."
+      ? workAttachmentPreview.error ||
+        "Your spendable WORK cannot be read right now. This page tries again by itself."
       : "";
   const mailWorkBalanceInsufficient =
     mailWorkAttachmentRequested &&
@@ -24621,10 +24775,12 @@ export default function App() {
     workAttachmentTotalAtoms > workAttachmentSpendableAtoms;
   const mailWorkAdmissionReason = messageWorkAmountInvalid
     ? "Enter a WORK amount using up to 16 decimal places, or 0 for no WORK attachment."
+    : mailWorkAttachmentRequested && network !== "livenet"
+      ? "WORK can be attached on mainnet only. Enter 0 to send without WORK."
     : mailWorkWalletAuthorityLoading
       ? "Checking verified spendable WORK before enabling Send."
       : mailWorkWalletAuthorityError
-        ? `Spendable WORK is unavailable (${mailWorkWalletAuthorityError}).`
+        ? `${mailWorkWalletAuthorityError} Enter 0 to send without WORK.`
         : mailWorkAdmissionChecking
           ? "Checking the current WORK transfer protocol before enabling Send."
           : mailWorkAdmissionUnavailable
@@ -24664,7 +24820,7 @@ export default function App() {
     [protocolPayloads, workAttachmentPayloads],
   );
   const mailReviewContext = JSON.stringify([address, network, activeFolder, composeOpen,
-    recipient, ccRecipient, amountSats, messageWorkAmount, feeRate, subject, memo,
+    recipient, ccRecipient, amountInput, messageWorkAmount, feeRate, subject, memo,
     attachment?.sha256, attachment?.name, attachment?.size, attachment?.mime, socialMode, replyParentTxid]);
   const mailReviewContextRef = useRef(mailReviewContext);
   mailReviewContextRef.current = mailReviewContext;
@@ -24682,7 +24838,7 @@ export default function App() {
     idName, idReceiveAddress, idPgpKey, managedIdName, idUpdateReceiveAddress,
     idTransferOwnerAddress, idTransferReceiveAddress, dnsName, dnsReceiveAddress,
     tokenTransferTokenId, tokenTransferAmount, tokenTransferRecipient, tokenDetailTarget, workBatchRecipients, workBatchAmountEach,
-    idSalePriceSats, idSaleBuyerAddress, idSaleReceiveAddress, idSaleAuthorization, idSelectedListingId, idPurchaseOwnerAddress, idPurchaseReceiveAddress,
+    idSalePriceSats, idSaleBuyerAddress, idSaleReceiveAddress, idSaleAuthorization, idSelectedListingId, idPurchaseReceiveAddress,
     managedDnsName, dnsSubdomainDraft, dnsSalePriceSats, dnsSaleBuyerAddress, dnsSaleReceiveAddress, dnsSaleAuthorization, dnsSelectedListingId, dnsPurchaseOwnerAddress, dnsPurchaseReceiveAddress,
     tokenListAmount, tokenListPriceSats, tokenListBuyerAddress, tokenListFaceProofs]);
   const actionContextRef = useRef(actionContext);
@@ -24914,6 +25070,7 @@ export default function App() {
       ["Seller price", String(frozen?.priceSats ?? listing.priceSats) + " proofs"],
       ["Signed seller payment", String(credit ? tokenSellerPaymentRequiredSats(listing) : sellerPaymentRequiredSats(listing)) + " proofs"],
       ["Buyer lock", listing.saleAuthorization.buyerAddress || "Any eligible buyer"],
+      ...(listing.saleAuthorization.expiresAt ? [["Listing end", `${new Date(listing.saleAuthorization.expiresAt).toLocaleString()}. Choose a miner fee that confirms by then.`]] as [string, string][] : []),
       ["Ticket value returned to seller", String(listing.saleAuthorization.anchorValueSats ?? ID_LISTING_ANCHOR_VALUE_SATS) + " proofs"]];
   }
   async function revalidateMarketplaceListing(listing: PowIdListing | PowTokenListing, kind: "ids" | "dns" | "credit") {
@@ -24939,6 +25096,8 @@ export default function App() {
   async function reviewMarketplaceSeal(listing: PowIdListing | PowTokenListing, kind: "ids" | "dns" | "credit", context: ReturnType<typeof captureActionContext>, sign: (onStage: (stage: WalletSigningStage) => void) => Promise<string>, admission?: () => Promise<void>) {
     context.assertCurrent();
     if (actionInFlightRef.current) throw new Error("Finish the current transaction review first.");
+    assertUsableFeeRate(feeRate); // The seal signs its sale ticket before its payment is built.
+    assertListingHasNotEnded(listing.saleAuthorization); // Nobody could buy with this seal.
     actionInFlightRef.current = true;
     const signingStage = walletSigningStageReporter("seller-authorization", text => setStatus({ tone: "idle", text }));
     try {
@@ -24960,6 +25119,7 @@ export default function App() {
       await assertActiveWalletAddress(context.wallet!, address);
       await revalidateMarketplaceListing(listing, kind);
       await admission?.();
+      assertListingHasNotEnded(listing.saleAuthorization); // The review can stay open past the end.
       context.assertCurrent();
       const signature = await sign(signingStage.stage);
       context.assertCurrent();
@@ -24967,12 +25127,12 @@ export default function App() {
     } finally { signingStage.stop(); actionInFlightRef.current = false; }
   }
   async function reviewAndSendMarketplace({ prepared, title, fields, payload, registry, context,
-    payments, labels, listing, kind, revalidate, explanation }: {
+    payments, labels, listing, kind, revalidate, explanation, keptFees = "registry and miner" }: {
     prepared: Awaited<ReturnType<typeof buildPaymentPsbt>> & { walletInputIndexes?: number[] };
     title: string; fields: [string, string][]; payload: string; registry: string;
     context: ReturnType<typeof captureActionContext>; payments: PaymentOutputSpec[]; labels: string[];
     listing?: PowIdListing | PowTokenListing; kind: "ids" | "dns" | "credit";
-    revalidate?: () => Promise<void>; explanation?: string;
+    revalidate?: () => Promise<void>; explanation?: string; keptFees?: string;
   }) {
     context.assertCurrent();
     if (listing) await revalidateMarketplaceListing(listing, kind);
@@ -24983,8 +25143,13 @@ export default function App() {
       marketplace: { payments, labels, signInputIndexes: prepared.walletInputIndexes,
         allowedAnchors: prepared.walletInputIndexes ? mergeListingAnchorOutpoints([anchor]) : [],
         foreignAnchor: prepared.walletInputIndexes && listing && listing.sellerAddress !== address ? anchor ?? undefined : undefined,
-        explanation: explanation ?? "Only confirmed, valid terms can settle. Seller price and returned ticket value are separate; pending visibility does not prove a sale or delisting. Frozen WORK terms never reprice; USD is display-only. Confirmed registry and miner fees are not refunded." },
-      revalidate: async () => { if (listing) await revalidateMarketplaceListing(listing, kind); await revalidate?.(); },
+        explanation: explanation ?? `Only confirmed, valid terms can settle. Seller price and returned ticket value are separate; pending visibility does not prove a sale or delisting. Frozen WORK terms never reprice; USD is display-only. Confirmed ${keptFees} fees are not refunded.` },
+      revalidate: async () => {
+        if (listing) await revalidateMarketplaceListing(listing, kind);
+        // The review can stay open past the end. Only a delisting still makes sense then.
+        if (listing && !payload.includes(":delist")) assertListingHasNotEnded(listing.saleAuthorization);
+        await revalidate?.();
+      },
     });
   }
   const uncertainMailBroadcast = allSent.find(message => message.from === address &&
@@ -24996,7 +25161,8 @@ export default function App() {
     Boolean(
       address &&
       recipient.trim() &&
-      amountSats > 0 &&
+      Number.isSafeInteger(amountSats) && amountSats >= 1 &&
+      Number.isSafeInteger(amountSats * totalResolvedRecipients) &&
       Number.isFinite(feeRate) &&
       feeRate >= 0 &&
       (
@@ -25325,13 +25491,7 @@ export default function App() {
     () =>
       normalizedTokenTicker &&
       !tokenTickerReservationMessage &&
-      Number.isSafeInteger(Math.floor(tokenCreateMaxSupply)) &&
-      Math.floor(tokenCreateMaxSupply) >= 1 &&
-      Number.isSafeInteger(Math.floor(tokenCreateMintAmount)) &&
-      Math.floor(tokenCreateMintAmount) >= 1 &&
-      Math.floor(tokenCreateMintAmount) <= Math.floor(tokenCreateMaxSupply) &&
-      Number.isSafeInteger(Math.floor(tokenCreateMintPriceSats)) &&
-      Math.floor(tokenCreateMintPriceSats) >= TOKEN_MIN_MUTATION_PRICE_SATS &&
+      validCreditAmounts(tokenCreateMaxSupply, tokenCreateMintAmount, tokenCreateMintPriceSats) &&
       tokenResolvedRegistryAddress
         ? buildTokenCreatePayload({
             maxSupply: tokenCreateMaxSupply,
@@ -25791,8 +25951,8 @@ export default function App() {
           },
     [address, idRegistry, infinityBondRecipientInput],
   );
-  const infinityBondAmountValue = Number.isFinite(infinityBondAmount)
-    ? Math.floor(infinityBondAmount)
+  const infinityBondAmountValue = Number.isSafeInteger(infinityBondAmount)
+    ? infinityBondAmount
     : 0;
   const infinityBondSummary =
     infinitySummary?.tokenId === POWB_TOKEN_ID
@@ -25811,7 +25971,20 @@ export default function App() {
       buildProtocolPayloads(activeBondConfig.subject, activeBondConfig.memo),
     [activeBondConfig.memo, activeBondConfig.subject],
   );
-  const bondWorkAmountAtoms = positiveWorkAtoms(bondWorkAmount) ?? 0n;
+  // Only approved senders attach WORK to an Infinity Bond. For everybody else
+  // that form has no WORK field, so an amount typed for Inception stays out of it.
+  const typedBondWorkAmount =
+    (address && activeBondConfig.folder === "inception") ||
+    canUseLegacyWorkAttachmentSender(address, network)
+      ? bondWorkAmount
+      : null;
+  const bondWorkAmountText = typedBondWorkAmount ?? "0";
+  const bondWorkAmountAtoms = positiveWorkAtoms(bondWorkAmountText) ?? 0n;
+  const bondWorkAmountInvalid =
+    bondWorkAmountText.trim() !== "" &&
+    workAtomsFromDecimal(bondWorkAmountText) === null;
+  const bondWorkAttachmentRequested =
+    bondWorkspaceActive && bondWorkAmountAtoms > 0n;
   const bondWorkAmountValue = workNumberFromAtoms(bondWorkAmountAtoms);
   const inceptionWorkHolderEligible =
     bondWorkBalanceHasCleanLane &&
@@ -25856,7 +26029,31 @@ export default function App() {
       !bondWorkBalanceError &&
       bondWorkAttachmentPayloads.length === 1 &&
       bondWorkAmountAtoms <= workAttachmentSpendableAtoms);
-  const bondWorkAttachmentVisible = bondWorkAttachmentAllowed;
+  // A field somebody typed in stays while the balance cannot be read, so its
+  // amount never drops out of a bond unseen.
+  const bondWorkAttachmentVisible =
+    bondWorkAttachmentAllowed || typedBondWorkAmount !== null;
+  const bondWorkAdmissionReason = bondWorkAmountInvalid
+    ? "Enter a WORK amount using up to 16 decimal places, or 0 for no WORK attachment."
+    : !bondWorkAttachmentRequested
+      ? ""
+      : bondWorkBalanceError
+        ? bondWorkBalanceHasCleanLane && workAttachmentPreview.error
+          ? `${workAttachmentPreview.error} Enter 0 for a bond without WORK.`
+          : "Your spendable WORK cannot be read right now. This page tries again by itself."
+        : !bondWorkBalanceLoaded
+          ? "Checking verified spendable WORK before enabling Create bond."
+          : !bondWorkAttachmentAllowed
+            ? "A confirmed WORK balance is required to attach WORK to an Inception Bond."
+            : !workFloorQuote
+              ? mailWorkAdmissionError
+                ? "The WORK transfer state cannot be read right now. This page tries again by itself. Enter 0 for a bond without WORK."
+                : "Checking the current WORK transfer protocol before enabling Create bond."
+              : !workWriteActionCanAttemptFreshPreflight(workFloorQuote)
+                ? `WORK transfers are paused${mailWorkPauseReason ? ` (${mailWorkPauseReason})` : ""}. Create bond will unlock when verified write admission is ready.`
+                : bondWorkAmountAtoms > workAttachmentSpendableAtoms
+                  ? `WORK attachment ${formatWorkAmount(bondWorkAmountAtoms)} exceeds ${formatWorkAmount(workAttachmentSpendableAtoms)} spendable WORK.`
+                  : "";
   const infinityBondBytes = useMemo(
     () =>
       dataCarrierBytesForPayloads([
@@ -25874,6 +26071,7 @@ export default function App() {
       !infinityBondResolution.error &&
       isValidBitcoinAddress(infinityBondResolution.paymentAddress, "livenet"),
     ) &&
+    !bondWorkAmountInvalid &&
     bondWorkAttachmentBalanceOk &&
     infinityBondBytes <= MAX_DATA_CARRIER_BYTES &&
     !busy;
@@ -26738,9 +26936,6 @@ export default function App() {
           tokenListInput.amountSubatoms,
         )
       : null;
-  const normalizedTokenListPriceSats = Number.isFinite(tokenListPriceSats)
-    ? Math.floor(tokenListPriceSats)
-    : 0;
   const workAmoV8ListingTermsSelected =
     workV8DeclarationBoundaryObserved(workFloorQuote);
   const workAmoListingFreshPreflightReady =
@@ -26764,7 +26959,7 @@ export default function App() {
       tokenListInput &&
       normalizedTokenListAmountUnits !== null &&
       normalizedTokenListAmountUnits <= walletSpendableTokenAtoms &&
-      normalizedTokenListPriceSats >= 1,
+      !salePriceReason(tokenListPriceSats),
   );
   const canListToken =
     Boolean(
@@ -26889,37 +27084,26 @@ export default function App() {
       /^[A-Z0-9]{1,12}$/u.test(normalizedTokenTicker) &&
       !tokenTickerReservationMessage &&
       tokenResolvedRegistryAddress &&
-      !tokenRegistryResolution.error &&
-      Number.isSafeInteger(Math.floor(tokenCreateMaxSupply)) &&
-      Math.floor(tokenCreateMaxSupply) >= 1 &&
-      Number.isSafeInteger(Math.floor(tokenCreateMintAmount)) &&
-      Math.floor(tokenCreateMintAmount) >= 1 &&
-      Math.floor(tokenCreateMintAmount) <= Math.floor(tokenCreateMaxSupply) &&
-      Number.isSafeInteger(Math.floor(tokenCreateMintPriceSats)) &&
-      Math.floor(tokenCreateMintPriceSats) >= TOKEN_MIN_MUTATION_PRICE_SATS,
+      !tokenRegistryResolution.error,
     ) &&
     tokenCreateBytes <= MAX_DATA_CARRIER_BYTES &&
     !busy;
   const idPurchasePayload = useMemo(() => {
-    if (!selectedMarketplaceListing || !idPurchaseOwnerAddress.trim()) {
+    if (!selectedMarketplaceListing || !address) {
       return "";
     }
 
     try {
       return buildIdMarketplaceTransferPayload(
         selectedMarketplaceListing.listingId,
-        idPurchaseOwnerAddress.trim(),
+        address,
         idPurchaseReceiveAddress.trim(),
         marketplaceTransferVersionForListing(selectedMarketplaceListing),
       );
     } catch {
       return "";
     }
-  }, [
-    idPurchaseOwnerAddress,
-    idPurchaseReceiveAddress,
-    selectedMarketplaceListing,
-  ]);
+  }, [address, idPurchaseReceiveAddress, selectedMarketplaceListing]);
   const dnsPurchasePayload = useMemo(() => {
     if (!selectedDnsMarketplaceListing || !dnsPurchaseOwnerAddress.trim()) {
       return "";
@@ -26962,11 +27146,9 @@ export default function App() {
       dnsPurchasePayload ? dataCarrierBytesForPayload(dnsPurchasePayload) : 0,
     [dnsPurchasePayload],
   );
-  const salePriceSats = Math.floor(idSalePriceSats);
   const saleBuyerAddress = idSaleBuyerAddress.trim();
   const saleReceiveAddress = idSaleReceiveAddress.trim();
   const purchaseReceiveAddress = idPurchaseReceiveAddress.trim();
-  const dnsSalePriceValue = Math.floor(dnsSalePriceSats);
   const dnsSaleBuyer = dnsSaleBuyerAddress.trim();
   const dnsSaleReceive = dnsSaleReceiveAddress.trim();
   const dnsPurchaseReceive = dnsPurchaseReceiveAddress.trim();
@@ -26976,8 +27158,7 @@ export default function App() {
       registryAddress &&
       managedIdRecord &&
       managedIdRecord.ownerAddress === address &&
-      Number.isSafeInteger(salePriceSats) &&
-      salePriceSats >= 0 &&
+      !salePriceReason(idSalePriceSats) &&
       (!saleBuyerAddress || isValidBitcoinAddress(saleBuyerAddress, network)) &&
       (!saleReceiveAddress ||
         isValidBitcoinAddress(saleReceiveAddress, network)),
@@ -26988,8 +27169,7 @@ export default function App() {
       dnsRegistryAddress &&
       managedDnsRecord &&
       managedDnsRecord.ownerAddress === address &&
-      Number.isSafeInteger(dnsSalePriceValue) &&
-      dnsSalePriceValue >= 0 &&
+      !salePriceReason(dnsSalePriceSats) &&
       (!dnsSaleBuyer || isValidBitcoinAddress(dnsSaleBuyer, network)) &&
       (!dnsSaleReceive || isValidBitcoinAddress(dnsSaleReceive, network)),
     ) && !busy;
@@ -27029,15 +27209,14 @@ export default function App() {
       selectedMarketplaceListing &&
       listingCanBePurchased(selectedMarketplaceListing) &&
       idPurchasePayload &&
-      isValidBitcoinAddress(idPurchaseOwnerAddress.trim(), network) &&
+      isValidBitcoinAddress(address, network) &&
       (!purchaseReceiveAddress ||
         isValidBitcoinAddress(purchaseReceiveAddress, network)) &&
       (!parsedSaleAuthorization.buyerAddress ||
-        parsedSaleAuthorization.buyerAddress ===
-          idPurchaseOwnerAddress.trim()) &&
+        parsedSaleAuthorization.buyerAddress === address) &&
       (!parsedSaleAuthorization.receiveAddress ||
         parsedSaleAuthorization.receiveAddress ===
-          (purchaseReceiveAddress || idPurchaseOwnerAddress.trim())) &&
+          (purchaseReceiveAddress || address)) &&
       saleAuthorizationCanBroadcast(parsedSaleAuthorization),
     ) &&
     idPurchaseBytes <= MAX_DATA_CARRIER_BYTES &&
@@ -27589,7 +27768,6 @@ export default function App() {
 
   useEffect(() => {
     setIdReceiveAddress(address);
-    setIdPurchaseOwnerAddress(address);
   }, [address, network]);
 
   useEffect(() => {
@@ -27651,7 +27829,7 @@ export default function App() {
     if (pagesPublicationScopeRef.current && pagesPublicationScopeRef.current !== `${network}:${address}`) return;
 
     const draft: DraftMessage = {
-      amountSats,
+      ...draftProofs(amountInput),
       attachment,
       ccRecipient,
       feeRate,
@@ -27663,7 +27841,7 @@ export default function App() {
       socialMode,
       subject,
       updatedAt: new Date().toISOString(),
-      workAmount: workDecimalFromAtoms(messageWorkAmountAtoms),
+      workAmount: draftWorkAmount(messageWorkAmount),
     };
 
     if (!isDraftContentful(draft)) {
@@ -27679,13 +27857,13 @@ export default function App() {
     }
   }, [
     address,
-    amountSats,
+    amountInput,
     attachment,
     ccRecipient,
     composeOpen,
     feeRate,
     memo,
-    messageWorkAmountAtoms,
+    messageWorkAmount,
     network,
     recipient,
     replyParentTxid,
@@ -27694,13 +27872,18 @@ export default function App() {
   ]);
 
   useEffect(() => {
-    if (!messageWorkAttachmentAllowed) {
-      setMessageWorkAmount("0");
-    }
-    if (!bondWorkAttachmentAllowed) {
-      setBondWorkAmount("0");
-    }
-  }, [bondWorkAttachmentAllowed, messageWorkAttachmentAllowed]);
+    // A letter closes with its wallet and waits in Drafts.
+    if (!composeOpen) setMessageWorkAmount(null);
+  }, [address, network]);
+
+  useEffect(() => {
+    // The amount was typed for one wallet. Another one starts again at 0, and
+    // the same one finds it again after it was locked.
+    const wallet = address && `${network}:${address}`;
+    if (!wallet || wallet === bondWorkAmountWalletRef.current) return;
+    bondWorkAmountWalletRef.current = wallet;
+    setBondWorkAmount(null);
+  }, [address, network]);
 
   useEffect(() => {
     if (
@@ -27926,16 +28109,31 @@ export default function App() {
   }, [network, mailWorkUsesIndividualTransfers, mailWorkAttachmentRequested, address, composeOpen, activeFolder, loadWorkMailBatchStatus]);
 
   useEffect(() => {
-    if (network !== "livenet" || !mailWorkFloorHydrationRequired) {
+    if (
+      network !== "livenet" ||
+      !(mailWorkFloorHydrationRequired || bondWorkAttachmentRequested)
+    ) {
       setMailWorkAdmissionError("");
       return;
     }
 
     let cancelled = false;
+    const readPages = new Set<string>();
+    workStateReadPagesRef.current = readPages;
+    // Nobody repeats this read once no WORK is attached, so its page warning ends with it.
+    // When an amount is typed again meanwhile, the next loop shares the read and its warning.
+    const clearReadWarnings = () => readPages.forEach((page) => {
+      if (workStateReadPagesRef.current === readPages || !workStateReadPagesRef.current.has(page)) {
+        clearLastGoodReadWarning(page, "work-floor", nextProofApiReadAttempt());
+      }
+    });
     const refreshMailWorkAdmission = async (signal: AbortSignal) => {
       setMailWorkAdmissionError("");
+      readPages.add(activeWorkspaceStatusKeyRef.current);
       await refreshWorkFloor(true, true).then((quote) => {
-        if (!cancelled && !signal.aborted && !quote && !acceptedWorkFloorQuoteRef.current) {
+        if (cancelled) {
+          clearReadWarnings();
+        } else if (!signal.aborted && !quote && !acceptedWorkFloorQuoteRef.current) {
           setMailWorkAdmissionError(
             "Verified WORK transfer admission is unavailable. Refresh and try again; no transaction can be prepared.",
           );
@@ -27944,8 +28142,8 @@ export default function App() {
     };
 
     const stop = createVisibleReadLoop(refreshMailWorkAdmission, WORK_FLOOR_LIVE_REFRESH_MS);
-    return () => { cancelled = true; stop(); };
-  }, [mailWorkFloorHydrationRequired, network]);
+    return () => { cancelled = true; stop(); clearReadWarnings(); };
+  }, [bondWorkAttachmentRequested, mailWorkFloorHydrationRequired, network]);
 
   useEffect(() => {
     if (
@@ -28526,8 +28724,9 @@ export default function App() {
   function applyDraft(draft: DraftMessage, folder: Folder = "drafts") {
     setRecipient(draft.recipient);
     setCcRecipient(draft.ccRecipient ?? "");
-    setAmountSats(draft.amountSats);
-    setMessageWorkAmount(canonicalWorkDecimal(draft.workAmount) || "0");
+    setAmountSats(draft.amountSats, draft.amountInput);
+    const workAmount = draftWorkAmount(draft.workAmount);
+    setMessageWorkAmount(workAmount === "0" ? null : workAmount);
     setFeeRate(draft.feeRate);
     setSubject(draft.subject ?? "");
     setMemo(draft.memo);
@@ -28752,36 +28951,55 @@ export default function App() {
     });
   }
 
-  function restoreSentAsDraft(message: MailMessage) {
+  function restoreSentAsDraft(message: MailMessage, receipt?: ActionReceipt) {
     if (message.folder !== "sent") {
       return;
     }
 
+    // A batch receipt can retain WORK evidence missing from the Outbox copy.
+    // Both entry points check the same ordered recipients and exact totals.
+    let saved: ActionReceipt | undefined;
+    try {
+      saved = readActionReceipts(localStorage).find(item =>
+        item.network === message.network && item.txid === message.txid);
+    } catch {
+      setStatus({ tone: "bad", text: "Mail could not read the saved transaction. Your draft is unchanged." });
+      return;
+    }
+    const payments = sentDraftPayments(message, saved ?? receipt);
+    if (!payments) {
+      setStatus({
+        tone: "bad",
+        text: "Mail could not restore each recipient’s payment. Your draft is unchanged. Check the transaction before composing a new message.",
+      });
+      return;
+    }
     const draft: DraftMessage = {
-      amountSats: message.amountSats,
+      ...payments,
       attachment: message.attachment,
-      ccRecipient: recipientListText(message.ccRecipients, ""),
       feeRate: message.feeRate,
       from: message.from,
       memo: message.memo,
       network: message.network,
       parentTxid: message.parentTxid,
-      recipient: recipientListText(
-        message.toRecipients ?? message.recipients,
-        message.to,
-      ),
       socialMode: message.socialMode === true,
       subject: message.subject,
       updatedAt: new Date().toISOString(),
-      workAmount: attachedCreditDraftAmount(message.attachedCredits),
     };
 
-    saveDraft(draft);
+    try {
+      saveDraft(draft);
+    } catch {
+      setStatus({ tone: "bad", text: "Mail could not save this draft. Free some local storage and try again." });
+      return;
+    }
     setSavedDraft(draft);
     applyDraft(draft);
     setStatus({
       tone: "good",
-      text: "Dropped message restored as a draft. Review it, then send to sign a fresh transaction.",
+      text: receipt
+        ? "Mail restored as a draft. Check the transaction status before sending again."
+        : "Dropped message restored as a draft. Review it, then send to sign a fresh transaction.",
     });
   }
 
@@ -29094,7 +29312,7 @@ export default function App() {
     setRecipient("");
     setCcRecipient("");
     setAmountSats(DEFAULT_AMOUNT_SATS);
-    setMessageWorkAmount("0");
+    setMessageWorkAmount(null);
     setFeeRate(DEFAULT_FEE_RATE);
     setSubject("");
     setMemo(DEFAULT_MEMO);
@@ -29112,9 +29330,9 @@ export default function App() {
         return false;
       }
       try {
-        const draft: DraftMessage = { amountSats, attachment, ccRecipient, feeRate, from: address, memo, network,
+        const draft: DraftMessage = { ...draftProofs(amountInput), attachment, ccRecipient, feeRate, from: address, memo, network,
           parentTxid: replyParentTxid, recipient, socialMode, subject, updatedAt: new Date().toISOString(),
-          workAmount: messageWorkAmount };
+          workAmount: draftWorkAmount(messageWorkAmount) };
         if (isDraftContentful(draft)) {
           saveDraft(draft);
           if (localStorage.getItem(draftKey(address, network)) !== JSON.stringify(draft)) throw new Error("Draft storage did not retain the complete message.");
@@ -29148,10 +29366,10 @@ export default function App() {
   function composePublish() {
     if (!address || mailSendBusy) return;
     const draft: DraftMessage = {
-      amountSats, attachment, ccRecipient, feeRate, from: address, memo, network,
+      ...draftProofs(amountInput), attachment, ccRecipient, feeRate, from: address, memo, network,
       parentTxid: replyParentTxid, recipient, socialMode, subject,
       updatedAt: new Date().toISOString(),
-      workAmount: workDecimalFromAtoms(messageWorkAmountAtoms),
+      workAmount: draftWorkAmount(messageWorkAmount),
     };
     try {
       // Save the whole Mail composition before changing workspace. Publish
@@ -29205,7 +29423,7 @@ export default function App() {
     setRecipient(context.address);
     setCcRecipient("");
     setAmountSats(DEFAULT_AMOUNT_SATS);
-    setMessageWorkAmount("0");
+    setMessageWorkAmount(null);
     setFeeRate(DEFAULT_FEE_RATE);
     setSubject(draft.title.trim().slice(0, 180));
     setMemo(draft.mode === "body" ? draft.html : "");
@@ -29265,7 +29483,7 @@ export default function App() {
     try {
       if (network !== "livenet" || !address || !window.unisat) throw new Error("Connect the confirmed .pow owner wallet on Mainnet first.");
       if (!subdomain && dnsPageLinkNameError(name)) throw new Error("Enter a valid root or one-level subdomain .pow name.");
-      assertFeeRatePrecision(feeRate);
+      assertUsableFeeRate(feeRate);
       setStatus({ tone: "idle", text: "Verifying .pow ownership, complete page-link history, and the confirmed HTML target…" });
       const snapshot = await readCurrent();
       context.assertCurrent();
@@ -29338,7 +29556,7 @@ export default function App() {
     setRecipient("");
     setCcRecipient("");
     setAmountSats(DEFAULT_AMOUNT_SATS);
-    setMessageWorkAmount("0");
+    setMessageWorkAmount(null);
     setFeeRate(DEFAULT_FEE_RATE);
     setSubject("");
     setMemo(DEFAULT_MEMO);
@@ -29462,7 +29680,7 @@ export default function App() {
     setRecipient(contactTarget(contact));
     setCcRecipient("");
     setAmountSats(DEFAULT_AMOUNT_SATS);
-    setMessageWorkAmount("0");
+    setMessageWorkAmount(null);
     setFeeRate(DEFAULT_FEE_RATE);
     setSubject("");
     setMemo(DEFAULT_MEMO);
@@ -31437,7 +31655,7 @@ export default function App() {
     setRecipient(recipientAddress === "Unknown" ? "" : recipientAddress);
     setCcRecipient("");
     setAmountSats(messageReplyAmount(message));
-    setMessageWorkAmount("0");
+    setMessageWorkAmount(null);
     setSubject(`Re: ${subject}`);
     setMemo("");
     setAttachment(undefined);
@@ -31476,7 +31694,7 @@ export default function App() {
     setRecipient([...targets.values()].join(", "));
     setCcRecipient("");
     setAmountSats(messageReplyAmount(message));
-    setMessageWorkAmount("0");
+    setMessageWorkAmount(null);
     setSubject(`Re: ${subject}`);
     setMemo("");
     setAttachment(undefined);
@@ -31497,7 +31715,7 @@ export default function App() {
     setCcRecipient("");
     setSubject("");
     setMemo(DEFAULT_MEMO);
-    setMessageWorkAmount("0");
+    setMessageWorkAmount(null);
     setAttachment(undefined);
     setReplyParentTxid(undefined);
     setSocialMode(false);
@@ -32452,7 +32670,7 @@ export default function App() {
     setBusy(true);
     try {
       if (!address || !window.unisat) throw new Error("Connect the confirmed parent owner wallet first.");
-      assertFeeRatePrecision(feeRate);
+      assertUsableFeeRate(feeRate);
       if (draft.action !== "revoke" && draft.resolver.trim() && !isValidBitcoinAddress(draft.resolver.trim(), network)) {
         throw new Error("Enter a valid resolver override or leave it empty to inherit the parent resolver.");
       }
@@ -32891,9 +33109,7 @@ export default function App() {
       );
     }
 
-    if (!Number.isSafeInteger(salePriceSats) || salePriceSats < 0) {
-      throw new Error("Sale price must be zero or more proofs.");
-    }
+    assertSalePrice(idSalePriceSats);
 
     if (saleBuyerAddress && !isValidBitcoinAddress(saleBuyerAddress, network)) {
       throw new Error(
@@ -32984,7 +33200,7 @@ export default function App() {
       buyerAddress: saleBuyerAddress,
       id: latestRecord.id,
       nonce: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`,
-      priceSats: salePriceSats,
+      priceSats: idSalePriceSats,
       receiveAddress: saleReceiveAddress,
       sellerAddress: latestRecord.ownerAddress,
       sellerPublicKey,
@@ -33489,7 +33705,8 @@ export default function App() {
       return;
     }
 
-    const ownerAddress = idPurchaseOwnerAddress.trim();
+    // An ID is bought for the connected wallet.
+    const ownerAddress = address;
     const receiveAddress = idPurchaseReceiveAddress.trim();
     const effectiveReceiveAddress = receiveAddress || ownerAddress;
 
@@ -33505,7 +33722,7 @@ export default function App() {
     if (!selectedListing || !listingCanBePurchased(selectedListing)) {
       setStatus({
         tone: "bad",
-        text: "Select an active on-chain listing first.",
+        text: listingEndReason(authorization) || "Select an active on-chain listing first.",
       });
       return;
     }
@@ -33719,9 +33936,7 @@ export default function App() {
       );
     }
 
-    if (!Number.isSafeInteger(dnsSalePriceValue) || dnsSalePriceValue < 0) {
-      throw new Error("Sale price must be zero or more proofs.");
-    }
+    assertSalePrice(dnsSalePriceSats);
 
     if (dnsSaleBuyer && !isValidBitcoinAddress(dnsSaleBuyer, network)) {
       throw new Error(
@@ -33815,7 +34030,7 @@ export default function App() {
       buyerAddress: dnsSaleBuyer,
       id: latestRecord.id,
       nonce: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`,
-      priceSats: dnsSalePriceValue,
+      priceSats: dnsSalePriceSats,
       receiveAddress: dnsSaleReceive,
       sellerAddress: latestRecord.ownerAddress,
       sellerPublicKey,
@@ -34332,7 +34547,7 @@ export default function App() {
     if (!selectedListing || !listingCanBePurchased(selectedListing)) {
       setStatus({
         tone: "bad",
-        text: "Select an active on-chain listing first.",
+        text: listingEndReason(authorization) || "Select an active on-chain listing first.",
       });
       return;
     }
@@ -34748,6 +34963,10 @@ export default function App() {
     if (mailSendInFlightRef.current || mailSendBusy) {
       return;
     }
+    if (!Number.isSafeInteger(amountSats) || amountSats < 1) {
+      setStatus({ tone: "bad", text: "Enter a whole number of proofs for each recipient and check the total." });
+      return;
+    }
     if (uncertainMailBroadcast) {
       setStatus({ tone: "bad", text: mailRecoveryReason });
       return;
@@ -34886,6 +35105,10 @@ export default function App() {
       }
 
       const resolvedRoutes = canonicalMailRecipients(resolvedRecipients.recipients, resolvedCcRecipients.recipients, network);
+      if (!Number.isSafeInteger(amountSats * resolvedRoutes.length)) {
+        setStatus({ tone: "bad", text: "The total payment is too large. Enter fewer proofs per recipient." });
+        return;
+      }
       setStatus({ tone: "idle", text: "Building PSBT..." });
       await ensureWalletNetwork(window.unisat, network, address);
 
@@ -34903,7 +35126,7 @@ export default function App() {
         );
       }
 
-      const satoshis = Math.floor(amountSats);
+      const satoshis = amountSats;
       const mailRecipients: MailRecipient[] = resolvedRoutes.map(route => ({ address: route.address,
         amountSats: satoshis, display: route.label, id: route.id }));
       const toRecipients = mailRecipients.filter((_, index) => resolvedRoutes[index].role === "To");
@@ -35293,7 +35516,7 @@ export default function App() {
       setComposeOpen(false);
       setAttachment(undefined);
       setCcRecipient("");
-      setMessageWorkAmount("0");
+      setMessageWorkAmount(null);
       setSubject("");
       setSocialMode(false);
       setReplyParentTxid(undefined);
@@ -35715,7 +35938,8 @@ export default function App() {
         );
       }
       setInfinityBondRecipient("");
-      setBondWorkAmount("0");
+      // Only the amount that went into this bond ends with it.
+      setBondWorkAmount((current) => (current === typedBondWorkAmount ? null : current));
       setStatus(
         goodBroadcastStatus(
           `${infinityBondAmountValue.toLocaleString()} proof ${activeBondConfig.displayName}${pendingWorkTransfer ? ` with ${tokenAmountDisplay(pendingWorkTransfer, pendingWorkTransfer.amount, pendingWorkTransfer.amountAtoms)} WORK` : ""} broadcast: ${shortAddress(txid)}.`,
@@ -35817,9 +36041,9 @@ export default function App() {
     }
 
     const ticker = normalizedTokenTicker;
-    const maxSupply = Math.floor(tokenCreateMaxSupply);
-    const mintAmount = Math.floor(tokenCreateMintAmount);
-    const mintPriceSats = Math.floor(tokenCreateMintPriceSats);
+    const maxSupply = tokenCreateMaxSupply;
+    const mintAmount = tokenCreateMintAmount;
+    const mintPriceSats = tokenCreateMintPriceSats;
     const registryAddress = tokenResolvedRegistryAddress;
     const registryError = tokenRegistryResolution.error?.replace(
       "before sending to this ID",
@@ -35829,13 +36053,7 @@ export default function App() {
     if (
       !ticker ||
       reservationError ||
-      !Number.isSafeInteger(maxSupply) ||
-      maxSupply < 1 ||
-      !Number.isSafeInteger(mintAmount) ||
-      mintAmount < 1 ||
-      mintAmount > maxSupply ||
-      !Number.isSafeInteger(mintPriceSats) ||
-      mintPriceSats < TOKEN_MIN_MUTATION_PRICE_SATS ||
+      !validCreditAmounts(maxSupply, mintAmount, mintPriceSats) ||
       !registryAddress ||
       tokenRegistryResolution.error
     ) {
@@ -36642,7 +36860,7 @@ export default function App() {
     const marketContext = captureActionContext();
     event.preventDefault();
     const token = walletTransferToken;
-    const priceSats = Math.floor(tokenListPriceSats);
+    const priceSats = tokenListPriceSats;
     const buyerAddress = tokenListBuyerAddress.trim();
     const workListing = Boolean(token && isWorkToken(token));
     const workV8TermsSelected =
@@ -36669,16 +36887,14 @@ export default function App() {
         ? workV8TermsSelected
           ? !workAmoV8FaceProofsAllowed(tokenListFaceProofs)
           : !workAmoV6FaceProofsAllowed(tokenListFaceProofs)
-        : !parsedAmount ||
-          !Number.isSafeInteger(priceSats) ||
-          priceSats < 1) ||
+        : !parsedAmount || Boolean(salePriceReason(priceSats))) ||
       (buyerAddress && !isValidBitcoinAddress(buyerAddress, "livenet"))
     ) {
       setStatus({
         tone: "bad",
         text: workListing
           ? workV8TermsSelected
-            ? "Choose a 25,000- or 250,000-proof AMO face and a valid optional buyer lock."
+            ? "Choose a 25,000-, 250,000- or 2,500,000-proof AMO face and a valid optional buyer lock."
             : "Choose a 20,000, 50,000, or 100,000-proof AMO V6 face and a valid optional buyer lock."
           : "Enter a valid listing amount, price, and optional buyer lock.",
       });
@@ -36914,6 +37130,7 @@ export default function App() {
         payload, registry: latestToken.registryAddress, context: marketContext, kind: "credit",
         payments: [registryPayment, ...postProtocolPayments],
         labels,
+        keptFees: postProtocolPayments.length > 1 ? "registry, liquidity and miner" : undefined,
         revalidate: async () => {
           if (workListing && preparedWorkListingMode) {
             const fresh = await freshWorkWriteMode(preparedWorkListingMode);
@@ -37296,6 +37513,12 @@ export default function App() {
         tone: "bad",
         text: "You cannot buy your own credit listing from the same wallet.",
       });
+      return;
+    }
+
+    const endReason = listingEndReason(listing.saleAuthorization);
+    if (endReason) {
+      setStatus({ tone: "bad", text: endReason });
       return;
     }
 
@@ -38073,12 +38296,8 @@ export default function App() {
         setStatus({ tone: "idle", text: "Signed Mail evidence is retained. Inspect the saved draft and check the transaction status before spending WORK again." });
         return;
       }
-      const draft: DraftMessage = { amountSats: message.recipients?.[0]?.amountSats ?? amountSats,
-        attachment: message.attachment, ccRecipient: field("Mail CC"), feeRate: message.feeRate,
-        from: message.from, memo: message.memo, network: message.network,
-        parentTxid: message.parentTxid, recipient: field("Mail To"), socialMode: false,
-        subject: message.subject, updatedAt: new Date().toISOString(), workAmount: field("WORK each") };
-      saveDraft(draft); setSavedDraft(draft); applyDraft(draft);
+      restoreSentAsDraft({ ...message, folder: "sent" }, receipt);
+      return;
     } else if (receipt.key.startsWith("registerId:")) {
       setIdName(receipt.key.slice("registerId:".length)); setIdReceiveAddress(field("Mail receiver")); setIdPgpKey(field("PGP public key"));
       if (!idLaunchMode) openFolder("ids");
@@ -38256,7 +38475,6 @@ export default function App() {
           dnsSaleReceiveAddress={dnsSaleReceiveAddress}
           dnsMarketplaceAction={dnsMarketplaceAction}
           idPurchaseBytes={idPurchaseBytes}
-          idPurchaseOwnerAddress={idPurchaseOwnerAddress}
           idPurchaseReceiveAddress={idPurchaseReceiveAddress}
           idSaleAuthorization={idSaleAuthorization}
           idSaleBuyerAddress={idSaleBuyerAddress}
@@ -38305,7 +38523,6 @@ export default function App() {
           setDnsSaleBuyerAddress={setDnsSaleBuyerAddress}
           setDnsSalePriceSats={setDnsSalePriceSats}
           setDnsSaleReceiveAddress={setDnsSaleReceiveAddress}
-          setIdPurchaseOwnerAddress={setIdPurchaseOwnerAddress}
           setIdPurchaseReceiveAddress={setIdPurchaseReceiveAddress}
           setIdSaleBuyerAddress={setIdSaleBuyerAddress}
           setIdSalePriceSats={setIdSalePriceSats}
@@ -38359,7 +38576,6 @@ export default function App() {
               JSON.stringify(listing.saleAuthorization, null, 2),
             );
             setIdSelectedListingId(listing.listingId);
-            setIdPurchaseOwnerAddress(address);
             setIdPurchaseReceiveAddress(listing.receiveAddress ?? "");
           }}
           onRefreshBonds={refreshBondMarkets}
@@ -38502,7 +38718,8 @@ export default function App() {
         bondBytes={infinityBondBytes}
         bondRecipient={infinityBondRecipient}
         bondRecipientResolution={infinityBondResolution}
-        bondWorkAmount={bondWorkAmount}
+        bondWorkAdmissionReason={bondWorkAdmissionReason}
+        bondWorkAmount={bondWorkAmountText}
         bondWorkAttachmentVisible={bondWorkAttachmentVisible}
         bondWorkBalanceError={bondWorkBalanceError}
         bondWorkBalanceLoaded={bondWorkBalanceLoaded}
@@ -38756,7 +38973,7 @@ export default function App() {
             </div>
             <ComposePane
               allowLinkedFiles={!pagesRoute && !pagesPublicationScopeRef.current}
-              amountSats={amountSats} attachment={attachment} busy={mailSendBusy || pagesDnsLinkInFlightRef.current} contacts={contactsForNetwork}
+              amountInput={amountInput} amountSats={amountSats} attachment={attachment} busy={mailSendBusy || pagesDnsLinkInFlightRef.current} contacts={contactsForNetwork}
               feeRate={feeRate} memo={memo} dataCarrierBytes={composeDataCarrierBytes} network={network} draftMode onDiscardDraft={discardDraft} onPublish={composePublish}
               ccRecipient={ccRecipient} ccRecipientError={Boolean(ccRecipientResolution.error)} ccRecipientNote={ccRecipientNote}
               parentTxid={replyParentTxid} recipient={recipient} recipientError={Boolean(recipientResolution.error)} recipientNote={recipientNote}
@@ -39626,7 +39843,6 @@ export default function App() {
             dnsSaleReceiveAddress={dnsSaleReceiveAddress}
             dnsMarketplaceAction={dnsMarketplaceAction}
             idPurchaseBytes={idPurchaseBytes}
-            idPurchaseOwnerAddress={idPurchaseOwnerAddress}
             idPurchaseReceiveAddress={idPurchaseReceiveAddress}
             idSaleAuthorization={idSaleAuthorization}
             idSaleBuyerAddress={idSaleBuyerAddress}
@@ -39662,7 +39878,6 @@ export default function App() {
             setDnsSaleBuyerAddress={setDnsSaleBuyerAddress}
             setDnsSalePriceSats={setDnsSalePriceSats}
             setDnsSaleReceiveAddress={setDnsSaleReceiveAddress}
-            setIdPurchaseOwnerAddress={setIdPurchaseOwnerAddress}
             setIdPurchaseReceiveAddress={setIdPurchaseReceiveAddress}
             setIdSaleBuyerAddress={setIdSaleBuyerAddress}
             setIdSalePriceSats={setIdSalePriceSats}
@@ -39710,7 +39925,6 @@ export default function App() {
                 JSON.stringify(listing.saleAuthorization, null, 2),
               );
               setIdSelectedListingId(listing.listingId);
-              setIdPurchaseOwnerAddress(address);
               setIdPurchaseReceiveAddress(listing.receiveAddress ?? "");
             }}
             onRefreshBonds={refreshBondMarkets}
@@ -39902,7 +40116,8 @@ export default function App() {
             bondBytes={infinityBondBytes}
             bondRecipient={infinityBondRecipient}
             bondRecipientResolution={infinityBondResolution}
-            bondWorkAmount={bondWorkAmount}
+            bondWorkAdmissionReason={bondWorkAdmissionReason}
+            bondWorkAmount={bondWorkAmountText}
             bondWorkAttachmentVisible={bondWorkAttachmentVisible}
             bondWorkBalanceError={bondWorkBalanceError}
             bondWorkBalanceLoaded={bondWorkBalanceLoaded}
@@ -40237,7 +40452,7 @@ export default function App() {
               ) : activeFolder === "drafts" && composeOpen ? (
                 <ComposePane
               allowLinkedFiles={!pagesRoute && !pagesPublicationScopeRef.current}
-                  amountSats={amountSats}
+                  amountInput={amountInput} amountSats={amountSats}
                   attachment={attachment}
                   busy={mailSendBusy}
                   contacts={contactsForNetwork}
@@ -40300,7 +40515,7 @@ export default function App() {
               ) : composeOpen ? (
                 <ComposePane
               allowLinkedFiles={!pagesRoute && !pagesPublicationScopeRef.current}
-                  amountSats={amountSats}
+                  amountInput={amountInput} amountSats={amountSats}
                   attachment={attachment}
                   busy={mailSendBusy}
                   contacts={contactsForNetwork}
@@ -41673,7 +41888,7 @@ function ActivityWorkspace({
             <span>Search activity</span>
             <input
               autoComplete="off"
-              onChange={(event) => setQuery(event.target.value)}
+              onChange={(event) => setQuery(typedAddresses(event.target.value))}
               placeholder="address, user@proofofwork.me, or txid"
               spellCheck={false}
               value={query}
@@ -42040,6 +42255,7 @@ type InfinityAppProps = {
   bondConfig: BondUiConfig;
   bondRecipient: string;
   bondRecipientResolution: RecipientResolution;
+  bondWorkAdmissionReason: string;
   bondWorkAmount: string;
   bondWorkAttachmentVisible: boolean;
   bondWorkBalanceError: string;
@@ -42118,6 +42334,7 @@ function InfinityApp({
   bondConfig,
   bondRecipient,
   bondRecipientResolution,
+  bondWorkAdmissionReason,
   bondWorkAmount,
   bondWorkAttachmentVisible,
   bondWorkBalanceError,
@@ -42582,12 +42799,7 @@ function InfinityApp({
             <div className="token-form-grid">
               <label>
                 Proofs
-                <input
-                  min={1}
-                  onChange={(event) => setBondAmount(Number(event.target.value))}
-                  type="number"
-                  value={bondAmount}
-                />
+                <WholeProofInput aria-label="Proofs" amount={bondAmount} disabled={busy} setAmount={setBondAmount} />
               </label>
               <label>
                 Recipient
@@ -42644,7 +42856,7 @@ function InfinityApp({
                     : `${bondConfig.ticker} credit`}
                 </span>
                 <strong>
-                  {Math.max(0, Math.floor(bondAmount || 0)).toLocaleString()} {inceptionAccounting ? "proofs" : bondConfig.ticker}
+                  {Number.isSafeInteger(bondAmount) && bondAmount >= 1 ? bondAmount.toLocaleString() : "—"} {inceptionAccounting ? "proofs" : bondConfig.ticker}
                 </strong>
               </div>
               <div>
@@ -42680,7 +42892,22 @@ function InfinityApp({
               </p>
             ) : null}
             <FeeRateControl feeRate={feeRate} setFeeRate={setFeeRate} />
-            <button className="primary" disabled={!canCreateBond} type="submit">
+            {bondWorkAdmissionReason ? (
+              <p
+                aria-live="polite"
+                className="field-note"
+                id="bond-work-status"
+                role="status"
+              >
+                {bondWorkAdmissionReason}
+              </p>
+            ) : null}
+            <button
+              aria-describedby={bondWorkAdmissionReason ? "bond-work-status" : undefined}
+              className="primary"
+              disabled={!canCreateBond}
+              type="submit"
+            >
               <span className="button-content">
                 <Send size={16} />
                 <span>Create bond</span>
@@ -43547,6 +43774,9 @@ function TokenWalletWorkspace({
     workFloorQuote,
     listFaceProofs,
   );
+  const selectedListTier = selectedListTokenIsWork
+    ? workAmoLiquidityTier(listFaceProofs)
+    : null;
   const selectedWalletBalance = selectedListToken
     ? balances.find(
         (balance) => balance.token.tokenId === selectedListToken.tokenId,
@@ -43598,6 +43828,9 @@ function TokenWalletWorkspace({
     : exactIntegerNumber(normalizedListAmount);
   const normalizedListPriceSats =
     Number.isFinite(listPriceSats) && listPriceSats > 0 ? listPriceSats : 0;
+  const listPriceReason = isWorkToken(selectedListToken ?? {})
+    ? ""
+    : salePriceReason(listPriceSats);
   const listUnitPriceSats =
     normalizedListAmountNumber > 0
       ? normalizedListPriceSats / normalizedListAmountNumber
@@ -43809,14 +44042,9 @@ function TokenWalletWorkspace({
             </label>
             <label>
               Split fee proofs/vB
-              <input
-                min={0.1}
-                onChange={(event) =>
-                  setPrepareTransferFeeRate(Number(event.target.value))
-                }
-                step={FEE_RATE_STEP}
-                type="number"
-                value={prepareTransferFeeRate || ""}
+              <FeeRateInput
+                feeRate={prepareTransferFeeRate}
+                setFeeRate={setPrepareTransferFeeRate}
               />
             </label>
           </div>
@@ -44258,10 +44486,8 @@ function TokenWalletWorkspace({
               WORK settlement admission will be rechecked against the live
               canonical tip before any transaction is prepared.
             </p>
-          ) : selectedListTokenIsWork && listFaceProofs === WORK_AMO_EXPANDED_FACE_PROOFS && !workAmoListingEnabled ? (
-            <p className="field-note">
-              New 250,000-proof listings are waiting for verified declaration, index and live admission.
-            </p>
+          ) : selectedListTier && !workAmoListingEnabled ? (
+            <p className="field-note">{workAmoTierWaitingText(listFaceProofs)}</p>
           ) : selectedListTokenIsWork && !workAmoListingEnabled ? (
             <p className="field-note">
               New proof-native AMO units are temporarily read-only because
@@ -44387,16 +44613,16 @@ function TokenWalletWorkspace({
                   </label>
                   <label>
                     {selectedListTokenIsBond ? "Hard price proofs" : "Price proofs"}
-                    <input
-                      min={1}
-                      onChange={(event) =>
-                        setListPriceSats(Number(event.target.value))
-                      }
-                      type="number"
-                      value={listPriceSats}
+                    <WholePriceInput
+                      describedBy={listPriceReason ? "list-price-note" : undefined}
+                      price={listPriceSats}
+                      setPrice={setListPriceSats}
                     />
                   </label>
                 </div>
+                {listPriceReason ? (
+                  <p className="field-note bad" id="list-price-note">{listPriceReason}</p>
+                ) : null}
                 <div className="token-list-price-reference">
                   <div>
                     <span>List unit</span>
@@ -44469,12 +44695,26 @@ function TokenWalletWorkspace({
                 <span>Locked ticket</span>
                 <strong>{TOKEN_LISTING_ANCHOR_VALUE_SATS.toLocaleString()} proofs</strong>
               </div>
-              {selectedListTokenIsWork && listFaceProofs === WORK_AMO_EXPANDED_FACE_PROOFS && (
-                <div>
-                  <span>Liquidity fee</span>
-                  <strong>{WORK_AMO_LIQUIDITY_FEE_SATS.toLocaleString()} proofs</strong>
+              {selectedListTier?.fees.map(({ address: feeAddress, sats }) => (
+                <div key={feeAddress}>
+                  <span>{workAmoLiquidityFeeLabel(selectedListTier, feeAddress)}</span>
+                  <strong>{sats.toLocaleString()} proofs</strong>
+                  <code className="mono">{feeAddress}</code>
                 </div>
-              )}
+              ))}
+              {selectedListTier ? (
+                <div>
+                  <span>Total before miner fee</span>
+                  <strong>
+                    {(
+                      TOKEN_MIN_MUTATION_PRICE_SATS +
+                      TOKEN_LISTING_ANCHOR_VALUE_SATS +
+                      selectedListTier.totalFeeSats
+                    ).toLocaleString()}{" "}
+                    proofs
+                  </strong>
+                </div>
+              ) : null}
             </div>
             {selectedListTokenIsWork &&
             selectedWalletBalance?.pendingWorkListingAmountUnknown ? (
@@ -44485,7 +44725,12 @@ function TokenWalletWorkspace({
               </p>
             ) : null}
             <FeeRateControl feeRate={feeRate} setFeeRate={setFeeRate} />
-            <button className="primary" disabled={!canList || listing} type="submit">
+            <button
+              aria-describedby={listPriceReason ? "list-price-note" : undefined}
+              className="primary"
+              disabled={!canList || listing}
+              type="submit"
+            >
               <span className="button-content">
                 <Tag size={16} />
                 <span>
@@ -45340,10 +45585,10 @@ function TokenWorkspace({
   const createTickerReservationMessage =
     tokenTickerReservationError(createTicker);
   const createTickerLabel = normalizeTokenTicker(createTicker) || "TOKEN";
-  const createPricePerToken =
-    createMintAmount > 0 ? createMintPriceSats / createMintAmount : 0;
   const createHasMintPreview =
-    createMintAmount > 0 && createMintPriceSats > 0;
+    createMintAmount > 0 && createMintPriceSats >= TOKEN_MIN_MUTATION_PRICE_SATS;
+  const createPricePerToken =
+    createHasMintPreview ? createMintPriceSats / createMintAmount : 0;
   const createMintUsd = satsToUsd(createMintPriceSats, btcUsd);
   const createUnitUsd = satsToUsd(createPricePerToken, btcUsd);
   const selectedMintUsd = satsToUsd(selectedToken?.mintPriceSats ?? 0, btcUsd);
@@ -46045,14 +46290,9 @@ function TokenWorkspace({
             </label>
             <label>
               Split fee proofs/vB
-              <input
-                min={0.1}
-                onChange={(event) =>
-                  setPrepareFeeRate(Number(event.target.value))
-                }
-                step={FEE_RATE_STEP}
-                type="number"
-                value={prepareFeeRate || ""}
+              <FeeRateInput
+                feeRate={prepareFeeRate}
+                setFeeRate={setPrepareFeeRate}
               />
             </label>
           </div>
@@ -47125,38 +47365,35 @@ function TokenWorkspace({
               </label>
               <label>
                 Max supply
-                <input
+                <WholeProofInput
+                  aria-label="Max supply"
+                  amount={createMaxSupply}
                   min={1}
-                  onChange={(event) =>
-                    setCreateMaxSupply(Number(event.target.value))
-                  }
                   placeholder={String(WORK_TOKEN_MAX_SUPPLY)}
-                  type="number"
-                  value={createMaxSupply || ""}
+                  disabled={creatingToken}
+                  setAmount={setCreateMaxSupply}
                 />
               </label>
               <label>
                 Mint amount
-                <input
+                <WholeProofInput
+                  aria-label="Mint amount"
+                  amount={createMintAmount}
                   min={1}
-                  onChange={(event) =>
-                    setCreateMintAmount(Number(event.target.value))
-                  }
                   placeholder={String(WORK_TOKEN_MINT_AMOUNT)}
-                  type="number"
-                  value={createMintAmount || ""}
+                  disabled={creatingToken}
+                  setAmount={setCreateMintAmount}
                 />
               </label>
               <label>
                 Mint price proofs
-                <input
+                <WholeProofInput
+                  aria-label="Mint price proofs"
+                  amount={createMintPriceSats}
                   min={TOKEN_MIN_MUTATION_PRICE_SATS}
-                  onChange={(event) =>
-                    setCreateMintPriceSats(Number(event.target.value))
-                  }
                   placeholder={String(WORK_TOKEN_MINT_PRICE_SATS)}
-                  type="number"
-                  value={createMintPriceSats || ""}
+                  disabled={creatingToken}
+                  setAmount={setCreateMintPriceSats}
                 />
               </label>
               <label className="wide">
@@ -47187,6 +47424,7 @@ function TokenWorkspace({
             <div className="token-template-action">
               <button
                 className="secondary small"
+                disabled={creatingToken}
                 onClick={applyTokenTemplate}
                 type="button"
               >
@@ -50408,7 +50646,7 @@ function IdLaunchApp({
               </label>
             </div>
 
-            <details className="id-advanced">
+            <details className="id-advanced" onInvalid={(event) => { event.currentTarget.open = true; }}>
               <summary>Advanced options</summary>
               <div className="id-advanced-content">
                 <label>
@@ -53821,7 +54059,11 @@ function TokenMarketplacePanel({
     "amo" | "v4-relic" | "v1-relic"
   >("amo");
   const [workBookTab, setWorkBookTab] = useState<`${WorkBookFace}`>("25000");
-  const selectedWorkFace = workBookTab === "25000" ? WORK_AMO_FACE_PROOFS[0] : WORK_AMO_EXPANDED_FACE_PROOFS;
+  const workBookAvailable = (face: WorkBookFace) =>
+    !summary.browseVersion || workBookServed(summary.browseWorkFaceCounts, face);
+  const selectedWorkFace = WORK_AMO_FACE_PROOFS.find(
+    (face) => `${face}` === workBookTab && workBookAvailable(face),
+  ) ?? WORK_AMO_FACE_PROOFS[0];
   const [workV1RefundSnapshot, setWorkV1RefundSnapshot] = useState<
     WorkMarketV1RefundListing[] | null
   >(null);
@@ -54484,6 +54726,11 @@ function TokenMarketplacePanel({
     workAmoListingCanAttemptFreshPreflight(workFloorQuote, workBookFace);
   const workAmoListingWritesReadyNow =
     workAmoListingWritesReady(workFloorQuote) && workAmoListingWritesEnabled;
+  // The browse copy closes every write flag, so it cannot say whether a larger book is open.
+  const workBookCheckedAtSigning =
+    workFloorQuote?.workAmoV8?.displayOnly === true &&
+    Boolean(workAmoLiquidityTier(workBookFace)) &&
+    workV8CanAttemptFreshPreflight(workFloorQuote);
   const workAmoWriteReasonCode = String(
     (workAmoV8TermsVisible
       ? workFloorQuote?.workAmoV8?.reasonCode
@@ -54589,7 +54836,7 @@ function TokenMarketplacePanel({
                 <h3>WORK AMO State</h3>
                 <p>
                   {workAmoV8TermsVisible
-                    ? "WORK has separate books for 25,000-proof and 250,000-proof units. Confirmation derives the exact 16-decimal WORK amount from canonical network value immediately before each listing."
+                    ? "WORK has separate books for 25,000-proof, 250,000-proof and 2,500,000-proof units. Confirmation derives the exact 16-decimal WORK amount from canonical network value immediately before each listing."
                     : "Until the V8 declaration boundary, V6 remains authoritative with 20,000, 50,000, and 100,000-proof faces at exact 8-decimal WORK precision."}{" "}
                   Once confirmed under its active protocol, those terms are
                   frozen; later value changes do not reprice seals or
@@ -54759,7 +55006,9 @@ function TokenMarketplacePanel({
                           ? "Ready · canonical proof state indexed"
                           : workAmoListingWritesEnabled
                             ? "Fresh preflight · canonical proof state indexed"
-                            : `Temporarily unavailable${workAmoWriteReasonCode ? ` · ${workAmoWriteReasonCode}` : ""}`}
+                            : workBookCheckedAtSigning
+                              ? "Checked when a listing is signed"
+                              : `Temporarily unavailable${workAmoWriteReasonCode ? ` · ${workAmoWriteReasonCode}` : ""}`}
                       </span>
                     </div>
                     <p className="field-note">
@@ -55480,7 +55729,7 @@ function TokenMarketplacePanel({
                 workMarketplaceVersion === "v4-relic"
                   ? "Confirmed pre-V8 listings are immutable relic history. They are not sealable, purchasable, or delistable through governed AMO after the V8 boundary."
                   : selectedMarketTokenIsWork
-                    ? "Each listing commits its proof face. Confirmation freezes its exact WORK amount. The 250,000-proof book opens for new listings once its declaration and live admission checks are ready."
+                    ? "Each listing commits its proof face. Confirmation freezes its exact WORK amount. Each larger book opens through its own confirmed declaration."
                   : selectedMarketToken
                   ? `${selectedMarketToken.ticker} listings only. Buyers spend the sealed ticket and pay the seller plus registry.`
                   : "Open listings reserve seller balance, then buyers spend the sealed ticket and pay the seller plus registry."}
@@ -55492,11 +55741,13 @@ function TokenMarketplacePanel({
             items={WORK_AMO_FACE_PROOFS.map((face) => ({
               id: `${face}` as const,
               label: `${face.toLocaleString()} proofs`,
-              count: summary.browseWorkFaceCounts?.[face]?.all.toLocaleString(),
+              count: workBookAvailable(face)
+                ? summary.browseWorkFaceCounts?.[face]?.all.toLocaleString() : "Not available yet",
+              disabled: !workBookAvailable(face),
               tabId: `work-amo-face-tab-${face}`, panelId: `work-amo-face-book-${face}`,
             }))}
             onChange={setWorkBookTab}
-            value={workBookTab}
+            value={`${workBookFace}`}
           />}
           {workBookFace && WORK_AMO_FACE_PROOFS.filter((face) => face !== workBookFace).map((face) =>
             <div aria-labelledby={`work-amo-face-tab-${face}`} hidden id={`work-amo-face-book-${face}`} key={face} role="tabpanel" />
@@ -55522,6 +55773,10 @@ function TokenMarketplacePanel({
               WORK settlement admission will be rechecked against the live
               canonical tip before any purchase is prepared.
             </p>
+          ) : workBookFace && workAmoLiquidityTier(workBookFace) &&
+            workAmoListingWritesReady(workFloorQuote) &&
+            !workAmoListingWritesEnabled ? (
+            <p className="field-note">{workAmoTierWaitingText(workBookFace)}</p>
           ) : selectedMarketTokenIsWork &&
             !workAmoListingWritesEnabled ? (
             <p className="field-note">
@@ -56494,7 +56749,6 @@ function MarketplaceApp({
   dnsSaleReceiveAddress,
   dnsMarketplaceAction,
   idPurchaseBytes,
-  idPurchaseOwnerAddress,
   idPurchaseReceiveAddress,
   idSaleAuthorization,
   idSaleBuyerAddress,
@@ -56529,7 +56783,6 @@ function MarketplaceApp({
   setDnsSaleBuyerAddress,
   setDnsSalePriceSats,
   setDnsSaleReceiveAddress,
-  setIdPurchaseOwnerAddress,
   setIdPurchaseReceiveAddress,
   setIdSaleBuyerAddress,
   setIdSalePriceSats,
@@ -56590,7 +56843,6 @@ function MarketplaceApp({
   dnsSaleReceiveAddress: string;
   dnsMarketplaceAction: IdMarketplaceAction;
   idPurchaseBytes: number;
-  idPurchaseOwnerAddress: string;
   idPurchaseReceiveAddress: string;
   idSaleAuthorization: string;
   idSaleBuyerAddress: string;
@@ -56625,7 +56877,6 @@ function MarketplaceApp({
   setDnsSaleBuyerAddress: (value: string) => void;
   setDnsSalePriceSats: (value: number) => void;
   setDnsSaleReceiveAddress: (value: string) => void;
-  setIdPurchaseOwnerAddress: (value: string) => void;
   setIdPurchaseReceiveAddress: (value: string) => void;
   setIdSaleBuyerAddress: (value: string) => void;
   setIdSalePriceSats: (value: number) => void;
@@ -57192,7 +57443,7 @@ function MarketplaceApp({
             canPurchaseId={canPurchaseId}
             feeRate={feeRate}
             idPurchaseBytes={idPurchaseBytes}
-            idPurchaseOwnerAddress={idPurchaseOwnerAddress}
+            idPurchaseOwnerAddress={address}
             idPurchaseReceiveAddress={idPurchaseReceiveAddress}
             idSaleAuthorization={idSaleAuthorization}
             idSaleBuyerAddress={idSaleBuyerAddress}
@@ -57202,7 +57453,6 @@ function MarketplaceApp({
             managedId={managedId}
             network="livenet"
             publishListing={publishListing}
-            setIdPurchaseOwnerAddress={setIdPurchaseOwnerAddress}
             setIdPurchaseReceiveAddress={setIdPurchaseReceiveAddress}
             setIdSaleBuyerAddress={setIdSaleBuyerAddress}
             setIdSalePriceSats={setIdSalePriceSats}
@@ -57528,7 +57778,6 @@ function MarketplaceWorkspace({
   dnsSaleReceiveAddress,
   dnsMarketplaceAction,
   idPurchaseBytes,
-  idPurchaseOwnerAddress,
   idPurchaseReceiveAddress,
   idSaleAuthorization,
   idSaleBuyerAddress,
@@ -57562,7 +57811,6 @@ function MarketplaceWorkspace({
   setDnsSaleBuyerAddress,
   setDnsSalePriceSats,
   setDnsSaleReceiveAddress,
-  setIdPurchaseOwnerAddress,
   setIdPurchaseReceiveAddress,
   setIdSaleBuyerAddress,
   setIdSalePriceSats,
@@ -57618,7 +57866,6 @@ function MarketplaceWorkspace({
   dnsSaleReceiveAddress: string;
   dnsMarketplaceAction: IdMarketplaceAction;
   idPurchaseBytes: number;
-  idPurchaseOwnerAddress: string;
   idPurchaseReceiveAddress: string;
   idSaleAuthorization: string;
   idSaleBuyerAddress: string;
@@ -57652,7 +57899,6 @@ function MarketplaceWorkspace({
   setDnsSaleBuyerAddress: (value: string) => void;
   setDnsSalePriceSats: (value: number) => void;
   setDnsSaleReceiveAddress: (value: string) => void;
-  setIdPurchaseOwnerAddress: (value: string) => void;
   setIdPurchaseReceiveAddress: (value: string) => void;
   setIdSaleBuyerAddress: (value: string) => void;
   setIdSalePriceSats: (value: number) => void;
@@ -58009,7 +58255,7 @@ function MarketplaceWorkspace({
           canPurchaseId={canPurchaseId}
           feeRate={feeRate}
           idPurchaseBytes={idPurchaseBytes}
-          idPurchaseOwnerAddress={idPurchaseOwnerAddress}
+          idPurchaseOwnerAddress={address}
           idPurchaseReceiveAddress={idPurchaseReceiveAddress}
           idSaleAuthorization={idSaleAuthorization}
           idSaleBuyerAddress={idSaleBuyerAddress}
@@ -58019,7 +58265,6 @@ function MarketplaceWorkspace({
           managedId={managedId}
           network={network}
           publishListing={publishListing}
-          setIdPurchaseOwnerAddress={setIdPurchaseOwnerAddress}
           setIdPurchaseReceiveAddress={setIdPurchaseReceiveAddress}
           setIdSaleBuyerAddress={setIdSaleBuyerAddress}
           setIdSalePriceSats={setIdSalePriceSats}
@@ -58434,7 +58679,7 @@ function ContactsWorkspace({
   onRemove: (contact: ContactRecord) => void;
 }) {
   const [name, setName] = useState("");
-  const [target, setTarget] = useState("");
+  const [target, setTarget] = useAddressField();
   const [saving, setSaving] = useState(false);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -59237,7 +59482,7 @@ function MarketplaceListingList({
         <div>
           <h3>Active Listings</h3>
           <p>
-            On-chain {assetLabel.toLowerCase()} listings are canceled by
+            On-chain {assetLabel.toLowerCase()} listings are closed by
             delisting, expiry, or any ownership transfer.
           </p>
         </div>
@@ -59296,6 +59541,8 @@ function MarketplaceListingList({
           {listingPage.items.map((listing) => {
             const pendingSeal = pendingSealByListingId.get(listing.listingId);
             const sealTxid = listing.sealTxid ?? pendingSeal?.txid;
+            const endReason = listingEndReason(listing.saleAuthorization);
+            const endNoteId = `listing-end-${listing.listingId}`;
 
             return (
               <article className="id-record" key={listing.listingId}>
@@ -59325,8 +59572,12 @@ function MarketplaceListingList({
                     <dd>{shortAddress(listing.listingId)}</dd>
                   </div>
                 </dl>
+                {endReason ? (
+                  <p className="field-note" id={endNoteId}>{endReason}</p>
+                ) : null}
                 <div className="id-record-actions">
                   <button
+                    aria-describedby={endReason ? endNoteId : undefined}
                     className="primary small"
                     disabled={!listingCanBePurchased(listing)}
                     onClick={() => onUse(listing)}
@@ -59337,9 +59588,11 @@ function MarketplaceListingList({
                       <span>
                         {listingCanBePurchased(listing)
                           ? "Select Listing"
-                          : pendingSeal
-                            ? "Seal Pending"
-                            : "Not Sealed"}
+                          : endReason
+                            ? "Closed"
+                            : pendingSeal
+                              ? "Seal Pending"
+                              : "Not Sealed"}
                       </span>
                     </span>
                   </button>
@@ -59454,7 +59707,8 @@ function IdMarketplaceCard({
   managedId?: PowIdRecord;
   network: BitcoinNetwork;
   publishListing: () => void;
-  setIdPurchaseOwnerAddress: (value: string) => void;
+  /** Left out where the buyer is always the connected wallet. The field is then read-only. */
+  setIdPurchaseOwnerAddress?: (value: string) => void;
   setIdPurchaseReceiveAddress: (value: string) => void;
   setIdSaleBuyerAddress: (value: string) => void;
   setIdSalePriceSats: (value: number) => void;
@@ -59479,6 +59733,14 @@ function IdMarketplaceCard({
   const saleIsReady = parsedSale
     ? saleAuthorizationCanBroadcast(parsedSale)
     : false;
+  const priceReason = salePriceReason(idSalePriceSats);
+  // A listing can end, and it can name the one buyer it sells to. The button is then off, and the form says why.
+  const purchaseReason = !parsedSale
+    ? ""
+    : listingEndReason(parsedSale) ||
+      (parsedSale.buyerAddress && parsedSale.buyerAddress !== idPurchaseOwnerAddress.trim()
+        ? `This listing is reserved for ${parsedSale.buyerAddress}.`
+        : "");
   const publishInProgress = idMarketplaceAction === "publish";
   const buyInProgress = idMarketplaceAction === "buy";
   const assetName = assetLabel.toLowerCase();
@@ -59510,16 +59772,15 @@ function IdMarketplaceCard({
           </p>
           <label>
             Seller price proofs
-            <input
-              min={0}
-              onChange={(event) =>
-                setIdSalePriceSats(Number(event.target.value))
-              }
-              step={1}
-              type="number"
-              value={idSalePriceSats}
+            <WholePriceInput
+              describedBy={priceReason ? "sale-price-note" : undefined}
+              price={idSalePriceSats}
+              setPrice={setIdSalePriceSats}
             />
           </label>
+          {priceReason ? (
+            <p className="field-note bad" id="sale-price-note">{priceReason}</p>
+          ) : null}
           <label>
             Specific buyer optional
             <input
@@ -59543,6 +59804,7 @@ function IdMarketplaceCard({
           <FeeRateControl feeRate={feeRate} setFeeRate={setFeeRate} />
           <div className="id-record-actions">
             <button
+              aria-describedby={priceReason ? "sale-price-note" : undefined}
               className="primary"
               disabled={!canCreateSaleAuthorization}
               onClick={publishListing}
@@ -59581,28 +59843,46 @@ function IdMarketplaceCard({
           <div className="compose-grid">
             <label>
               New owner
-              <input
-                autoComplete="off"
-                onChange={(event) =>
-                  setIdPurchaseOwnerAddress(event.target.value)
-                }
-                spellCheck={false}
-                value={idPurchaseOwnerAddress}
-              />
+              {setIdPurchaseOwnerAddress ? (
+                <input
+                  autoComplete="off"
+                  onChange={(event) =>
+                    setIdPurchaseOwnerAddress(event.target.value)
+                  }
+                  spellCheck={false}
+                  value={idPurchaseOwnerAddress}
+                />
+              ) : (
+                <input
+                  aria-describedby="purchase-owner-note"
+                  readOnly
+                  value={idPurchaseOwnerAddress || "Connect UniSat"}
+                />
+              )}
             </label>
             <label>
               New {receiveLabel} optional
               <input
                 autoComplete="off"
-                onChange={(event) =>
-                  setIdPurchaseReceiveAddress(event.target.value)
-                }
+                onChange={(event) => {
+                  const typed = event.target.value;
+                  setIdPurchaseReceiveAddress(typed.trim() === parsedSale?.receiveAddress ? typed : typedAddresses(typed));
+                }}
                 placeholder="Defaults to new owner"
                 spellCheck={false}
                 value={idPurchaseReceiveAddress}
               />
             </label>
           </div>
+          {setIdPurchaseOwnerAddress ? null : (
+            <p className="field-note" id="purchase-owner-note">
+              The wallet that pays becomes the owner. To give the {assetLabel}{" "}
+              to someone else, transfer it afterwards.
+            </p>
+          )}
+          {purchaseReason ? (
+            <p className="field-note" id="purchase-reason-note">{purchaseReason}</p>
+          ) : null}
           <div
             className={
               idPurchaseBytes > MAX_DATA_CARRIER_BYTES
@@ -59617,6 +59897,7 @@ function IdMarketplaceCard({
           <FeeRateControl feeRate={feeRate} setFeeRate={setFeeRate} />
           <div className="id-record-actions">
             <button
+              aria-describedby={purchaseReason ? "purchase-reason-note" : undefined}
               className="primary"
               disabled={!canPurchaseId}
               onClick={submitPurchase}
@@ -60168,7 +60449,7 @@ function DraftList({
             {mailPreview(draft) || "Unsent ProofOfWork.Me mail"}
           </div>
           <div className="message-meta">
-            <span>{draft.amountSats.toLocaleString()} proofs</span>
+            <span>{draft.amountSats > 0 ? draft.amountSats.toLocaleString() + " proofs" : "Check proofs"}</span>
             {(positiveWorkAtoms(draft.workAmount) ?? 0n) > 0n ? (
               <span>
                 {formatWorkAmount(positiveWorkAtoms(draft.workAmount) ?? 0n)}{" "}
@@ -61027,6 +61308,7 @@ function OnboardingPane({
 
 function ComposePane({
   allowLinkedFiles = true,
+  amountInput,
   amountSats,
   attachment,
   busy,
@@ -61069,6 +61351,7 @@ function ComposePane({
   setWorkAmount,
 }: {
   allowLinkedFiles?: boolean;
+  amountInput: string;
   amountSats: number;
   attachment?: MailAttachment;
   busy: boolean;
@@ -61092,7 +61375,7 @@ function ComposePane({
   sender: string;
   setAttachment: (value: MailAttachment | undefined) => void;
   setAttachmentFile: (file: File) => void;
-  setAmountSats: (value: number) => void;
+  setAmountSats: (value: number, raw: string) => void;
   setCcRecipient: (value: string) => void;
   setFeeRate: (value: number) => void;
   setMemo: (value: string) => void;
@@ -61328,11 +61611,11 @@ function ComposePane({
       <div className="compose-grid">
         <label>
           {socialMode ? "Proof signal" : "Proofs each"}
-          <input
-            min={1}
-            onChange={(event) => setAmountSats(Number(event.target.value))}
-            type="number"
-            value={amountSats}
+          <WholeProofInput
+            aria-label={socialMode ? "Proof signal" : "Proofs each"}
+            amount={amountSats}
+            inputValue={amountInput}
+            setAmount={setAmountSats}
           />
         </label>
         <FeeRateControl feeRate={feeRate} setFeeRate={setFeeRate} />
@@ -61343,6 +61626,7 @@ function ComposePane({
           <label>
             {socialMode ? "WORK signal" : "WORK each"}
             <input
+              aria-describedby={sendStatus ? "compose-send-status" : undefined}
               inputMode="decimal"
               min="0"
               onChange={(event) => setWorkAmount(event.target.value)}

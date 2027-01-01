@@ -182,9 +182,8 @@ async function openHeldFocusDialog(page, surface, action) {
 
 async function openAction(page, action) {
   if (action === "post") {
-    const desktop = page.getByRole("button", { name: "Post a Boost", exact: true });
-    if (await desktop.isVisible()) await desktop.click();
-    else await page.getByRole("button", { name: "Create Boost", exact: true }).click();
+    // Computer mounts the composer controls after the wallet connects.
+    await page.getByRole("button", { name: /^(Post a Boost|Create Boost)$/u }).click();
     const form = page.getByRole("dialog", { name: "What’s happening?", exact: true });
     await form.getByRole("textbox", { name: "Boost text", exact: true }).fill("Respect the selected fee.");
     await form.getByLabel("Proof signal", { exact: true }).fill("546");
@@ -266,7 +265,8 @@ for (const surface of surfaces) {
       const state = await fixture(page); await page.goto(surface.route); await connect(page);
       const form = await openAction(page, action);
       const fee = form.getByLabel("Fee proofs/vB", { exact: true });
-      await fee.fill("0.15"); await expect(fee).toHaveValue("0.15");
+      // Many keyboards write the decimal point as a comma.
+      await fee.fill(""); await fee.pressSequentially("0,15"); await expect(fee).toHaveValue("0.15");
       const psbt = await submitToRejectedWallet(page, form, action);
       const carriers = inspectUnsignedFee(psbt, state.entries);
       if (action === "post" || action === "article") expect(carriers.some(value => value.startsWith("pwb1:post:"))).toBe(true);

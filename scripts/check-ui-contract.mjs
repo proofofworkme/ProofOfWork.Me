@@ -22,6 +22,7 @@ const files = [
   "src/features/landing/LandingRoot.tsx",
   "src/features/boost/BoostRoot.tsx",
   "src/features/boost/boostProtocol.ts",
+  "src/features/liquidity/liquidityApi.ts",
   "src/features/browser/BrowserWindow.tsx",
   "src/features/browser/browserAppDocument.ts",
   "public/pages-runner-v2.html",
@@ -1350,7 +1351,7 @@ expect(
   /const accountWorkSpendabilityState = accountWorkTokenLaneClean[\s\S]*accountWorkTokenState[\s\S]*accountAllTokenLaneClean[\s\S]*accountTokenState/.test(
     app,
   ) &&
-    /const workAttachmentPreviewSpendability = useMemo[\s\S]*tokenSpendabilityForWallet\([\s\S]*tokenListings[\s\S]*tokenClosedListings[\s\S]*tokenTransfers[\s\S]*tokenSales/.test(
+    /const workAttachmentPreview = useMemo[\s\S]*tokenSpendabilityForWallet\([\s\S]*tokenListings[\s\S]*tokenClosedListings[\s\S]*tokenTransfers[\s\S]*tokenSales/.test(
       app,
     ) &&
     /const workAttachmentVisible =[\s\S]*workAttachmentSpendableAtoms > 0n/.test(
@@ -1362,10 +1363,10 @@ expect(
   /const accountWorkSpendabilityState = accountWorkTokenLaneClean[\s\S]*accountAllTokenLaneClean[\s\S]*: undefined/.test(
     app,
   ) &&
-    /if \(!address \|\| !accountWorkSpendabilityState\) \{\s*return undefined;\s*\}/.test(
+    /if \(!address \|\| !accountWorkSpendabilityState\) \{\s*return \{ spendability: undefined, error: "" \};\s*\}/.test(
       app,
     ) &&
-    /catch \{\s*return undefined;\s*\}/.test(app) &&
+    /catch \(error\) \{\s*return \{ spendability: undefined, error: errorMessage\(error, ""\) \};\s*\}/.test(app) &&
     /workAtomsFromIntegerString\([\s\S]*workAttachmentPreviewSpendability\?\.spendableBalanceSubatoms[\s\S]*workNumberFromAtoms\(workAttachmentSpendableAtoms\)/.test(
       app,
     ),
@@ -1474,7 +1475,7 @@ expect(
 );
 expect(
   "bond WORK attachment visibility follows the route-specific eligibility gate",
-  /const bondWorkAttachmentVisible = bondWorkAttachmentAllowed;/.test(app) &&
+  /const bondWorkAttachmentVisible =\s*bondWorkAttachmentAllowed \|\| typedBondWorkAmount !== null;/.test(app) &&
     /const inceptionWorkBalanceRequired =[\s\S]*activeBondConfig\.folder === "inception"/.test(
       app,
     ) &&
@@ -1637,7 +1638,8 @@ expect(
 );
 expect(
   "Infinity and Inception bond composers attach canonical Q16 WORK through the active transfer version",
-  /const \[bondWorkAmount,\s*setBondWorkAmount\] = useState\("0"\)/.test(app) &&
+  /const \[bondWorkAmount,\s*setBondWorkAmount\] = useState<string \| null>\(null\)/.test(app) &&
+    /const bondWorkAmountText = typedBondWorkAmount \?\? "0";/.test(app) &&
     /async function createInfinityBond[\s\S]*if \(!bondWorkAttachmentAllowed\)[\s\S]*latestWorkSpendability\.confirmedBalanceSubatoms[\s\S]*latestWorkSpendability\.spendableBalanceSubatoms/.test(
       app,
     ) &&
@@ -2309,7 +2311,37 @@ expect(
     /const workAmoAllowedFaceProofs = workAmoV8TermsVisible[\s\S]*WORK_AMO_FACE_PROOFS[\s\S]*WORK_AMO_V6_ALLOWED_FACE_PROOFS/.test(
       tokenWalletWorkspaceBlock,
     ) &&
-    /workAmoV8\?\.expandedLiquidity\?\.listingWritesEnabled === true/.test(app) &&
+    /function workAmoTierListingAdmitted[\s\S]{0,140}?const tier = workAmoLiquidityTier\(faceProofs\);\s*return Boolean\(tier && workV8WriteAdmissionReady\(quote\) &&\s*quote\?\.workAmoV8\?\.\[tier\.statusKey\]\?\.listingWritesEnabled === true\)/.test(
+      app,
+    ) &&
+    /if \(faceProofs !== undefined && workAmoFaceNeedsTier\(quote, faceProofs\)\) \{\s*return workAmoTierListingAdmitted\(quote, faceProofs\) && workAmoListingWritesReady\(quote\)/.test(
+      app,
+    ) &&
+    /function assertWorkAmoListingEnabled[^\n]*\n\s*if \(workAmoFaceNeedsTier\(quote, faceProofs\) && !workAmoTierListingAdmitted\(quote, faceProofs\)\) \{\s*throw/.test(
+      app,
+    ) &&
+    /function tokenListingPayments[\s\S]*?authorization\.unitFaceProofs !== WORK_AMO_FACE_PROOFS\[0\][\s\S]*?const tier = workAmoLiquidityTier\(authorization\.unitFaceProofs\);\s*if \(!tier\) \{\s*throw[\s\S]*?for \(const \{ address, sats \} of tier\.fees\) \{\s*postProtocolPayments\.push\(\{ address, amountSats: sats \}\)/.test(
+      app,
+    ) &&
+    !/[=!]== (?:250_?000|2_?500_?000)\b/.test(app) &&
+    // Before signing, the form names each fee address and adds up every output.
+    /\{selectedListTier\?\.fees\.map\(\(\{ address: feeAddress, sats \}\) => \([\s\S]{0,260}?<code className="mono">\{feeAddress\}<\/code>[\s\S]{0,200}?<span>Total before miner fee<\/span>\s*<strong>\s*\{\(\s*TOKEN_MIN_MUTATION_PRICE_SATS \+\s*TOKEN_LISTING_ANCHOR_VALUE_SATS \+\s*selectedListTier\.totalFeeSats\s*\)\.toLocaleString\(\)\}/.test(
+      tokenWalletWorkspaceBlock,
+    ) &&
+    // A book this API does not serve yet is never shown as an empty one.
+    /count: workBookAvailable\(face\)\s*\? summary\.browseWorkFaceCounts\?\.\[face\]\?\.all\.toLocaleString\(\) : "Not available yet",\s*disabled: !workBookAvailable\(face\)/.test(
+      app,
+    ) &&
+    /error\.code === "AMO_BROWSE_REQUEST_INVALID"\) \{\s*throw new Error\("The API does not serve this size yet\."\)/.test(
+      contents.get("src/features/liquidity/liquidityApi.ts"),
+    ) &&
+    // The review names the fees that stay paid: liquidity too, where a List pays it.
+    /keptFees = "registry and miner" \}[\s\S]*?Confirmed \$\{keptFees\} fees are not refunded\.`/.test(app) &&
+    /keptFees: postProtocolPayments\.length > 1 \? "registry, liquidity and miner" : undefined/.test(app) &&
+    /const workBookCheckedAtSigning =\s*workFloorQuote\?\.workAmoV8\?\.displayOnly === true &&\s*Boolean\(workAmoLiquidityTier\(workBookFace\)\) &&\s*workV8CanAttemptFreshPreflight\(workFloorQuote\);/.test(
+      app,
+    ) &&
+    /: workBookCheckedAtSigning\s*\? "Checked when a listing is signed"/.test(app) &&
     /USD is display-only/.test(tokenWalletWorkspaceBlock) &&
     /workEstimate = workAmoEstimateForFace\([\s\S]*unitFaceProofs:\s*workListing[\s\S]*TOKEN_SALE_AUTH_WORK_AMO_SUBATOM_VERSION/.test(
       listTokenSource,
@@ -2952,7 +2984,7 @@ expect(
       app,
     ) &&
     !/Sellers may create new \$20, \$50, or \$100 AMO/.test(app) &&
-    /<h3>WORK AMO State<\/h3>[\s\S]*25,000-proof and 250,000-proof units[\s\S]*exact 16-decimal WORK/.test(
+    /<h3>WORK AMO State<\/h3>[\s\S]*25,000-proof, 250,000-proof and 2,500,000-proof units[\s\S]*exact 16-decimal WORK/.test(
       app,
     ),
 );
@@ -3200,9 +3232,8 @@ expect(
 );
 expect(
   "AMO proof-face choices and proof-native status remain contained responsively",
-  /work-amo-face-selector[\s\S]*grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\)/.test(
-    css,
-  ) &&
+  /flex-wrap:\s*wrap/.test(cssBlock(".work-amo-face-selector > div")) &&
+    /flex:\s*1 1 150px;[\s\S]*min-width:\s*0/.test(cssBlock(".work-amo-face-selector button")) &&
     /\.work-amo-quote-control\s*\{[\s\S]*min-width:\s*0[\s\S]*padding:\s*12px/.test(
       css,
     ) &&
@@ -3562,6 +3593,10 @@ expect(
     /const browseCounts = browse.matches \? browse.response\?.book.counts : undefined/.test(tokenMarketplacePanelBlock) &&
     /allCount=\{remoteBrowseEnabled \? completeScopeCounts\?.all/.test(tokenMarketplacePanelBlock) &&
     /const completeScopeCounts = workBookFace \? summary.browseWorkFaceCounts\?\.\[workBookFace\] \?\? browseCounts : assetScopeCounts/.test(tokenMarketplacePanelBlock) &&
+    /return face !== NEWEST_WORK_FACE \|\| counts\?\.\[face\] !== undefined/.test(marketplaceBrowse) &&
+    /!summary\.browseVersion \|\| workBookServed\(summary\.browseWorkFaceCounts, face\)/.test(tokenMarketplacePanelBlock) &&
+    /\(face\) => `\$\{face\}` === workBookTab && workBookAvailable\(face\),\s*\) \?\? WORK_AMO_FACE_PROOFS\[0\]/.test(tokenMarketplacePanelBlock) &&
+    /disabled: !workBookAvailable\(face\)/.test(tokenMarketplacePanelBlock) &&
     /marketplaceBrowseCounts\(listingSummary, \[bondConfig.tokenId\]\)/.test(infinityBondMarketPanelBlock) &&
     /browseBondCounts\?\.all/.test(marketplaceAppBlock),
 );

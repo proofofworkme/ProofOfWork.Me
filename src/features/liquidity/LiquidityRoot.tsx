@@ -32,7 +32,7 @@ type State = {
   activity: Record<string, Part<AddressActivity[]>>;
 };
 
-const EMPTY: State = { floorQ8: {}, books: { 25000: {}, 250000: {} }, balances: {}, activity: {} };
+const EMPTY: State = { floorQ8: {}, books: { 25000: {}, 250000: {}, 2500000: {} }, balances: {}, activity: {} };
 
 function errorText(error: unknown) {
   return error instanceof Error && error.message ? error.message : "This read is temporarily unavailable.";
@@ -86,8 +86,9 @@ function BookPanel({ face, address, funding, state }: { face: BookFace; address:
   const balance = state.balances[address] ?? {};
   const activity = state.activity[address] ?? {};
   const floorQ8 = state.floorQ8.value;
-  const ranked = useMemo(() => book.value && floorQ8 !== undefined ? rankBuyBack(book.value.candidates, floorQ8) : undefined,
-    [book.value, floorQ8]);
+  // An empty book has nothing to rank, so it does not wait for the floor.
+  const ranked = useMemo(() => !book.value ? undefined : !book.value.candidates.length ? []
+    : floorQ8 !== undefined ? rankBuyBack(book.value.candidates, floorQ8) : undefined, [book.value, floorQ8]);
   const next = ranked?.[0];
   const tied = next ? ranked.filter((entry) => entry.listingBlockHeight === next.listingBlockHeight &&
     entry.arb.numerator === next.arb.numerator).length : 0;
@@ -98,7 +99,7 @@ function BookPanel({ face, address, funding, state }: { face: BookFace; address:
   return <section className="liquidity-book" aria-labelledby={titleId} data-testid={`liquidity-book-${face}`}>
     <header>
       <h2 id={titleId}>{proofs(face)}-proof book</h2>
-      {book.value && <span className="liquidity-count">{book.value.sealedCount.toLocaleString("en-US")} sealed listings</span>}
+      {book.value && <span className="liquidity-count">{book.value.sealedCount.toLocaleString("en-US")} sealed listing{book.value.sealedCount === 1 ? "" : "s"}</span>}
     </header>
 
     <h3>Buy-back address</h3>
@@ -123,11 +124,17 @@ function BookPanel({ face, address, funding, state }: { face: BookFace; address:
     </>}
 
     <h3>Next listing to fill</h3>
-    {!ranked && !book.error && !state.floorQ8.error && <p className="liquidity-muted" role="status">Reading the oldest sealed listings…</p>}
+    {!ranked && !(book.value ? state.floorQ8 : book).error && <p className="liquidity-muted" role="status">Reading the oldest sealed listings…</p>}
     {!book.value && book.error && <p className="liquidity-unavailable" role="alert">Book unavailable. {book.error}</p>}
-    {book.value && floorQ8 === undefined && state.floorQ8.error &&
+    {book.value && !ranked && state.floorQ8.error &&
       <p className="liquidity-unavailable" role="alert">The next listing needs the WORK floor to rank buyer arb. {state.floorQ8.error}</p>}
-    {ranked && !next && <p className="liquidity-muted">No sealed listing is waiting in this book.</p>}
+    {ranked && !next && book.value && <>
+      <p className="liquidity-muted">{book.value.sealedCount ? "No sealed listing in this book is open to the buy-back address."
+        : "No sealed listing is waiting in this book."}</p>
+      <p className="liquidity-muted">Read at block {book.value.checkpoint.height.toLocaleString("en-US")}. {book.value.sealedCount
+        ? "Listings that ended, end within a day or are reserved for another buyer are skipped." : "When a listing is signed, AMO checks whether this size is open."}</p>
+      <Stale error={book.error} />
+    </>}
     {next && book.value && <>
       <dl className="liquidity-facts is-next">
         <div className="is-wide"><dt>Seller address to fill</dt><dd><Evidence value={next.sellerAddress} label="seller address" href={explorerAddressUrl(next.sellerAddress, "livenet")} /></dd></div>
@@ -137,8 +144,8 @@ function BookPanel({ face, address, funding, state }: { face: BookFace; address:
         <div><dt>WORK received</dt><dd>{workAmount(next.amountSubatoms)} WORK</dd></div>
         <div><dt>Buyer arb</dt><dd data-testid="liquidity-arb" title={`${next.arb.numerator} / ${next.arb.denominator} proofs`}>{arbProofs(next.arb)} proofs</dd></div>
       </dl>
-      {tied > 1 && <p className="liquidity-muted">{tied} listings share this block and buyer arb. The earliest position in the block goes first.</p>}
-      <p className="liquidity-muted">Read at block {book.value.checkpoint.height.toLocaleString("en-US")}. A listed order can be bought or delisted by anyone before the buy-back confirms.</p>
+      {tied > 1 && <p className="liquidity-muted">{tied} listings open to the buy-back address share this block and buyer arb. The earliest of them in the block goes first.</p>}
+      <p className="liquidity-muted">Read at block {book.value.checkpoint.height.toLocaleString("en-US")}. An open listing can be bought by anyone, or delisted by its seller, before the buy-back confirms.</p>
       <Stale error={book.error ?? state.floorQ8.error} />
     </>}
 
@@ -204,7 +211,7 @@ export default function LiquidityRoot() {
       <section className="liquidity-intro">
         <div>
           <h1 id={titleId}>WORK buy-back liquidity</h1>
-          <p>Two addresses buy sealed WORK listings back from the AMO books. Each buys from the earliest listing block first, taking the highest buyer arb within it.</p>
+          <p>Three addresses buy sealed WORK listings back from the AMO books. Each buys from the earliest listing block first, taking the highest buyer arb within it.</p>
         </div>
         <div className="liquidity-intro-actions">
           <span className="liquidity-public">Public · No wallet needed</span>
@@ -214,7 +221,7 @@ export default function LiquidityRoot() {
       </section>
 
       <ol className="liquidity-rule" aria-label="How the next listing is chosen">
-        <li><strong>Earliest listing block</strong><span>The oldest confirmed, sealed listing in the book.</span></li>
+        <li><strong>Earliest listing block</strong><span>The oldest confirmed, sealed listing in the book. Listings that ended, end within a day or are reserved for another buyer are skipped.</span></li>
         <li><strong>Highest buyer arb</strong><span>Floor value of the WORK received, minus the price.</span></li>
         <li><strong>Position in the block</strong><span>Breaks a tie between equal listings.</span></li>
       </ol>

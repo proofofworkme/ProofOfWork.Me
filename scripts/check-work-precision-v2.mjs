@@ -61,6 +61,7 @@ import {
 import {
   WORK_PRECISION_V2_STATIC_CONSTRAINT_DEFINITIONS,
   workAmoExpandedLiquiditySchemaReady,
+  workAmoExpandedLiquidityV2SchemaReady,
 } from "../server/work-precision-v2-schema.mjs";
 import {
   WORK_AMO_V6_AUTH_VERSION,
@@ -1081,16 +1082,30 @@ assert.deepEqual(workPrecisionV2ConstraintAudit(canonicalConstraintDefinitions),
   v8TransitionReady: true,
   v8ValuesReady: true,
 });
-const expandedValues = canonicalConstraintDefinitions.v8Values.replace(
-  "unit_face_proofs = 25000", "unit_face_proofs = ANY (ARRAY[25000, 250000])",
+const valuesForFaces = (faces) => canonicalConstraintDefinitions.v8Values.replace(
+  "unit_face_proofs = 25000", `unit_face_proofs = ANY (ARRAY[${faces}])`,
 );
+const expandedValues = valuesForFaces("25000, 250000");
+const tierValues = valuesForFaces("25000, 250000, 2500000");
+// The text PostgreSQL 16 prints for each installed check.
+assert.deepEqual([expandedValues, tierValues].map((text) => createHash("sha256").update(text).digest("hex")), [
+  "a37f78bcb9b6587167947bbfd860e29492a742af28820e7177cd767fbdb5139d",
+  "8a71d393910362feeeb76d164bc4f836ef5018d4146e147a1166ccbab4edc947",
+]);
 assert.equal(workAmoExpandedLiquiditySchemaReady(canonicalConstraintDefinitions.v8Values), false);
-assert.equal(workAmoExpandedLiquiditySchemaReady(expandedValues), true);
-assert.deepEqual(workPrecisionV2ConstraintAudit({ ...canonicalConstraintDefinitions, v8Values: expandedValues }),
-  workPrecisionV2ConstraintAudit(canonicalConstraintDefinitions));
+assert.equal(workAmoExpandedLiquidityV2SchemaReady(canonicalConstraintDefinitions.v8Values), false);
+for (const v8Values of [expandedValues, tierValues]) {
+  assert.equal(workAmoExpandedLiquiditySchemaReady(v8Values), true);
+  assert.equal(workAmoExpandedLiquidityV2SchemaReady(v8Values), v8Values === tierValues);
+  assert.deepEqual(workPrecisionV2ConstraintAudit({ ...canonicalConstraintDefinitions, v8Values }),
+    workPrecisionV2ConstraintAudit(canonicalConstraintDefinitions));
+}
 for (const invalid of [null, expandedValues.replace("250000]", "250000, 250001]"),
-  expandedValues.replace("unit_price_sats = unit_face_proofs", "true")]) {
+  expandedValues.replace("unit_price_sats = unit_face_proofs", "true"),
+  valuesForFaces("25000, 2500000"), tierValues.replace("2500000]", "2500000, 2500001]"),
+  tierValues.replace("unit_price_sats = unit_face_proofs", "true")]) {
   assert.equal(workAmoExpandedLiquiditySchemaReady(invalid), false);
+  assert.equal(workAmoExpandedLiquidityV2SchemaReady(invalid), false);
   assert.equal(workPrecisionV2ConstraintAudit({ ...canonicalConstraintDefinitions, v8Values: invalid }).v8ValuesReady, false);
 }
 for (const [field, key, target] of [
