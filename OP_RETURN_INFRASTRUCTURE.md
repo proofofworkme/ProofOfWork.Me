@@ -2487,6 +2487,21 @@ first visitor after thirty quiet minutes still waits about seven seconds for
 the read itself, and one visit in each ten minutes starts a refresh on the
 node, which holds up other address reads while it runs.
 
+## Publication forecast for the 5f69f8fe599f rollback pair — 2027-01-01
+
+The verified live release is `5f69f8fe599f-20261229T201652Z`. Its rollback
+is `71967d1811bb-20261228T114944Z`. The storage writer and publication
+reader now accept this exact ordered pair. A later rotation would retire
+only the December 28 archive, its checksum and provenance files, and the
+corresponding rollback root. Each installation, publication and rotation
+requires separate approval.
+
+The storage writer SHA-256 is
+`02f2b35268e458edca09c877cf31379b90b86068c5d849aeeae5a16010293efa`.
+The policy keeps all 43 earlier writer hashes. The admission reader uses
+15,767 of its 16,384 bytes. Both tools reject reversed and unreviewed pairs,
+changed file lists and attempts to include a protected Wallet file.
+
 ## Log page recovery publication record — 2026-12-29
 
 With the owner's approval of every step, release `5f69f8fe599f-20261229T201652Z`
@@ -2529,9 +2544,13 @@ Caddyfile change or Publish renderer reinstall was needed.
   `proofofwork-www-pre-5f69f8fe599f-20261229T201652Z`.
 - The publisher child ran 27 minutes 22 seconds of its 40-minute bound at 25
   package states.
-- The HTTPS byte comparison and rotation of this release have not run. The
-  rotation needs the owner's decision first, so the outgoing archive group and
-  rollback root are still on the host.
+- The owner approved the rotation on 2027-01-01. From 08:47 to 10:29 UTC
+  the controller matched 3,128 public files across 23 hostnames against
+  the archive and retired the four forecast December 26 items. It verified
+  both retained releases at revision 502, state SHA-256
+  `26d55c283d3d9b7f1d92374f4fff616db1ff575bd3bedf57d3c8bf89e21fa632`.
+  An independent inventory check confirmed the four removals and the
+  unchanged names, types and sizes of all 149 remaining entries.
 
 After publication, 23 hostnames served source provenance for `5f69f8fe`, and 207
 compared responses kept the same security headers. The earlier
@@ -8069,13 +8088,14 @@ What differs from the first added face:
   the checkout it runs from: its fixed words, and the source of its books and
   addresses. It refuses the page if they differ.
 
-The order is: runtime with the declaration unset, summary builder restart,
-three-face check, declaration, pins, UI during the delay, then the List switch.
-The UI step includes a reinstall of the Publish renderer, which runs its own
-copy of `src/app/seoMetadata.mjs`. Everything a UI release needs before its
-publication, from the rotation of the previous one to the upload, comes before
-the declaration is signed. From its build until the release check has passed,
-nothing may be merged to `main`. Controllers and the runbook are in
+Prepare the UI release through upload. Install the runtime with the declaration
+unset, restart the summary builder and verify the three-face database check.
+Publish the UI and reinstall the Publish renderer, which runs its own copy of
+`src/app/seoMetadata.mjs`. Keep `main` unchanged from the build through a
+passing release synchronization check. Verify the sites and all three books
+with the new List closed before the owner signs. Then set the pins, check
+readiness before the first eligible block and wait for separate approval to
+open List after activation. Controllers and the runbook are in
 [deploy/amo-tier-2500000/README.md](deploy/amo-tier-2500000/README.md).
 
 #### Replaying the sealed expanded-liquidity boundary

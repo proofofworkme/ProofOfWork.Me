@@ -250,14 +250,37 @@ export function newestTabOpens(list, tab, pageIsThisCommit) {
   return true;
 }
 
+// Only the dashboard reads used by this browser check may request a refresh.
+const surfaceRefreshes = new Set([
+  "/api/v1/growth-summary", "/api/v1/log-summary", "/api/v1/marketplace-summary",
+  "/api/v1/powcat-activity", "/api/v1/prices/btc-usd", "/api/v1/work-floor", "/api/v1/work-summary",
+]);
+
+export function surfaceReadAllowed(method, href) {
+  if (method !== "GET" && method !== "HEAD") return false;
+  const { pathname, searchParams } = new URL(href);
+  if (pathname === "/api/v1/marketplace-summary" || pathname === "/api/v1/work-summary") {
+    if (searchParams.get("compact") !== "1" || searchParams.getAll("compact").length !== 1) return false;
+  }
+  if (searchParams.has("refresh") || searchParams.has("nocache")) return false;
+  const fresh = searchParams.getAll("fresh");
+  return fresh.length === 0 || (fresh.length === 1 && fresh[0] === "1" && surfaceRefreshes.has(pathname));
+}
+
 async function renderSurfaces(newestList) {
   const commit = spawnSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).stdout?.trim();
   const newestTab = {};
   const { chromium } = await import("playwright");
   const browser = await chromium.launch({ channel: process.env.POW_PLAYWRIGHT_CHANNEL || "chrome" });
   try {
-    const page = await browser.newPage();
-    await page.route("**/*", route => ["GET", "HEAD"].includes(route.request().method()) ? route.continue() : route.abort());
+    const page = await browser.newPage({ serviceWorkers: "block" });
+    let blockedRequests = 0;
+    await page.context().route("**/*", route => {
+      const request = route.request();
+      if (surfaceReadAllowed(request.method(), request.url())) return route.continue();
+      blockedRequests++;
+      return route.abort();
+    });
     const surfaces = [
       ["www", "/", ".landing-app h1"], ["growth", "/", "[aria-label='Growth headline stats']"],
       ["work", "/", ".work-floor-metrics-card"], ["log", "/", "#log-events"],
@@ -290,13 +313,13 @@ async function renderSurfaces(newestList) {
         assert.equal(await tab.getAttribute("aria-selected"), "true");
       }
     }
-    return newestTab;
+    return { newestTab, blockedRequests };
   } finally { await browser.close(); }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const result = await verifyAmoLiquidity((host, path) => readSummary(host, path, origin(host)),
     ...WORK_AMO_LIQUIDITY_TIERS.map(tier => process.env[tierRules[tier.unitFaceProofs]?.expected]));
-  const newestTab = await renderSurfaces(result.tiers[newestTier.unitFaceProofs].list);
-  console.log(JSON.stringify({ ok: true, ...result, newestTab }));
+  const rendered = await renderSurfaces(result.tiers[newestTier.unitFaceProofs].list);
+  console.log(JSON.stringify({ ok: true, ...result, ...rendered }));
 }

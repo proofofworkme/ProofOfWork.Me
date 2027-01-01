@@ -210,10 +210,14 @@
         "compatibility"
       ],
       "disposition": "compatible",
-      "reason": "Existing 25,000 and 250,000 listings, seals, buys and delists keep their identity, terms and signatures. Every record keeps its format and fees, and listings that are already on chain keep their meaning for the index. The new end check never stops a delisting.",
+      "reason": "Existing 25,000 and 250,000 listings, seals, buys and delists keep their identity, terms and signatures. Every record keeps its format and fees, and listings that are already on chain keep their meaning for the index. The new end check never stops a delisting. The release tools add only the verified 5f69f8fe599f over 71967d1811bb rollback pair and preserve earlier writer versions. The browser check limits dashboard refreshes without changing product requests. Verify the sites with the new List closed before the declaration is signed.",
       "evidence": [
         "scripts/check-work-amo-tier-lifecycle.test.mjs",
-        "server/work-amo-liquidity-tiers.test.mjs"
+        "server/work-amo-liquidity-tiers.test.mjs",
+        "deploy/publish/check-preservation-admission.test.py",
+        "deploy/ui-retention/check-wallet-preservation-storage.test.py",
+        "scripts/check-amo-liquidity-live.test.mjs",
+        "scripts/check-liquidity-surface-live.test.mjs"
       ]
     },
     {

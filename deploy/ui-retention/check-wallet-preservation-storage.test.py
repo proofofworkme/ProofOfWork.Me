@@ -93,7 +93,7 @@ class WalletPreservationStorageTests(unittest.TestCase):
         self.assertTrue(S.reviewed_forecast(forecast))
         self.assertEqual(S.wallet_retirement_paths(self.plan, self.layout), group)
         self.assertTrue(set(group).isdisjoint(S.wallet_preservation_paths(self.layout)))
-        self.assertEqual(S.REVIEWED_RETIRED_PAIRS[-7], (live, outgoing))
+        self.assertEqual(S.REVIEWED_RETIRED_PAIRS[-8], (live, outgoing))
         for held in sorted(S.wallet_preservation_paths(self.layout)):
             with self.subTest(held=held):
                 self.assertFalse(S.reviewed_forecast({**forecast, 'wouldRetire': sorted(group + [held])}))
@@ -170,7 +170,14 @@ class WalletPreservationStorageTests(unittest.TestCase):
         self.assertFalse(S.reviewed_forecast({**forecast, 'previousPair': {'current': 'abcdefabcdef-20261231T090000Z', 'previous': live}}))
 
     def test_log_recovery_rotation_retires_only_the_0b47_group_outside_the_hold(self):
-        live, outgoing = '71967d1811bb-20261228T114944Z', '0b476bf0869e-20261226T214953Z'
+        self.assert_ordinary_rotation('71967d1811bb-20261228T114944Z', '0b476bf0869e-20261226T214953Z')
+
+    def test_amo_tier_rotation_retires_only_the_7196_group_outside_the_hold(self):
+        live, outgoing = '5f69f8fe599f-20261229T201652Z', '71967d1811bb-20261228T114944Z'
+        self.assertEqual(S.REVIEWED_RETIRED_PAIRS[-1], (live, outgoing))
+        self.assert_ordinary_rotation(live, outgoing)
+
+    def assert_ordinary_rotation(self, live, outgoing):
         del self.plan['walletPublicationPreservation']
         forecast = self.plan['privateStageRetention']['forecast']
         group = sorted(S.wallet_preservation_group(self.layout, outgoing, live))
@@ -178,7 +185,8 @@ class WalletPreservationStorageTests(unittest.TestCase):
                         previousPair={'current': live, 'previous': outgoing})
         self.assertTrue(S.reviewed_forecast(forecast))
         self.assertTrue(set(group).isdisjoint(S.wallet_preservation_paths(self.layout)))
-        self.assertEqual(S.REVIEWED_RETIRED_PAIRS[-1], (live, outgoing))
+        self.assertEqual(len(group), 4)
+        self.assertEqual(S.wallet_retirement_paths(self.plan, self.layout), group)
         for held in sorted(S.wallet_preservation_paths(self.layout)):
             with self.subTest(held=held):
                 self.assertFalse(S.reviewed_forecast({**forecast, 'wouldRetire': sorted(group + [held])}))

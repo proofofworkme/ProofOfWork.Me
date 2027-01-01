@@ -10,6 +10,10 @@ The protocol rules are in
 [OP_RETURN_INFRASTRUCTURE.md](../../OP_RETURN_INFRASTRUCTURE.md#second-added-face-2500000-proofs).
 Written on 2026-12-29. No tool in this folder has been run on the node yet.
 
+**Run steps 1, 2, 3, 6, 4, 5, 7, 8 and 9 in that order.** Step 6 verifies
+the published sites before the owner signs in step 4. Count 144 blocks
+from the block that confirms the declaration.
+
 ## Who does what
 
 - **Owner:** approves each step, signs and sends the declaration from the
@@ -104,18 +108,17 @@ figure is needed; this document gives none.
   and names the file if one is missing. Any other API or indexer change approved
   by then goes in before this tier as well, and `BASE` moves with it.
 - Release health is clean and no other node operation is running.
-- **The site release of step 6 needs preparation of its own**, and all of it has
-  to be done before step 4. The publication is refused without it, and once the
-  declaration is signed the one-day delay runs. In this order, each with the
-  owner's approval: the backup rotation of the release then live; a commit on
-  `main` that admits its rollback pair; the retention package from that commit;
-  build, preflight and upload. On 2026-12-29 the rotation, the package and the
-  work between them took just under three hours, and build to upload a little
-  over two more. Only the publication itself, about 40 minutes, the reinstall of
-  the Publish renderer and the checks are then left for the delay. From the
-  build until `npm run check:release-sync` has passed in step 6, merge nothing
-  to `main`: that check compares the sites with it. The records of steps 1 to 5
-  can go there afterwards.
+- **Release order for this tier.** Prepare the site through upload first.
+  Complete steps 1 to 3, then publish and verify the sites in step 6.
+  Keep the new List closed. Only after those checks pass, continue with the
+  owner's declaration in step 4, pins in step 5 and steps 7 to 9.
+- Prepare the site in this order, with the owner's approval for each step.
+  Rotate the backup of the live release, admit the verified rollback pair on
+  `main`, install the matching retention package, build, preflight and upload.
+  From the build through a passing `npm run check:release-sync` in step 6,
+  keep `main` unchanged. The check compares the live sites with that branch.
+  On 2026-12-29 preparation took about five hours and publication about
+  40 minutes. Allow time for the Publish renderer and live verification.
 
 ## 1. Runtime files, no declaration set
 
@@ -156,7 +159,9 @@ stays `replayReady` through the next two blocks. The live check, run on the
 operator's own computer, then passes with only the 250,000 List expected open:
 
 ```sh
-POW_AMO_EXPECTED_DECLARATION_TXID=<250,000 txid> node scripts/check-amo-liquidity-live.mjs
+env -u POW_AMO_EXPECTED_DECLARATION_V2_TXID \
+  POW_AMO_EXPECTED_DECLARATION_TXID=7437212cec947b0fc8d611f4ac79cb95be65179a6463c73ad15c9c6686daa47b \
+  node scripts/check-amo-liquidity-live.mjs
 ```
 
 ## 2. Summary builder
@@ -197,6 +202,8 @@ and the tool says to try again.
 **Good when:** `faces` is 3, `rows` names no 2500000, and `runtime-node.py check`
 is still clean with `books.250000` `replayReady`.
 
+Go to step 6 now. Leave the declaration unset and List closed for 2,500,000.
+
 ## 4. Declaration
 
 The text is
@@ -204,7 +211,8 @@ The text is
 It waits 144 blocks, about a day, before the first eligible block. It fixes both
 fee addresses for good. The owner proved control of
 `15uuUe7ZUgHKxEKp2KSXTkSGJr6yoGNvhs` with a signed message on 2026-12-30.
-Sign only when the site release is uploaded (see "Before step 1").
+Complete step 6 before signing. Verify the deployed sites, the Publish
+renderer and the closed 2,500,000 List before requesting the signature.
 
 ```sh
 npm run build:work-amo-expanded-liquidity-declaration -- draft --tier 2500000 --offset 144
@@ -230,9 +238,11 @@ npm run build:work-amo-expanded-liquidity-declaration -- check --tier 2500000 --
    jq -rj .message <file> | sha256sum
    ```
 
-4. **Mail sends as soon as the wallet has signed.** There is no later moment to
-   stop. So the owner signs in the morning, with a normal miner fee: the first
-   eligible block then comes the next morning, with people awake.
+4. **Mail sends as soon as the wallet has signed.** Agree on a morning when
+   the owner and operator can monitor the release. Review the normal miner
+   fee with the owner before signing. The first eligible height is the
+   declaration's confirmed height plus 144. Track the actual tip because
+   the time of day can vary.
 5. `check` compares the sent transaction with the saved text.
 6. Wait for about six confirmations. A reorganization that moves the
    transaction to another block changes its pins.
@@ -274,7 +284,9 @@ Only the public API reads the two settings. The worker asks the API to verify
 each block, and the summary builder serves nothing that reaches them, so neither
 gets a copy.
 
-## 6. Site, during the delay
+## 6. Site publication and verification before signing
+
+Run this step after step 3. Return to step 4 only when all checks pass.
 
 Publish the UI with its own release steps and its own undo. One release carries
 every site, so AMO, the Computer and `liquidity.proofofwork.me` change together.
@@ -290,22 +302,33 @@ Then reinstall the Publish renderer with
 after the UI is published and install it before the rollback pair is rotated
 again: the transfer refuses a capture that names a retired folder.
 
-Last, run `npm run check:release-sync` and the live check of step 1, both with
-the variable set as there. The first one refuses while any site it names, the
-liquidity site included, still serves another version. Then check the liquidity
-site by itself:
+With approval, synchronize primary `main` and the local preview to the released
+commit. Run the release check from that checkout with the same environment
+as step 1. It reads the preview on port 4175, the production manifest, GitHub
+and the public sites, and includes the AMO live check.
+
+```sh
+env -u POW_AMO_EXPECTED_DECLARATION_V2_TXID \
+  POW_AMO_EXPECTED_DECLARATION_TXID=7437212cec947b0fc8d611f4ac79cb95be65179a6463c73ad15c9c6686daa47b \
+  npm run check:release-sync
+```
+
+Repeat the standalone live check from step 1, then check the Liquidity site.
 
 ```sh
 node scripts/check-liquidity-surface-live.mjs
 ```
 
-**Good when:** all three pass. The last one first compares the served Liquidity
-page with this checkout: its fixed words, and the source of its books and
-addresses. If they differ it refuses and names what differs. Then it reports
+**Good when:** all three pass. Require the 2,500,000 tab to open in AMO and
+Computer, with zero listings, List closed and the declaration unavailable.
+Verify the rendered homepage, navigation, Growth and affected standalone and
+Computer screens on the released commit. The last check compares the served
+Liquidity page with this checkout, including its fixed words and the sources
+of its books and addresses. If they differ it names what differs. Then it reports
 three books. The 2500000 one has `sealed` 0 and `next` null until the first List
 of this size is sealed, and the page says that no sealed listing is waiting in
 that book. Open the page once and compare that book's address with the
-declaration.
+declaration. Only then return to step 4 for the owner's decision.
 
 ## 7. Go or no-go, a few blocks before
 
@@ -334,7 +357,7 @@ results beside the report:
   later one can differ;
 - the live check of step 1: every book answers, and List is closed for this size.
 
-If step 6 is not complete, say so first. Do not repeat
+Confirm the successful step 6 results from before signing. Do not repeat
 `npm run check:release-sync` for this. It compares the sites with `main` at that
 moment, so any merge since step 6 makes it refuse.
 

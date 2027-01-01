@@ -173,7 +173,10 @@ class PublicationAdmission(unittest.TestCase):
         self.assert_exact_rotation('0b476bf0869e-20261226T214953Z', '835bd2326e2c-20261222T202214Z')
 
     def test_log_recovery_publication_forecasts_only_the_exact_7196_0b47_rotation(self):
-        current, previous = '71967d1811bb-20261228T114944Z', '0b476bf0869e-20261226T214953Z'
+        self.assert_exact_rotation('71967d1811bb-20261228T114944Z', '0b476bf0869e-20261226T214953Z')
+
+    def test_amo_tier_forecasts_only_the_exact_5f69_7196_rotation(self):
+        current, previous = '5f69f8fe599f-20261229T201652Z', '71967d1811bb-20261228T114944Z'
         self.assert_exact_rotation(current, previous)
         self.assertLessEqual((HERE / 'publication_admission.py').stat().st_size, 16_384)
         storage = runpy.run_path(str(HERE.parent / 'audit30/ui-storage.py'))
@@ -251,6 +254,7 @@ class PublicationAdmission(unittest.TestCase):
         self.assertEqual(len(assignments), 1)
         reviewed = ast.literal_eval(assignments[0].value)
         self.assertIn(hashlib.sha256(storage.read_bytes()).hexdigest(), reviewed)
+        self.assertIn('215fcd8556cc9263c6e4c9a0c3086a45a13688931672662783e1f537cf059d02', reviewed)
         self.assertIn('60fe272a4bb45848dd67e745302e4c02b909447fca8f3e11d319f8f02cb61325', reviewed)
         self.assertIn('0ded51e069afedef6433f44555c0953658be82b045e06e8d478021d221bca285', reviewed)
         self.assertIn('fe05646ea1dacfe008488b93ea21d925b4c749a07407b7007e88d44cf461f16b', reviewed)
