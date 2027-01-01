@@ -4,7 +4,7 @@ import { normalizeExpandedLiquidityV2Pins } from "../server/work-amo-expanded-li
 import { normalizeExpandedLiquidityPins } from "../server/work-amo-expanded-liquidity.mjs";
 import { WORK_TOKEN_ID as WORK } from "../server/work-units.mjs";
 import { createAmoBrowseFixture } from "../tests/fixtures/amoBrowseFixture.mjs";
-import { newestTabOpens, verifyAmoLiquidity } from "./check-amo-liquidity-live.mjs";
+import { newestTabOpens, surfaceReadAllowed, verifyAmoLiquidity } from "./check-amo-liquidity-live.mjs";
 
 const hash = digit => String(digit).repeat(64);
 const HEIGHT = 985_000, TIP = hash("b");
@@ -306,6 +306,28 @@ test("one wrong field in any answer fails", async () => {
   await assert.rejects(run((path, answer, time) => { if (path.includes("marketplace-browse") && time > 1) answer.version = zero; }), { name: "AssertionError" });
   await assert.rejects(run((path, answer, time) => { if (path === "/health" && time > 1) answer.checks.index.summarySnapshot.snapshotId = "another"; }),
     /checkpoint changed during verification/u);
+});
+
+test("the release browser permits display reads and limits refreshes to dashboard data", () => {
+  const allowed = (path, method = "GET") => surfaceReadAllowed(method, new URL(path, "https://example.invalid/api/v1/"));
+  for (const path of ["/", "/assets/app.js", "/?folder=marketplace", "marketplace-browse?includeSummary=1",
+    "marketplace-browse?includeSummary=0&limit=25", "search?limit=50", "growth-summary?fresh=1",
+    "work-floor?fresh=1", "prices/btc-usd?fresh=1", "powcat-activity?fresh=1", "log-summary?fresh=1"]) {
+    assert.ok(allowed(path), path);
+  }
+  assert.ok(allowed("/source-provenance.json", "HEAD"));
+  for (const method of ["POST", "PUT", "PATCH", "DELETE"]) assert.equal(allowed("/", method), false);
+  for (const route of ["marketplace-summary", "work-summary"]) {
+    assert.ok(allowed(route + "?compact=1"));
+    assert.ok(allowed(route + "?fresh=1&compact=1"));
+    for (const query of ["", "?compact=0", "?compact=1&compact=0", "?compact=1&fresh=1&fresh=1"]) {
+      assert.equal(allowed(route + query), false, route + query);
+    }
+  }
+  for (const query of ["fresh=1", "refresh=1", "nocache=yes", "fr%65sh=1", "fresh=0&fresh=1"]) {
+    assert.equal(allowed("other?" + query), false, query);
+    assert.equal(allowed("marketplace-browse?" + query, "HEAD"), false, query);
+  }
 });
 
 test("the newest tab must open exactly when the API serves its book", () => {
