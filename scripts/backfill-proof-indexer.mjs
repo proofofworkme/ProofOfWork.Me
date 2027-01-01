@@ -2,6 +2,8 @@ import { WORK_AMO_LIQUIDITY_FEE_SATS } from "../src/shared/protocol/workAmoExpan
 import { expandedLiquidityPositionEligible } from "../server/work-amo-expanded-liquidity.mjs";
 import { workListingLiquidityPayment } from "../server/token-listing-lifecycle.mjs";
 import { admitIndexedLinkedArticle, linkedArticleEvidenceForTx, linkedArticleEvidenceMatches, recordPublishLinkedCapability } from '../server/publish-linked.mjs';
+import { workAmoLiquidityTier, workAmoPaidListFees } from "../src/shared/protocol/workAmoExpandedLiquidity.mjs";
+import { expandedLiquidityV2PositionEligible } from "../server/work-amo-expanded-liquidity-v2.mjs";
 import { canonicalPwidRejectionProjection } from "../server/pwid-rejection-projection.mjs";
 import { buildWorkBatchPayload, parseWorkBatchPayload } from "../src/shared/protocol/workBatch.mjs";
 import {
@@ -8373,11 +8375,11 @@ function mergedCanonicalRecoveryItems(
         // pre-bond live network value. The underlying PWM/PWT events
         // carry the proof value; the mint companion must stay zero-value.
         normalizedAmountSats = 0;
-      } else if (normalizedKind === "token-listing" && canonicalItem?.saleAuthorization?.unitFaceProofs === 250000 &&
+      } else if (normalizedKind === "token-listing" && canonicalItem?.saleAuthorization?.unitFaceProofs > 25000 &&
           canonicalItem.saleAuthorization.version === "pwt-sale-v8" && canonicalItem.valid !== false) {
         const payment = workListingLiquidityPayment(canonicalItem);
         if (!payment) throw new Error("Expanded WORK opening lacks a verified liquidity fee.");
-        normalizedAmountSats = 546 + payment.liquidityFeeSats;
+        normalizedAmountSats = 546 + workAmoLiquidityTier(canonicalItem.saleAuthorization.unitFaceProofs).totalFeeSats;
       } else if (normalizedKind === "token-sale") {
         // Sale volume is the seller price only. The sale-ticket anchor refund
         // is not revenue/value, and the 546 registry mutation is projected by
@@ -8409,7 +8411,7 @@ function mergedCanonicalRecoveryItems(
       ...canonicalItem,
       amountSats: normalizedAmountSats,
       ...(normalizedKind === "token-listing" && canonicalItem?.saleAuthorization?.version === "pwt-sale-v8" &&
-        canonicalItem.saleAuthorization.unitFaceProofs === 250000 && canonicalItem.valid !== false
+        canonicalItem.saleAuthorization.unitFaceProofs > 25000 && canonicalItem.valid !== false
         ? { marketplaceMutationFeeSats: normalizedAmountSats } : {}),
       blockHeight:
         canonicalItem?.blockHeight ??
@@ -16642,6 +16644,13 @@ async function upsertWorkAmoV8ListingProjection(client, item, status) {
     item._workAmoV5ReplayBound !== true || item.workAmoV5ReplayOutcome?.valid !== true ||
     item.workAmoV5ReplayOutput?.liquidityFeeSats !== WORK_AMO_LIQUIDITY_FEE_SATS ||
     !expandedLiquidityPositionEligible(item.expandedLiquidityDeclaration, {
+      blockHeight: listingPosition.blockHeight, blockHash: listingBlockHash, blockTransactionIndex: listingPosition.blockIndex,
+    }))) throw new Error("Expanded WORK frozen terms require canonical List replay and declaration evidence.");
+  if (terms.unitFaceProofs > 25000 && terms.unitFaceProofs !== 250000 && (
+    item._workAmoV5ReplayBound !== true || item.workAmoV5ReplayOutcome?.valid !== true ||
+    workAmoLiquidityTier(terms.unitFaceProofs)?.statusKey !== "expandedLiquidityV2" ||
+    !workAmoPaidListFees(item.workAmoV5ReplayOutput?.liquidityFees, terms.unitFaceProofs) ||
+    !expandedLiquidityV2PositionEligible(item.expandedLiquidityV2Declaration, {
       blockHeight: listingPosition.blockHeight, blockHash: listingBlockHash, blockTransactionIndex: listingPosition.blockIndex,
     }))) throw new Error("Expanded WORK frozen terms require canonical List replay and declaration evidence.");
   const activationBinding = await client.query(
@@ -26224,6 +26233,13 @@ function workAmoV6ReplayListingMaterialization({
     const feeSats = 546 + output.liquidityFeeSats;
     openingFee = { liquidityFeeSats: output.liquidityFeeSats, liquidityFeeVout: output.liquidityFeeVout,
       amountSats: feeSats, marketplaceMutationFeeSats: feeSats };
+  } else if (v8 && canonicalKind === "token-listing" && frozenValidation.frozenTerms.unitFaceProofs > 25000) {
+    // The two scalar fields belong to the 250,000-proof row alone.
+    const { unitFaceProofs } = frozenValidation.frozenTerms;
+    const liquidityFees = workAmoPaidListFees(output.liquidityFees, unitFaceProofs);
+    if (!liquidityFees || output.liquidityFeeSats !== undefined || output.liquidityFeeVout !== undefined) return fail();
+    const feeSats = 546 + workAmoLiquidityTier(unitFaceProofs).totalFeeSats;
+    openingFee = { liquidityFees, amountSats: feeSats, marketplaceMutationFeeSats: feeSats };
   }
   return {
     ...(openingFee ?? {}),
@@ -26546,8 +26562,14 @@ export function bindPreparedTransactionsToWorkAmoV5Replay(
             valid,
         })
         : null;
-      if (governedListingMaterialization?.liquidityFeeSats &&
-          !expandedLiquidityPositionEligible(transition.payload?.expandedLiquidity, position.position)) {
+      // Each larger face opens under its own declaration. One never stands in for another.
+      const openingTier = replaySemanticKind === "token-listing"
+        ? workAmoLiquidityTier(governedListingMaterialization?.frozenTerms.unitFaceProofs)
+        : null;
+      const openingDeclaration = openingTier && transition.payload?.[openingTier.statusKey];
+      if (openingTier && !(openingTier.statusKey === "expandedLiquidityV2"
+        ? expandedLiquidityV2PositionEligible(openingDeclaration, position.position)
+        : expandedLiquidityPositionEligible(openingDeclaration, position.position))) {
         throw new Error("Expanded WORK listing projection lacks position-bound declaration evidence.");
       }
       const replayRawPayload = replay.rawCandidate === true
@@ -26561,8 +26583,8 @@ export function bindPreparedTransactionsToWorkAmoV5Replay(
         ...item,
         ...semanticProjection,
         ...(governedListingMaterialization ?? {}),
-        ...(governedListingMaterialization?.liquidityFeeSats
-          ? { expandedLiquidityDeclaration: transition.payload.expandedLiquidity } : {}),
+        // expandedLiquidityDeclaration or, for 2,500,000, expandedLiquidityV2Declaration.
+        ...(openingTier ? { [`${openingTier.statusKey}Declaration`]: openingDeclaration } : {}),
         ...(incbComponents ? {
           amount: item.amount,
           workAmoV5IncbReplayComponents: incbComponents.witness,

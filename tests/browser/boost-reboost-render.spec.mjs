@@ -132,16 +132,16 @@ test("reboost renders the original post instead of the target txid", async ({ pa
   await expect(composer.getByText(/^(Attach file|Replace attachment)$/)).toBeVisible();
   const composerFeeControl = page.getByRole("dialog", { name: "What’s happening?" }).locator(".fee-control");
   await expect(composerFeeControl.getByText("Fee proofs/vB")).toBeVisible();
-  await expect(composerFeeControl.locator('input[type="number"]')).toHaveValue("1");
+  await expect(composerFeeControl.locator("input")).toHaveValue("1");
   await composerFeeControl.getByRole("button", { name: "2 proofs/vB" }).click();
-  await expect(composerFeeControl.locator('input[type="number"]')).toHaveValue("2");
+  await expect(composerFeeControl.locator("input")).toHaveValue("2");
   await page.keyboard.press("Escape");
 
   await page.getByTitle("Like and add proof signal to the original Boost").click();
   const likeDialog = page.getByRole("dialog", { name: "Like Boost" });
   await expect(likeDialog).toContainText("546 proofs to the current owner");
   const likeFeeControl = likeDialog.locator(".fee-control");
-  await expect(likeFeeControl.locator('input[type="number"]')).toHaveValue("2");
+  await expect(likeFeeControl.locator("input")).toHaveValue("2");
   await likeDialog.getByRole("button", { name: "Cancel" }).click();
 
   const reboostMenuButton = page.locator(".boost-reboost-action > button").first();

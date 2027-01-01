@@ -8,6 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import * as icons from "lucide-react";
 import ts from "typescript";
 import * as expandedLiquidity from "../src/shared/protocol/workAmoExpandedLiquidity.mjs";
+import * as buyBack from "../src/shared/protocol/workAmoBuyBack.mjs";
 import * as payProtocol from "../src/shared/protocol/pay.mjs";
 
 const root = new URL("../", import.meta.url);
@@ -41,6 +42,7 @@ const MAX_ATTACHMENT_BYTES = Number(attachmentSource.match(/export const MAX_ATT
 const limits = await loadTypeScript("src/shared/bitcoin/protocolLimits.ts");
 const utxos = await loadTypeScript("src/walletUtxos.ts");
 const encoding = await loadTypeScript("src/shared/utils/encoding.ts");
+const minerFee = await loadTypeScript("src/shared/feeRate.ts");
 const { inspectPreparedPayment } = await loadTypeScript("src/shared/wallet/paymentReview.ts");
 const source = readFileSync(new URL("src/App.tsx", root), "utf8");
 const parsed = ts.createSourceFile("App.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -69,7 +71,7 @@ for (const node of parsed.statements) {
 // Execute the actual transitive App functions and constants. No arithmetic,
 // listing merge, normalization, Wallet display or preflight function is mocked.
 function client(entries, overrides = {}) {
-  const context = vm.createContext({ ...work, ...exact, ...capacity, ...limits, ...utxos, ...encoding, ...expandedLiquidity, ...React, ...appIcons, React, bitcoin, Buffer, URLSearchParams, MAX_ATTACHMENT_BYTES, ...overrides });
+  const context = vm.createContext({ ...work, ...exact, ...capacity, ...limits, ...utxos, ...encoding, ...minerFee, ...expandedLiquidity, ...buyBack, ...React, ...appIcons, React, bitcoin, Buffer, URLSearchParams, MAX_ATTACHMENT_BYTES, ...overrides });
   const selected = new Set();
   const ordered = [];
   function visit(name) {
@@ -272,10 +274,12 @@ test("actual fresh preflight preserves receipt scope and the final broadcast fen
   state.transfers.push({ ...token, txid: "3".repeat(64), senderAddress: address, recipientAddress: "recipient",
     amountSubatoms: (999890492634022n - 1000n).toString(), confirmed: false });
   await api.requireFreshWorkCapacityBeforeBroadcast(address, token, 1n, [], [], [], [], 25000);
-  await assert.rejects(api.requireFreshWorkCapacityBeforeBroadcast(address, token, 1n, [], [], [], [], 250000), /No transaction was broadcast/u);
+  for (const face of [250000, 2500000]) {
+    await assert.rejects(api.requireFreshWorkCapacityBeforeBroadcast(address, token, 1n, [], [], [], [], face), /No transaction was broadcast/u);
+  }
   state.indexedThroughBlock++;
   await assert.rejects(api.requireFreshWorkCapacityBeforeBroadcast(address, token, 1n, [], [], [], []), /capacity/iu);
-  assert.equal(reads, 6);
+  assert.equal(reads, 7);
 });
 
 test("actual composer renders missing capacity as unavailable while keeping the draft and disabled Send visible", () => {
@@ -301,6 +305,25 @@ test("actual composer renders missing capacity as unavailable while keeping the 
 });
 
 
+test("a saved Mail draft keeps a WORK amount nobody can read as it was typed", () => {
+  const { address } = fixture();
+  let saved;
+  const { loadDraft, isDraftContentful } = client(["loadDraft", "isDraftContentful"], { localStorage: { getItem: () => saved } });
+  const opened = workAmount => {
+    saved = JSON.stringify({ workAmount });
+    return loadDraft(address, "livenet");
+  };
+  for (const [amount, text] of [["1,5", "1,5"], ["1.", "1."], ["1,000", "1,000"], ["0.00000000000000001", "0.00000000000000001"],
+    [" 5 ", "5"], ["0.50", "0.5"], [5, "5"], [1e-7, "0.0000001"]]) {
+    assert.equal(opened(amount).workAmount, text);
+    assert.equal(isDraftContentful(opened(amount)), true);
+  }
+  for (const amount of [undefined, null, "", " ", "0", "0.0", 0, {}, [], true]) {
+    assert.equal(opened(amount).workAmount, "0");
+    assert.equal(isDraftContentful(opened(amount)), false);
+  }
+});
+
 test("pending V8 zero amounts reserve a canonical bound, keep a second listing possible, and never trust an estimate", () => {
   const { address, token, state } = fixture();
   const pending = { ...state.listings[0], confirmed: false, sealConfirmed: false,
@@ -317,6 +340,8 @@ test("pending V8 zero amounts reserve a canonical bound, keep a second listing p
   assert.equal(app.tokenSpendabilityForWallet(address, token, state, [second]).spendableBalanceSubatoms, "999890492632022");
   const large = { ...second, saleAuthorization: { ...second.saleAuthorization, unitFaceProofs: 250000 } };
   assert.equal(app.tokenSpendabilityForWallet(address, token, state, [large]).spendableBalanceSubatoms, "999890492623022");
+  const largest = { ...second, saleAuthorization: { ...second.saleAuthorization, unitFaceProofs: 2500000 } };
+  assert.equal(app.tokenSpendabilityForWallet(address, token, state, [largest]).spendableBalanceSubatoms, "999890492533022");
   state.listings.push(large, large);
   assert.equal(app.tokenSpendabilityForWallet(address, token, state, [large]).spendableBalanceSubatoms, "999890492623022");
   assert.equal(app.tokenSpendabilityForWallet(address, token, state, [second]).spendableBalanceSubatoms, "0");
@@ -380,43 +405,80 @@ test("List builds and reviews one unsigned intent per face; Seal preserves froze
     },
   };
   const resolve = face => client(["listToken", "sealTokenListing", "workAmoV8UnitTerms", "tokenSellerPaymentRequiredSats",
-    "workAmoListingCanAttemptFreshPreflight", "assertWorkAmoListingEnabled", "workAmoV8FrozenProjection"], { ...context, tokenListFaceProofs: face });
-  const unavailable = resolve(250000);
-  for (const gate of [undefined, { listingWritesEnabled: false }]) {
-    quote.workAmoV8.expandedLiquidity = gate;
-    assert.equal(unavailable.workAmoListingCanAttemptFreshPreflight(quote, 250000), false);
-    assert.equal(unavailable.workAmoListingCanAttemptFreshPreflight(quote, 25000), true);
-    await unavailable.listToken({ preventDefault() {} });
-    assert.match(status.text, /verified declaration, index and live admission/u);
+    "workAmoListingCanAttemptFreshPreflight", "assertWorkAmoListingEnabled", "workAmoV8FrozenProjection",
+    "tokenListingPayments"], { ...context, tokenListFaceProofs: face });
+  const tierGates = { 250000: "expandedLiquidity", 2500000: "expandedLiquidityV2" };
+  const openTiers = (...faces) => Object.entries(tierGates).forEach(([face, gate]) => {
+    quote.workAmoV8[gate] = { listingWritesEnabled: faces.includes(Number(face)) };
+  });
+  // Each larger face waits for its own admission, whatever the other one says.
+  for (const [face, other] of [[250000, 2500000], [2500000, 250000]]) {
+    const unavailable = resolve(face);
+    for (const gate of [undefined, { listingWritesEnabled: false }]) {
+      openTiers(other);
+      quote.workAmoV8[tierGates[face]] = gate;
+      assert.equal(unavailable.workAmoListingCanAttemptFreshPreflight(quote, face), false);
+      assert.equal(unavailable.workAmoListingCanAttemptFreshPreflight(quote, other), true);
+      assert.equal(unavailable.workAmoListingCanAttemptFreshPreflight(quote, 25000), true);
+      assert.doesNotThrow(() => unavailable.assertWorkAmoListingEnabled(quote, other));
+      await unavailable.listToken({ preventDefault() {} });
+      assert.equal(status.text, `${face.toLocaleString("en-US")}-proof listings require verified declaration, index and live admission.`);
+      assert.equal(currentReview, undefined);
+    }
+  }
+  // A larger face that no tier names has no rule, even while every tier is open.
+  openTiers(250000, 2500000);
+  for (const face of [100000, 500000, 25000000]) {
+    const unknown = resolve(face);
+    assert.equal(unknown.workAmoListingCanAttemptFreshPreflight(quote, face), false);
+    assert.throws(() => unknown.assertWorkAmoListingEnabled(quote, face), /require verified declaration, index and live admission/u);
+    assert.throws(() => unknown.tokenListingPayments({ version: "pwt-sale-v8", unitFaceProofs: face, tokenId: token.tokenId,
+      registryAddress: token.registryAddress, sellerAddress: address }), /has no listing rule/u);
+    await unknown.listToken({ preventDefault() {} });
+    assert.equal(status.tone, "bad");
     assert.equal(currentReview, undefined);
   }
+  for (const face of [250000, 2500000]) {
+    for (const wrong of [{ tokenId: "9".repeat(64) }, { registryAddress: address }]) {
+      assert.throws(() => resolve(face).tokenListingPayments({ version: "pwt-sale-v8", unitFaceProofs: face, tokenId: token.tokenId,
+        registryAddress: token.registryAddress, sellerAddress: address, ...wrong }),
+      new RegExp(`The ${face.toLocaleString("en-US")}-proof listing requires the canonical WORK credit and listing registry`, "u"));
+    }
+  }
 
-  // One legacy 25k created before additive admission, then a fresh 25k and 250k.
-  for (const [face, active] of [[25000, false], [25000, true], [250000, true]]) {
-    quote.workAmoV8.expandedLiquidity = { listingWritesEnabled: active };
+  const liquidityFees = {
+    25000: { labels: [], outputs: [], total: 1092n },
+    250000: { labels: ["Liquidity fee"], outputs: [[3, "1GrrXUmBftWhGCF7XfVUQENY8Js6vUiueR", "5460"]], total: 6552n },
+    2500000: { labels: ["Liquidity fee for the 2,500,000-proof book", "Liquidity fee for the 250,000-proof book"],
+      outputs: [[3, "15uuUe7ZUgHKxEKp2KSXTkSGJr6yoGNvhs", "54600"], [4, "1GrrXUmBftWhGCF7XfVUQENY8Js6vUiueR", "5460"]], total: 61152n },
+  };
+  // One legacy 25k created before additive admission, then a fresh List of every face.
+  for (const [face, open] of [[25000, []], [25000, [250000, 2500000]], [250000, [250000]], [2500000, [2500000]]]) {
+    openTiers(...open);
     const api = resolve(face);
     await api.listToken({ preventDefault() {} });
     assert.equal(status.text, "Fixture stops at the transaction review");
     const list = currentReview;
     assert.equal(list.title, "Review marketplace listing intent");
     assert.deepEqual(Array.from(list.labels), ["Listing registry fee", "Seller-controlled ticket locked until purchase or delisting",
-      ...(face === 250000 ? ["Liquidity fee"] : [])]);
+      ...liquidityFees[face].labels]);
+    assert.equal(list.keptFees, face === 25000 ? undefined : "registry, liquidity and miner");
     const evidence = inspectPreparedPayment({ ...list.prepared, network: bitcoin.networks.bitcoin, paymentCount: list.payments.length, registryPaymentCount: 0 });
     assert.deepEqual(Array.from(evidence.outputs.filter(out => out.kind === "payment"), out => [out.index, out.address, out.proofs]),
-      [[0, token.registryAddress, "546"], [2, address, "546"], ...(face === 250000 ? [[3, "1GrrXUmBftWhGCF7XfVUQENY8Js6vUiueR", "5460"]] : [])]);
+      [[0, token.registryAddress, "546"], [2, address, "546"], ...liquidityFees[face].outputs]);
     assert.equal(evidence.outputs[1].kind, "record");
     assert.equal(evidence.records[0], list.payload);
     assert.ok(BigInt(evidence.feeProofs) > 0n);
-    assert.equal(BigInt(evidence.totalSpendProofs) - BigInt(evidence.feeProofs), face === 250000 ? 6552n : 1092n);
+    assert.equal(BigInt(evidence.totalSpendProofs) - BigInt(evidence.feeProofs), liquidityFees[face].total);
     const authorization = JSON.parse(Buffer.from(list.payload.split(":")[2], "base64url"));
     assert.equal(authorization.unitFaceProofs, face);
     assert.equal(authorization.anchorScriptPubKey, Buffer.from(seller.output).toString("hex"));
     assert.equal(authorization.anchorVout, 2);
-    for (const key of ["priceSats", "amountSubatoms", "unitAmountSubatoms", "liquidityFeeSats"]) assert.equal(key in authorization, false);
-    if (face === 250000) {
-      quote.workAmoV8.expandedLiquidity = undefined;
+    for (const key of ["priceSats", "amountSubatoms", "unitAmountSubatoms", "liquidityFeeSats", "liquidityFees"]) assert.equal(key in authorization, false);
+    if (face !== 25000) {
+      openTiers(face === 250000 ? 2500000 : 250000);
       await assert.rejects(list.revalidate(), /verified declaration, index and live admission/u);
-      quote.workAmoV8.expandedLiquidity = { listingWritesEnabled: true };
+      openTiers(face);
       quote.workAmoV8.listingWritesEnabled = false;
       await assert.rejects(list.revalidate(), /listing writes are paused/u);
       quote.workAmoV8.listingWritesEnabled = true;
@@ -429,12 +491,12 @@ test("List builds and reviews one unsigned intent per face; Seal preserves froze
     const frozenTerms = { version, unitModel, stateOrderModel, amountModel, bondTransitionModel, unitWorkOracleModel, blockSequencerModel,
       ...terms, listingBlockHeight: 123, listingBlockIndex: 7, listingBlockHash: "f".repeat(64), listingProtocolVout: 1, listingRecordOrdinal: 0,
       listingNetworkValueBeforeQ8: before, listingBondContributionQ8: "54600000000", listingNetworkValueAfterQ8: (BigInt(before) + 54600000000n).toString() };
-    const listing = { ...token, listingId: (face === 250000 ? "e" : "d").repeat(64), sellerAddress: address, unitFaceProofs: face,
+    const listing = { ...token, listingId: { 25000: "d", 250000: "e", 2500000: "f" }[face].repeat(64), sellerAddress: address, unitFaceProofs: face,
       saleAuthorization: authorization, confirmed: true, priceSats: face, amountSubatoms: terms.unitAmountSubatoms, frozenTerms };
     assert.equal(api.workAmoV8FrozenProjection({ ...listing, unitFaceProofs: face === 25000 ? 250000 : 25000 }), null);
     assert.equal(api.workAmoV8FrozenProjection({ ...listing, saleAuthorization: { ...authorization, unitFaceProofs: String(face) } }), null);
     // Original 25k seals after activation, and a confirmed larger intent seals during a fresh-List pause.
-    quote.workAmoV8.expandedLiquidity = { listingWritesEnabled: face === 25000 };
+    openTiers(...(face === 25000 ? [250000, 2500000] : []));
     sealReviews = []; currentReview = undefined;
     await api.sealTokenListing(listing);
     assert.equal(status.text, "Fixture stops at the transaction review");

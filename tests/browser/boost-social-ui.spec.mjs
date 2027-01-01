@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import * as bitcoin from "bitcoinjs-lib";
 import { composerAppearance, composerViewports, expectAlignedFields, expectComposerContained, expectFeePresetsContained } from "../fixtures/composerGeometry.mjs";
 
 const address = "1KNkUBREnfno2BeV7QsBf8XCWZN6YFfxPH";
@@ -137,6 +138,95 @@ for (const embedded of [false, true]) for (const theme of ["light", "dark"]) {
   }
 }
 
+// An ID can store its owner in capital letters. Records name an address by its exact text.
+async function openBoostWithCapitalId(page, wallet, route) {
+  const small = "bc1qfwytlzyr3ym3enz2eutwtjsf9kkf6uqkjydk3e", capitals = small.toUpperCase();
+  const record = (id, ownerAddress) => ({ id, ownerAddress, receiveAddress: ownerAddress, confirmed: true, network: "livenet",
+    txid: "b".repeat(64), amountSats: 1000, createdAt: "2026-10-06T12:00:00Z" });
+  const funding = new bitcoin.Transaction();
+  funding.addInput(Buffer.alloc(32, 1), 0);
+  funding.addOutput(bitcoin.address.toOutputScript(wallet), 2_000_000n);
+  const utxo = { txid: funding.getId(), vout: 0, value: 2_000_000, status: { confirmed: true } };
+  await page.addInitScript(({ wallet, utxo }) => {
+    window.offeredToWallet = [];
+    window.unisat = { getAccounts: async () => [wallet], requestAccounts: async () => [wallet], getNetwork: async () => "livenet",
+      getBitcoinUtxos: async () => [utxo], on() {}, removeListener() {},
+      signPsbt: async hex => { window.offeredToWallet.push(hex); throw new Error("UI verification cannot sign"); } };
+  }, { wallet, utxo });
+  await fixture(page);
+  await page.route("**/api/v1/**", async route => {
+    const { pathname, searchParams } = new URL(route.request().url());
+    if (pathname.endsWith("/utxo")) return route.fulfill({ json: [utxo] });
+    if (pathname.endsWith("/hex")) return route.fulfill({ json: { hex: funding.toHex() } });
+    if (pathname === "/api/v1/ids/boost") return route.fulfill({ json: { record: record("boost", address) } });
+    if (pathname === "/api/v1/registry") return route.fulfill({ json: { network: "livenet", listings: [], records: [record("boost", address), record("alice", capitals)] } });
+    if (pathname === "/api/v1/token") return route.fulfill({ json: { network: "livenet", authoritativeWallet: true, walletScoped: true, summaryOnly: true,
+      source: "proof-indexer-wallet-token-overlay+proof-indexer-wallet-address-state", records: [], listings: [] } });
+    if (pathname !== "/api/v1/boost") return route.fallback();
+    const item = { authorAddress: wallet, currentOwnerAddress: wallet, confirmed: true, createdAt: "2026-09-26T12:00:00Z", kind: "boost-post",
+      txid, text: "Fixture", proofSignalQ8: "54600000000", totalSignalQ8: "54600000000" };
+    await route.fulfill({ json: { complete: true, items: [item], totalCount: 1, hasMore: false, network: "livenet", indexedAt: item.createdAt,
+      stats: { total: 1, confirmed: 1, pending: 0 }, ...(searchParams.has("profile") ? { mode: "profile", profileTabs: { boosts: 1 },
+        profileSubject: { address: capitals, id: "alice", followerCount: 0, followingCount: 0, viewerFollowsProfile: false, totalSignalQ8: "0" } } : {}) } });
+  });
+  page.on("dialog", dialog => dialog.accept());
+  await page.goto(route);
+  await page.getByRole("button", { name: "Connect UniSat", exact: true }).click();
+  return { small, records: async () => {
+    await expect.poll(() => page.evaluate(() => window.offeredToWallet.length)).toBe(1);
+    return bitcoin.Psbt.fromHex(await page.evaluate(() => window.offeredToWallet[0])).txOutputs
+      .filter(output => output.script[0] === 0x6a).map(output => Buffer.from(bitcoin.script.decompile(output.script)[1]).toString("utf8"));
+  } };
+}
+
+async function transferBoostToAlice(page) {
+  const post = page.getByTestId("boost-post");
+  await post.getByLabel("More Boost actions").click();
+  await post.getByRole("button", { name: "Transfer", exact: true }).click();
+  const form = page.locator("form").filter({ has: page.getByRole("textbox", { name: "New owner address or ID" }) });
+  await form.getByRole("textbox", { name: "New owner address or ID" }).fill("alice@proofofwork.me");
+  await form.getByRole("button", { name: "Transfer", exact: true }).click();
+}
+
+test("a transfer or a follow by ID signs small letters when the ID stores capitals", async ({ page }) => {
+  const { small, records } = await openBoostWithCapitalId(page, "1F1zepCJ8VPcPoeMt6G4BPKuE3CYAxCKNY", "/?boost=1");
+  await transferBoostToAlice(page);
+  expect(await records()).toEqual([`pwb1:t:${txid}:${small}`]);
+  await page.goto("/?boost=1&profile=alice");
+  await page.getByRole("button", { name: "Connect UniSat", exact: true }).click();
+  await page.locator(".boost-follow-button").first().click();
+  const [follow] = await records();
+  expect(JSON.parse(Buffer.from(follow.split(":")[2], "base64url").toString("utf8"))).toMatchObject({ targetAddress: small, targetId: "alice" });
+});
+
+test("an ID that stores the own wallet in capitals is refused as the new owner", async ({ page }) => {
+  await openBoostWithCapitalId(page, "bc1qfwytlzyr3ym3enz2eutwtjsf9kkf6uqkjydk3e", "/?boost=1");
+  await transferBoostToAlice(page);
+  await expect(page.getByText("Choose a different Boost owner.").first()).toBeVisible();
+  expect(await page.evaluate(() => window.offeredToWallet)).toEqual([]);
+});
+
+test("a Boost is listed only for a whole price, and on a phone the field says why", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const { records } = await openBoostWithCapitalId(page, "1F1zepCJ8VPcPoeMt6G4BPKuE3CYAxCKNY", "/?boost=1");
+  const post = page.getByTestId("boost-post");
+  await post.getByLabel("More Boost actions").click();
+  await post.getByRole("button", { name: "List", exact: true }).click();
+  const form = page.locator("form").filter({ has: page.getByRole("textbox", { name: "Price proofs" }) });
+  const price = form.getByRole("textbox", { name: "Price proofs" }), list = form.getByRole("button", { name: "List", exact: true });
+  for (const typed of ["12.345", "0", ""]) {
+    await price.fill(typed);
+    await list.click();
+    await expect(price).toBeFocused();
+    expect(await price.evaluate(field => field.validationMessage)).toBe("A price is a whole number of proofs, at least 1. Write 12345, not 12.345.");
+  }
+  expect(await page.evaluate(() => window.offeredToWallet)).toEqual([]);
+  await price.fill("12345");
+  await list.click();
+  const [listing] = await records();
+  expect(JSON.parse(Buffer.from(listing.split(":")[2], "base64url").toString("utf8"))).toMatchObject({ priceSats: 12345 });
+});
+
 test("owner asset controls still open the tools drawer without signing", async ({ page }) => {
   await page.setViewportSize({ width: 960, height: 1000 });
   await page.addInitScript((walletAddress) => {
@@ -151,11 +241,15 @@ test("owner asset controls still open the tools drawer without signing", async (
   await post.getByLabel("More Boost actions").click();
   await post.getByRole("button", { name: "List", exact: true }).click();
   const tools = page.getByRole("dialog", { name: "Boost tools" });
-  await expect(tools.getByRole("spinbutton", { name: "Price proofs" })).toBeVisible();
+  await expect(tools.getByRole("textbox", { name: "Price proofs" })).toBeVisible();
   await tools.getByRole("button", { name: "Close listing" }).click();
   await page.keyboard.press("Escape");
   await post.getByRole("button", { name: "Transfer", exact: true }).click();
-  await expect(tools.getByRole("textbox", { name: "New owner address or ID" })).toBeVisible();
+  const newOwner = tools.getByRole("textbox", { name: "New owner address or ID" });
+  await expect(newOwner).toBeVisible();
+  // QR codes often hold an address in capital letters.
+  await newOwner.fill("BC1QFWYTLZYR3YM3ENZ2EUTWTJSF9KKF6UQKJYDK3E");
+  await expect(newOwner).toHaveValue("bc1qfwytlzyr3ym3enz2eutwtjsf9kkf6uqkjydk3e");
   await expect(tools).toContainText("546 proofs");
   await page.keyboard.press("Escape");
   await expect(tools).toHaveCount(0);

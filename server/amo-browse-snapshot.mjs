@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { setImmediate as yieldToIo } from "node:timers/promises";
-import { WORK_AMO_FACE_PROOFS } from "../src/shared/protocol/workAmoExpandedLiquidity.mjs";
+import { WORK_AMO_FACE_PROOFS, WORK_AMO_LIQUIDITY_TIERS } from "../src/shared/protocol/workAmoExpandedLiquidity.mjs";
 import { workAmoBookFace, workAmoBookLookupId } from "../src/shared/protocol/workAmoBookFace.mjs";
 
 // A display read model. Nothing in this module is transaction admission evidence.
@@ -107,7 +107,8 @@ function displayWorkStatus(value) {
     ...value, displayOnly: true, ready: false, protocolReady: false, writeAdmission: false,
     protocolWritesEnabled: false, listingWritesEnabled: false, settlementWritesEnabled: false,
     reasonCode: "amo-browse-display-requires-fresh-preflight",
-    ...(value.expandedLiquidity ? { expandedLiquidity: { ...value.expandedLiquidity, listingWritesEnabled: false } } : {}),
+    ...Object.fromEntries(WORK_AMO_LIQUIDITY_TIERS.filter(({ statusKey }) => value[statusKey])
+      .map(({ statusKey }) => [statusKey, { ...value[statusKey], listingWritesEnabled: false }])),
     ...(value.activation ? { activation: { ...value.activation, tipVerified: false } } : {}),
   };
 }

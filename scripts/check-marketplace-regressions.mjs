@@ -13,6 +13,7 @@ import {
   WORK_SUBATOM_CONVERSION_FACTOR,
   q8IntegerTextsAgree,
 } from "../server/work-units.mjs";
+import { WORK_AMO_LIQUIDITY_TIERS } from "../src/shared/protocol/workAmoExpandedLiquidity.mjs";
 import { readCompleteTokenHistoryPages } from "./complete-token-history-pages.mjs";
 import {
   MarketplaceRegressionHttpError,
@@ -1533,11 +1534,13 @@ function assertWorkAmoV8Surface(payload, label, context = payload) {
     `${label} changed the exact 23-listing V8 relic cutover`,
   );
   if (/^[1-9][0-9]*$/u.test(String(status.networkValueBeforeQ8 ?? ""))) {
-    const expanded = status.expandedLiquidity?.listingWritesEnabled === true;
-    assert(!expanded || writesEnabled, `${label} admits expanded listings while V8 writes are closed`);
-    const expectedFaces = expanded
-      ? [...WORK_AMO_V8_ALLOWED_FACE_PROOFS, 250_000]
-      : WORK_AMO_V8_ALLOWED_FACE_PROOFS;
+    const openTiers = WORK_AMO_LIQUIDITY_TIERS.filter(
+      (tier) => status[tier.statusKey]?.listingWritesEnabled === true);
+    assert(!openTiers.length || writesEnabled, `${label} admits expanded listings while V8 writes are closed`);
+    const expectedFaces = [
+      ...WORK_AMO_V8_ALLOWED_FACE_PROOFS,
+      ...openTiers.map((tier) => tier.unitFaceProofs),
+    ];
     const observedFaces = Object.keys(status.estimates ?? {})
       .sort();
     assert(

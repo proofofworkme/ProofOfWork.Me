@@ -4513,21 +4513,30 @@ select {
 }
 
 .work-amo-face-selector > div {
-  display: grid;
+  display: flex;
+  flex-wrap: wrap;
   gap: 8px;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
 .work-amo-face-selector button {
+  flex: 1 1 150px;
   justify-content: center;
   min-width: 0;
-  width: 100%;
 }
 
 .work-amo-face-selector button[aria-pressed="true"] {
   background: var(--accent-soft);
   border-color: rgba(10, 132, 255, 0.52);
   color: var(--accent);
+}
+
+/* The label names the proof face, so it wraps on a narrow phone and is never cut. */
+.token-wallet-workspace .id-form > .primary .button-content span {
+  white-space: normal;
+}
+
+.token-stats-row code {
+  font-size: var(--text-xs);
 }
 
 .work-amo-estimate {
@@ -4714,6 +4723,11 @@ select {
 .field-note.good {
   color: var(--green);
   font-weight: 760;
+}
+
+/* It names a full address, which a phone has to break over two lines. */
+#purchase-reason-note {
+  overflow-wrap: anywhere;
 }
 
 .id-input-row {

@@ -104,7 +104,7 @@ async function prepare(page, path) {
   await page.getByLabel("AMO asset tabs").getByRole("button", { name: /^IDs/u }).click();
   await expect(page.getByRole("heading", { name: "List an ID", exact: true })).toBeVisible();
   await expect(page.getByRole("combobox", { name: "ID", exact: true })).toHaveValue(ID);
-  await page.getByRole("spinbutton", { name: "Seller price proofs", exact: true }).fill("25000");
+  await page.getByRole("textbox", { name: "Seller price proofs", exact: true }).fill("25000");
   await page.getByRole("button", { name: "Publish On-Chain", exact: true }).click();
   return page.getByRole("dialog", { name: "Review marketplace listing intent", exact: true });
 }

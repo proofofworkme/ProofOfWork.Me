@@ -274,7 +274,8 @@ test('typed WORK List preserves the original face and binds expanded admission, 
   } finally { ledger.close() }
   for (const status of [undefined, { ...admission, tipHeight: checkpoint.height - 1 }, { ...admission, tipHash: 'f'.repeat(64) },
     { ...admission, protocolWritesEnabled: false }, { ...admission, listingWritesEnabled: false },
-    { ...admission, expandedLiquidity: undefined }, { ...admission, expandedLiquidity: { listingWritesEnabled: false } }]) {
+    { ...admission, expandedLiquidity: undefined }, { ...admission, expandedLiquidity: { listingWritesEnabled: false } },
+    { ...admission, expandedLiquidity: undefined, expandedLiquidityV2: { listingWritesEnabled: true } }]) {
     assert.throws(() => validatePrepared(listing('250000', e => { e.work.workAmoV8 = status })), { code: 'EXPANDED_WORK_LIST_UNAVAILABLE' })
   }
   assert.throws(() => validatePrepared(listing('250000', e => { e.work.priceProofs = '25000' })), { code: 'WORK_LISTING_FACE_MISMATCH' })
@@ -285,6 +286,91 @@ test('typed WORK List preserves the original face and binds expanded admission, 
     e => { [e.outputs[2], e.outputs[3]] = [e.outputs[3], e.outputs[2]] },
     e => { e.outputs[2].valueProofs = '545'; e.outputs[4].valueProofs = '3349' },
   ]) assert.throws(() => validatePrepared(listing('250000', mutate)), { code: 'EXPANDED_WORK_LIST_OUTPUTS_INVALID' })
+})
+
+test('a 2,500,000-proof WORK List needs its own admission and pays both liquidity fees in order after the ticket', async () => {
+  const c = config(), open = { listingWritesEnabled: true }, closed = { listingWritesEnabled: false }
+  const r = faceProofs => ({ operationId: 'listwork_fixture_0002', action: 'amo.listwork', payload: { faceProofs } })
+  const admission = { tipHeight: checkpoint.height, tipHash: checkpoint.hash, protocolWritesEnabled: true,
+    listingWritesEnabled: true, expandedLiquidity: closed, expandedLiquidityV2: open }
+  const workLimits = { maxAmountSubatoms: '100000', minSaleProofs: '2500000', maxPurchaseProofs: '0', maxOpenListings: 1 }
+  const exact = { ...policy(), maxTransactionProofs: '60706', dailyLimitProofs: '60706', workLimits }
+  const wide = { ...exact, maxTransactionProofs: '200000', dailyLimitProofs: '200000', workLimits: { ...workLimits, minSaleProofs: '25000' } }
+  const first = '76a91435e1f038bdcb9a120596328de860dd9189375a3788ac', second = '76a914adf79c55d637a7163c4ac03d771de50e3e5615f088ac'
+  function listing(mutate = () => {}, { face = '2500000', policy: allowed = exact } = {}) {
+    const request = normalizeRequest(r(face)), { expected } = fixture(c, request)
+    expected.inputs[0].valueProofs = '200000'
+    expected.outputs = [
+      { kind: 'registry', valueProofs: '546', scriptPubKey: '76a914373fb7e4166289b3e09a82ac74c4d2c4dccdaa0288ac' },
+      { kind: 'protocol', valueProofs: '0', scriptPubKey: '6a0153' },
+      { kind: 'sale-ticket', valueProofs: '546', scriptPubKey: c.walletScriptPubKey },
+      { kind: 'liquidity-fee', valueProofs: '54600', scriptPubKey: first },
+      { kind: 'liquidity-fee', valueProofs: '5460', scriptPubKey: second },
+    ]
+    expected.work = { canonicalVerified: true, quantityBoundVerified: true, amountSubatoms: '100000', priceProofs: face,
+      openListings: 0, workAmoV8: structuredClone(admission) }
+    mutate(expected)
+    // The miner fee stays 100, so only the changed output can be the reason for a refusal.
+    const spent = expected.outputs.reduce((total, output) => total + BigInt(output.valueProofs), 100n)
+    expected.outputs.push({ kind: 'change', valueProofs: (200000n - spent).toString(), scriptPubKey: c.walletScriptPubKey })
+    return { request, expected, prepared: preparedOutputs(expected.inputs, expected.outputs), config: c, policy: allowed, checkpoint }
+  }
+  const refused = (code, mutate, options) => assert.throws(() => validatePrepared(listing(mutate, options)), { code })
+
+  const list = listing(), { ledger, controller } = setup({ read: async () => ({ ...grant(c), policy: exact }) })
+  controller.actionAdapters['amo.listwork'] = { prepare: async () => list.prepared, verify: async () => list.expected }
+  try {
+    const plan = await controller.plan(list.request)
+    assert.deepEqual(plan.listingCharges, { registryFeeProofs: '546', liquidityFees: [
+      { address: '15uuUe7ZUgHKxEKp2KSXTkSGJr6yoGNvhs', proofs: '54600' },
+      { address: '1GrrXUmBftWhGCF7XfVUQENY8Js6vUiueR', proofs: '5460' },
+    ], lockedTicketProofs: '546' })
+    const { registryFeeProofs, liquidityFees, lockedTicketProofs } = plan.listingCharges
+    assert.equal([registryFeeProofs, ...liquidityFees.map(fee => fee.proofs), lockedTicketProofs].reduce((sum, proofs) => sum + BigInt(proofs), 0n), 61152n)
+    // The ticket returns to the wallet's own script, so the plan costs 60,606 and the 100 miner fee.
+    assert.equal(plan.costProofs, '60706'); assert.equal(plan.minerFeeProofs, '100')
+    assert.equal(plan.executable, false); assert.equal(ledger.usage(timestamp).usedProofs, '0')
+  } finally { ledger.close() }
+  assert.equal(validatePrepared(listing(e => { e.work.workAmoV8.expandedLiquidity = open })).costProofs, '60706')
+
+  for (const status of [undefined, { ...admission, tipHeight: checkpoint.height - 1 }, { ...admission, tipHash: 'f'.repeat(64) },
+    { ...admission, protocolWritesEnabled: false }, { ...admission, listingWritesEnabled: false },
+    ...[undefined, null, {}, closed, { listingWritesEnabled: 'true' }].map(expandedLiquidityV2 => ({ ...admission, expandedLiquidity: open, expandedLiquidityV2 }))]) {
+    refused('EXPANDED_WORK_LIST_UNAVAILABLE', e => { e.work.workAmoV8 = status })
+  }
+  for (const mutate of [
+    e => { e.outputs.splice(3, 1) },
+    e => { e.outputs.splice(4, 1) },
+    e => { e.outputs.splice(3, 2) },
+    e => { e.outputs[3].valueProofs = '54599' }, e => { e.outputs[3].valueProofs = '54601' },
+    e => { e.outputs[4].valueProofs = '5459' }, e => { e.outputs[4].valueProofs = '5461' },
+    e => { e.outputs[3].scriptPubKey = second }, e => { e.outputs[4].scriptPubKey = first },
+    e => { e.outputs[3].scriptPubKey = second; e.outputs[4].scriptPubKey = first },
+    e => { e.outputs[3].scriptPubKey = c.walletScriptPubKey }, e => { e.outputs[4].scriptPubKey = c.walletScriptPubKey },
+    e => { e.outputs.splice(3, 2, { ...e.outputs[3], valueProofs: '60060' }) },
+    e => { e.outputs.splice(3, 2, { ...e.outputs[4], valueProofs: '60060' }) },
+    e => { e.outputs.push(e.outputs[3]) }, e => { e.outputs.push(e.outputs[4]) },
+    e => { e.outputs.push({ kind: 'liquidity-fee', valueProofs: '1', scriptPubKey: first }) },
+    e => { [e.outputs[3], e.outputs[4]] = [e.outputs[4], e.outputs[3]] },
+    e => { [e.outputs[2], e.outputs[3]] = [e.outputs[3], e.outputs[2]] },
+    e => { e.outputs[3].kind = 'payment'; e.outputs[3].recipientAddress = 'recipient-fixture' },
+    e => { e.outputs[0].valueProofs = '547' }, e => { e.outputs[2].valueProofs = '545' },
+    e => { e.outputs[2].scriptPubKey = `5120${'dd'.repeat(32)}` },
+  ]) refused('EXPANDED_WORK_LIST_OUTPUTS_INVALID', mutate, { policy: wide })
+
+  refused('EXPANDED_WORK_LIST_OUTPUTS_INVALID', e => { e.work.workAmoV8.expandedLiquidity = open }, { face: '250000', policy: wide })
+  refused('OUTPUT_TEMPLATE_MISMATCH', undefined, { face: '25000', policy: wide })
+  refused('WORK_LISTING_FACE_MISMATCH', e => { e.work.priceProofs = '250000' })
+  refused('TRANSACTION_LIMIT_EXCEEDED', undefined, { policy: { ...exact, maxTransactionProofs: '60705' } })
+  refused('WORK_AMOUNT_EXCEEDED', e => { e.work.amountSubatoms = '100001' })
+  refused('WORK_SALE_PRICE_TOO_LOW', undefined, { policy: { ...exact, workLimits: { ...workLimits, minSaleProofs: '2500001' } } })
+  refused('OPEN_LISTINGS_LIMIT_EXCEEDED', e => { e.work.openListings = 1 })
+
+  for (const face of [2500000, '02500000', '2500000.0', '2,500,000', '2500001', '5000000']) {
+    assert.throws(() => normalizeRequest(r(face)), { code: 'UNSUPPORTED_WORK_FACE' })
+  }
+  const unknown = r('5000000')
+  assert.throws(() => validatePrepared({ ...list, request: unknown, expected: { ...list.expected, requestDigest: digest(unknown) } }), { code: 'UNSUPPORTED_WORK_FACE' })
 })
 
 test('buyer-funded fee targets count both wallet and independently bound foreign ticket inputs', () => {

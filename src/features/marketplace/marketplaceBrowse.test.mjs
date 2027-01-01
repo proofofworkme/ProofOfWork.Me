@@ -74,18 +74,22 @@ test('valid empty results require explicit complete snapshot evidence', () => {
   assert.throws(() => api.assertMarketplaceBrowseResponse(value, version, expected));
 });
 
-test('a tier page binds query, rows, exact counts and transport to the signed WORK face', async () => {
-  const tierQuery = { ...query, asset: work, unitFaceProofs: 250000 };
-  const req = { ...expected, query: tierQuery };
+function tierPage(face) {
+  const tierQuery = { ...query, asset: work, unitFaceProofs: face };
   const value = fixture();
-  const book = value.book;
-  Object.assign(book, { asset: work, unitFaceProofs: 250000,
-    workFaceCounts: { 25000: { all: 3, sealed: 2, unsealed: 1 }, 250000: { ...book.counts } },
-    assetCounts: { [work]: { all: 29, sealed: 22, unsealed: 7 } } });
-  Object.assign(book.items[0], { tokenId: work, saleAuthorization: { version: 'pwt-sale-v8', unitFaceProofs: 250000 } });
+  const small = { all: 3, sealed: 2, unsealed: 1 };
+  Object.assign(value.book, { asset: work, unitFaceProofs: face,
+    workFaceCounts: { 25000: small, 250000: small, 2500000: small, [face]: { ...value.book.counts } },
+    assetCounts: { [work]: { all: 32, sealed: 24, unsealed: 8 } } });
+  Object.assign(value.book.items[0], { tokenId: work, saleAuthorization: { version: 'pwt-sale-v8', unitFaceProofs: face } });
+  return { tierQuery, req: { ...expected, query: tierQuery }, value };
+}
+
+for (const face of [250000, 2500000]) test(`a ${face} tier page binds query, rows, exact counts and transport to the signed WORK face`, async () => {
+  const { tierQuery, req, value } = tierPage(face);
   response = value;
   await api.fetchMarketplaceBrowse({ query: tierQuery, version, limit: 1 });
-  assert.equal(new URL(lastRequest[0], 'https://proof.invalid').searchParams.get('unitFaceProofs'), '250000');
+  assert.equal(new URL(lastRequest[0], 'https://proof.invalid').searchParams.get('unitFaceProofs'), String(face));
   assert.notEqual(api.browseQueryKey(tierQuery), api.browseQueryKey({ ...tierQuery, unitFaceProofs: 25000 }));
   for (const mutate of [
     b => { b.unitFaceProofs = 25000; }, b => { delete b.unitFaceProofs; },
@@ -93,8 +97,8 @@ test('a tier page binds query, rows, exact counts and transport to the signed WO
     b => { b.items[0].listingAuthorization = { version: 'pwt-sale-v8', unitFaceProofs: 25000 }; },
     b => { b.items[0].frozenTerms = { version: 'pwt-sale-v8', unitFaceProofs: 25000 }; },
     b => { b.items[0].workAmoV8FrozenTerms = { version: 'pwt-sale-v8', unitFaceProofs: 25000 }; },
-    b => { b.items[0].unitFaceProofs = '250000'; },
-    b => { const terms = { version: 'pwt-sale-v8', unitFaceProofs: 250000, unitAmountSubatoms: '99' };
+    b => { b.items[0].unitFaceProofs = String(face); },
+    b => { const terms = { version: 'pwt-sale-v8', unitFaceProofs: face, unitAmountSubatoms: '99' };
       Object.assign(b.items[0], { workAmoFrozenTerms: terms, workAmoV8FrozenTerms: { ...terms, unitAmountSubatoms: '98' } }); },
     b => { b.items[0].unitFaceProofs = 25000; }, b => { b.items[0].tokenId = asset; },
     b => { b.items[0].saleAuthorization.version = 'pwt-sale-v6'; },
@@ -112,6 +116,30 @@ test('a tier page binds query, rows, exact counts and transport to the signed WO
   exact.book.items[0].sealTxid = wrong;
   exact.book.query = wrong;
   assert.throws(() => api.assertMarketplaceBrowseResponse(exact, version, { ...req, query: { ...tierQuery, q: wrong } }));
+});
+
+test('an API that counts only the two older books keeps both and withholds only the newest', () => {
+  const accepts = (face, change = () => {}) => {
+    const { req, value } = tierPage(face);
+    change(value.book.workFaceCounts);
+    return () => api.assertMarketplaceBrowseResponse(value, version, req);
+  };
+  const twoBooks = (counts) => { delete counts[2500000]; };
+  for (const face of [25000, 250000]) {
+    const { workFaceCounts } = accepts(face, twoBooks)().book;
+    assert.deepEqual([25000, 250000, 2500000].map((tier) => api.workBookServed(workFaceCounts, tier)), [true, true, false]);
+    for (const missing of [25000, 250000]) {
+      assert.throws(accepts(face, (counts) => { delete counts[missing]; }), /WORK book scope or counts/);
+      assert.throws(accepts(face, (counts) => { twoBooks(counts); delete counts[missing]; }), /WORK book scope or counts/);
+      assert.throws(accepts(face, (counts) => { counts[missing] = { ...counts[missing], sealed: 0 }; }), /WORK book scope or counts/);
+    }
+    for (const invalid of [null, {}, { all: 1, sealed: 0, unsealed: 0 }, { all: -1, sealed: 0, unsealed: -1 }, { all: 3, sealed: 3, unsealed: 0 }]) {
+      assert.throws(accepts(face, (counts) => { counts[2500000] = invalid; }), /WORK book scope or counts/, JSON.stringify(invalid));
+    }
+  }
+  assert.throws(accepts(2500000, twoBooks), /WORK book scope or counts/);
+  assert.equal(api.workBookServed(accepts(2500000)().book.workFaceCounts, 2500000), true);
+  assert.deepEqual([25000, 250000, 2500000].map((tier) => api.workBookServed(undefined, tier)), [true, true, false]);
 });
 
 test('rejects mismatched version, checkpoint, scope, query, ordering and page ranges', () => {
@@ -221,12 +249,13 @@ test('release verification distinguishes a closed larger List from activation at
   const declaration = normalizeExpandedLiquidityPins({ txid: hash('a'), blockHeight: height - 2,
     blockHash: hash('7'), blockTransactionIndex: 2, protocolVout: 1, registryPaymentVout: 0,
     recordOrdinal: 0, firstEligibleBlockOffset: 0, firstEligibleTransactionIndex: 1 });
+  const closedTier = (rule) => ({ tipHeight: height, tipHash: blockHash, listingWritesEnabled: false, declaration: null,
+    replayReady: false, schemaReady: false, reasonCode: `work-amo-${rule}-declaration-unavailable` });
   const v8 = { protocolReady: true, listingWritesEnabled: true, writeAdmission: true, settlementWritesEnabled: true,
     tipHeight: height, tipHash: blockHash, activation: { tipVerified: true,
       declaration: { txid: 'f90e1faf572ef8253ca5959731b9d9e99c74bced4397380059878936712bee7a' } },
     estimates: { 25000: { unitFaceProofs: 25000 } }, workerReadiness: { ready: true }, pendingWitnessReady: true,
-    expandedLiquidity: { tipHeight: height, tipHash: blockHash, listingWritesEnabled: false, declaration: null,
-      replayReady: false, schemaReady: false, reasonCode: 'work-amo-expanded-liquidity-declaration-unavailable' } };
+    expandedLiquidity: closedTier('expanded-liquidity'), expandedLiquidityV2: closedTier('expanded-liquidity-v2') };
   const source = { ...checkpoint, token: { tokens: [{ tokenId: work, ticker: 'WORK' }],
     listings: [{ ...fixture().book.items[0], tokenId: work, saleAuthorization: { version: 'pwt-sale-v8', unitFaceProofs: 25000 } }] } };
   const browse = createAmoBrowseFixture(() => source);
@@ -250,6 +279,7 @@ test('release verification distinguishes a closed larger List from activation at
   const closed = await verifyAmoLiquidity(read);
   assert.equal(closed.expandedList, 'closed');
   assert.equal(closed.books[250000].listingTxid, null);
+  assert.equal(closed.books[2500000].counts.all, 0);
   await assert.rejects(verifyAmoLiquidity(read, declaration.txid), /List admission/);
   Object.assign(v8.expandedLiquidity, { listingWritesEnabled: true, declaration, replayReady: true, schemaReady: true, reasonCode: '' });
   v8.estimates[250000] = { unitFaceProofs: 250000 };

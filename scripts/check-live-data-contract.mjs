@@ -2453,13 +2453,16 @@ expectAll(
 );
 expect(
   "AMO V8 write readiness separates confirmed migration proof from pending mempool witness churn",
-  /const pendingWitnessReady =[\s\S]*?migrationReadiness\?\.pendingReady === true &&[\s\S]*?pendingMembershipLive;/.test(
+  /const pendingAtSweep =[\s\S]*?migrationReadiness\?\.pendingReady === true &&[\s\S]*?pendingValidThrough > Date\.now\(\) &&[\s\S]*?pendingMembershipLive;/.test(
     workAmoV8MetadataSource,
   ) &&
     /const confirmedMigrationReady =[\s\S]*?migrationReadiness\?\.canonical === true &&[\s\S]*?migrationReadiness\?\.confirmedReplayReady === true[\s\S]*?migrationReadiness\?\.constraintsReady === true[\s\S]*?migrationReadiness\?\.declarationIndexReady === true[\s\S]*?migrationReadiness\?\.definitionReady === true[\s\S]*?migrationReadiness\?\.legacyProjectionReady === true[\s\S]*?migrationReadiness\?\.markerReady === true[\s\S]*?migrationReadiness\?\.openingReady === true[\s\S]*?migrationReadiness\?\.parityReady === true[\s\S]*?migrationReadiness\?\.replayReady === true[\s\S]*?tipVerified;/.test(
       workAmoV8MetadataSource,
     ) &&
     /const indexReady = confirmedMigrationReady;/.test(
+      workAmoV8MetadataSource,
+    ) &&
+    /await expandedLiquidityMetadata\([\s\S]*?pendingAtSweep &&[\s\S]*?const pendingWitnessReady = pendingAtSweep && pendingValidThrough > Date\.now\(\);/.test(
       workAmoV8MetadataSource,
     ) &&
     /pendingWitnessReady,/.test(workAmoV8MetadataSource) &&

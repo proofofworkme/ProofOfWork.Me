@@ -1,8 +1,11 @@
 import {
   WORK_AMO_FACE_PROOFS,
   WORK_AMO_EXPANDED_FACE_PROOFS,
+  WORK_AMO_TIER_2500000_FACE_PROOFS,
+  workAmoLiquidityTier,
 } from "../src/shared/protocol/workAmoExpandedLiquidity.mjs";
 import { expandedLiquidityPositionEligible } from "./work-amo-expanded-liquidity.mjs";
+import { expandedLiquidityV2PositionEligible } from "./work-amo-expanded-liquidity-v2.mjs";
 import {
   WORK_AMO_V4_AUTH_VERSION,
   WORK_AMO_V5_AUTH_VERSION,
@@ -411,6 +414,7 @@ export function deriveWorkAmoV8FrozenTerms(
   {
     activationHeight,
     expandedLiquidity,
+    expandedLiquidityV2,
     listingBondContributionQ8,
     listingPosition,
     networkValueBeforeQ8,
@@ -440,6 +444,10 @@ export function deriveWorkAmoV8FrozenTerms(
   if (staticValidation.authorization.unitFaceProofs === WORK_AMO_EXPANDED_FACE_PROOFS &&
       !expandedLiquidityPositionEligible(expandedLiquidity, listing)) {
     return invalid("work-amo-expanded-liquidity-declaration-unavailable");
+  }
+  if (staticValidation.authorization.unitFaceProofs === WORK_AMO_TIER_2500000_FACE_PROOFS &&
+      !expandedLiquidityV2PositionEligible(expandedLiquidityV2, listing)) {
+    return invalid("work-amo-expanded-liquidity-v2-declaration-unavailable");
   }
   const networkValue = positiveBigInt(networkValueBeforeQ8);
   if (networkValue === null) {
@@ -1683,8 +1691,9 @@ export function workAmoV8BroadcastDecision(
       };
     }
     if (actionName === "list5") {
-      if (Number(action.saleAuthorization?.unitFaceProofs) === WORK_AMO_EXPANDED_FACE_PROOFS) {
-        if (metadata?.expandedLiquidity?.listingWritesEnabled !== true) {
+      const tier = workAmoLiquidityTier(Number(action.saleAuthorization?.unitFaceProofs));
+      if (tier) {
+        if (metadata?.[tier.statusKey]?.listingWritesEnabled !== true) {
           return { allowed: false, code: "WORK_AMO_EXPANDED_LIQUIDITY_UNAVAILABLE",
             reasonCode: "work-amo-expanded-liquidity-admission-unavailable", statusCode: 503 };
         }

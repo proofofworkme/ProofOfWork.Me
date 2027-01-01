@@ -36,13 +36,20 @@ test('every record identity, position, participant, name and exact proof quantit
   assert.throws(()=>exactProofs(-1));
   assert.throws(()=>exactProofs(Number.MAX_SAFE_INTEGER+1));
 });
-test('both AMO faces retain exact listing and settlement evidence in Search', () => {
-  for (const face of [25_000, 250_000]) {
-    const listingId = (face === 25_000 ? 'a' : 'b').repeat(64);
+test('every AMO face retains exact listing and settlement evidence in Search', () => {
+  const liquidityFees = [
+    { address: '15uuUe7ZUgHKxEKp2KSXTkSGJr6yoGNvhs', sats: 54600, vout: 3 },
+    { address: '1GrrXUmBftWhGCF7XfVUQENY8Js6vUiueR', sats: 5460, vout: 4 },
+  ];
+  for (const [face, opening, extra] of [
+    [25_000, '546', {}],
+    [250_000, '6006', { liquidityFeeSats: 5460, liquidityFeeVout: 3 }],
+    [2_500_000, '60606', { liquidityFees }],
+  ]) {
+    const listingId = { 25_000: 'a', 250_000: 'b', 2_500_000: 'c' }[face].repeat(64);
     const frozenTerms = { version: 'pwt-sale-v8', unitFaceProofs: face, unitAmountSubatoms: '120000000000000003' };
-    const extra = face === 250_000 ? { liquidityFeeSats: 5460, liquidityFeeVout: 3 } : {};
     for (const [kind, amountSats, fields] of [
-      ['token-listing', String(546 + (extra.liquidityFeeSats ?? 0)), extra],
+      ['token-listing', opening, extra],
       ['token-listing-sealed', '546', {}],
       ['token-sale', String(face), { salePaymentSats: face, paidSats: face + 546 + 546 }],
     ]) {
@@ -52,6 +59,8 @@ test('both AMO faces retain exact listing and settlement evidence in Search', ()
       for (const term of [listingId, String(face), frozenTerms.unitAmountSubatoms, kind]) assert.ok(doc.searchText.includes(term));
       assert.deepEqual(doc.payload.frozenTerms, frozenTerms);
       assert.equal(doc.payload.liquidityFeeSats, fields.liquidityFeeSats);
+      assert.deepEqual(doc.payload.liquidityFees, fields.liquidityFees);
+      for (const { address } of fields.liquidityFees ?? []) assert.ok(doc.searchText.includes(address));
       assert.equal(doc.payload.salePaymentSats, fields.salePaymentSats);
     }
   }

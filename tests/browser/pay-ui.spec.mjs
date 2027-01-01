@@ -133,7 +133,8 @@ test('local public invoice draft survives reload with exact text and amount', as
   await page.getByRole('button', { name: 'New invoice', exact: true }).click();
   await page.getByRole('textbox', { name: /^Invoice title/ }).fill('Local unsent invoice');
   await page.getByRole('textbox', { name: 'Public description', exact: false }).fill('Exact private-browser draft');
-  await page.getByRole('textbox', { name: 'Fixed receiving address', exact: false }).fill(recipient);
+  // Typed in capital letters, as many QR codes hold it.
+  await page.getByRole('textbox', { name: 'Fixed receiving address', exact: false }).fill(recipient.toUpperCase());
   await page.reload(); await page.getByRole('button', { name: 'Resume draft', exact: true }).click();
   await expect(page.getByRole('textbox', { name: /^Invoice title/ })).toHaveValue('Local unsent invoice');
   await expect(page.getByRole('textbox', { name: 'Fixed receiving address', exact: false })).toHaveValue(recipient);

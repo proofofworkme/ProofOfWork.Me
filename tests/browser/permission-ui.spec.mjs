@@ -126,6 +126,16 @@ test("embedded local draft survives reload and refuses to leave when storage can
   await expect(page.getByRole("textbox", { name: "Permission label", exact: true })).toHaveValue("Retained grant draft");
 });
 
+test("permitted recipients typed in capital letters are permitted in small letters", async ({ page }) => {
+  await fixture(page); await page.goto("/?permission-app=1"); await page.getByRole("button", { name: "New permission", exact: true }).click();
+  await page.getByRole("textbox", { name: "Permission label", exact: true }).fill("Fixture recipients");
+  await page.getByRole("combobox", { name: /^Permitted recipients/u }).selectOption("restricted");
+  const recipients = page.getByRole("textbox", { name: /^Allowed recipient addresses/u });
+  await recipients.fill(`${unsupportedOwner.toUpperCase()}\n${foreign}`);
+  await expect(recipients).toHaveValue(`${unsupportedOwner}\n${foreign}`);
+  await expect(page.getByLabel("Permission terms preview")).toContainText(unsupportedOwner);
+});
+
 test("public label text stays inert", async ({ page }) => {
   await fixture(page); await page.goto("/?permission-app=1"); await page.getByRole("button", { name: "New permission", exact: true }).click();
   await page.getByRole("textbox", { name: "Permission label", exact: true }).fill('<script>window.permissionInjected=true</script>');

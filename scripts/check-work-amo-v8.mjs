@@ -5,6 +5,10 @@ import {
   expandedLiquidityForReplay, expandedLiquidityDeclarationRecord, expandedLiquidityPositionEligible, expandedLiquidityReadiness,
   normalizeExpandedLiquidityPins, verifyExpandedLiquidityDeclaration,
 } from "../server/work-amo-expanded-liquidity.mjs";
+import {
+  expandedLiquidityV2DeclarationRecord, expandedLiquidityV2ForReplay, expandedLiquidityV2PositionEligible, expandedLiquidityV2Readiness,
+  normalizeExpandedLiquidityV2Pins, verifyExpandedLiquidityV2Declaration,
+} from "../server/work-amo-expanded-liquidity-v2.mjs";
 import { WORK_AMO_LISTING_REGISTRY_SCRIPT } from "../src/shared/protocol/workAmoExpandedLiquidity.mjs";
 import assert from "node:assert/strict";
 import {
@@ -597,6 +601,48 @@ for (const change of [{ declaration: null }, { writesEnabled: false }, { baseAdm
   { readSchema: async () => false }, { readTip: async () => ({ ...expandedTip, blockHash: "de".repeat(32) }) },
   { readTransition: async () => { throw new Error("fixture offline"); } }]) {
   assert.equal((await expandedLiquidityReadiness({ ...expandedReadyInputs, ...change })).listingWritesEnabled, false);
+}
+
+{
+  // Both larger books on one chain and one sealed block. Each answers only to its own declaration.
+  const tierPins = normalizeExpandedLiquidityV2Pins({ ...expandedPins, txid: "e2".repeat(32), blockTransactionIndex: 4,
+    firstEligibleBlockOffset: 2, firstEligibleTransactionIndex: 0 });
+  const tierRecord = expandedLiquidityV2DeclarationRecord(tierPins);
+  const declared = (text) => ({ canonicalHash: tierPins.blockHash,
+    transaction: { ...expandedEvidence.transaction, txid: tierPins.txid, vout: [fixturePayment, opReturnOutput(text)] },
+    canonicalBlock: { ...expandedEvidence.canonicalBlock, tx: [...expandedEvidence.canonicalBlock.tx, tierPins.txid] },
+    indexedPosition: { ...expandedEvidence.indexedPosition, txid: tierPins.txid, blockIndex: 4 } });
+  assert.deepEqual(verifyExpandedLiquidityV2Declaration(tierPins, declared(tierRecord)), tierPins);
+  assert.equal(verifyExpandedLiquidityV2Declaration(tierPins, declared(expandedLiquidityDeclarationRecord(tierPins))), null);
+  assert.equal(verifyExpandedLiquidityDeclaration(tierPins, declared(tierRecord)), null);
+
+  const first = { blockHash: "a3".repeat(32), blockHeight: tierPins.blockHeight + 2, blockTransactionIndex: 0 };
+  assert.equal(expandedLiquidityV2PositionEligible(tierPins, { ...first, blockHeight: first.blockHeight - 1 }), false);
+  assert.equal(expandedLiquidityV2PositionEligible(tierPins, first), true);
+  assert.equal(expandedLiquidityPositionEligible(expandedPins, first), true);
+  assert.equal(expandedLiquidityV2PositionEligible(expandedPins, first), false);
+  assert.equal(expandedLiquidityPositionEligible(tierPins, first), false);
+
+  const sealed = async (blockHeight, blockHash, declarations) => {
+    const { payload } = await expandedReadyInputs.readTransition(blockHeight, blockHash);
+    const { expandedLiquidity: _own, ...block } = payload;
+    return { payload: { ...block, ...declarations } };
+  };
+  const both = { expandedLiquidity: expandedPins, expandedLiquidityV2: tierPins };
+  const inputs = { ...expandedReadyInputs, tipHeight: first.blockHeight, tipHash: first.blockHash,
+    readTip: async () => ({ height: first.blockHeight, blockHash: first.blockHash }),
+    readCanonicalHash: async (height) => height === first.blockHeight ? first.blockHash : expandedPins.blockHash };
+  for (const [declarations, smaller, larger] of [[both, true, true], [{ expandedLiquidity: expandedPins }, true, false],
+    [{ expandedLiquidityV2: tierPins }, false, true], [{ expandedLiquidity: tierPins, expandedLiquidityV2: expandedPins }, false, false]]) {
+    const readTransition = (height, hash) => sealed(height, hash, declarations);
+    assert.equal((await expandedLiquidityReadiness({ ...inputs, readTransition })).listingWritesEnabled, smaller);
+    assert.equal((await expandedLiquidityV2Readiness({ ...inputs, declaration: tierPins, readTransition })).listingWritesEnabled, larger);
+  }
+  const next = { blockHeight: first.blockHeight + 1, previousBlockHash: first.blockHash,
+    priorTransition: await sealed(first.blockHeight, first.blockHash, both),
+    readBoundary: async () => { throw new Error("unavailable"); } };
+  assert.deepEqual(await expandedLiquidityForReplay({ ...next, configuredPins: null }), expandedPins);
+  assert.deepEqual(await expandedLiquidityV2ForReplay({ ...next, configured: undefined }), tierPins);
 }
 
 {

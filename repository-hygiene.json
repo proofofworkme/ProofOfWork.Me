@@ -287,6 +287,7 @@
       "deploy/monitoring-reconciliation/README.md",
       "deploy/work-batch-sends/README.md",
       "deploy/amo-forward-activation/README.md",
+      "deploy/amo-tier-2500000/README.md",
       "deploy/work-batch-activation/README.md",
       "deploy/work-batch-replay/README.md",
       "deploy/work-batch-reader-fix/README.md",

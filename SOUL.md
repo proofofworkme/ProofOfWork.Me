@@ -219,8 +219,9 @@ unrelated additions or removals do not invalidate the WORK witness. Discovery
 of unrelated or not-yet-projected mempool transactions remains bounded
 best-effort visibility and cannot indefinitely pause confirmed V8 state.
 New transfers use `pwt1:send3`. New governed listings use only `pwt-sale-v8`
-and the single exact face `25000` proofs, with the exact
-`unitAmountSubatoms` frozen at confirmed canonical position before that
+and one exact face: `25000` proofs, or a larger one that its own confirmed
+declaration has opened. The exact
+`unitAmountSubatoms` is frozen at confirmed canonical position before that
 listing's bond is applied. Every active or sealing pre-V8 WORK listing becomes
 a non-actionable relic at activation, its reservation is released, and no
 legacy seal, buy, or delist path remains. Only a confirmed V8 listing may
@@ -439,7 +440,7 @@ Future agents must preserve these unless the user explicitly asks for a migratio
   authoritative head before complete Code discovery proves its checkpoint.
 - `amo.proofofwork.me` is the canonical Autonomous Money Organization surface for governed WORK units and the existing ID, DNS, credit, bond, and Boost sale-ticket markets.
 - `marketplace.proofofwork.me` is a retained compatibility hostname for AMO; it is not a separate protocol or state plane.
-- `liquidity.proofofwork.me` is the read-only WORK buy-back view. Buy-back is an operating practice, not a protocol rule: the 25,000-proof and 250,000-proof buy-back addresses each buy the earliest listing block first, highest buyer arb within it. Show it in the open; never present it as new network value or as a guarantee that a listing will be bought.
+- `liquidity.proofofwork.me` is the read-only WORK buy-back view. Buy-back is an operating practice, not a protocol rule: the 25,000-proof, 250,000-proof and 2,500,000-proof buy-back addresses each buy the earliest listing block first, highest buyer arb within it. Show it in the open; never present it as new network value or as a guarantee that a listing will be bought.
 - `credit.proofofwork.me` is the standalone credit creation and mint app.
 - `token.proofofwork.me` and `tokens.proofofwork.me` redirect to `https://credit.proofofwork.me/`.
 - `wallet.proofofwork.me` is the standalone credit wallet, transfer, listing, delisting, and sale-history app.

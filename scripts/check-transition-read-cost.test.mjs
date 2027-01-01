@@ -8,6 +8,13 @@ import {
   expandedLiquidityTransitionMatches,
   normalizeExpandedLiquidityPins,
 } from "../server/work-amo-expanded-liquidity.mjs";
+import {
+  EXPANDED_LIQUIDITY_V2_MODEL,
+  expandedLiquidityV2FirstHeight,
+  expandedLiquidityV2Readiness,
+  expandedLiquidityV2TransitionMatches,
+  normalizeExpandedLiquidityV2Pins,
+} from "../server/work-amo-expanded-liquidity-v2.mjs";
 
 const load = (path) => {
   const text = readFileSync(new URL(path, import.meta.url), "utf8");
@@ -49,13 +56,17 @@ const pins = normalizeExpandedLiquidityPins({
   recordOrdinal: 0, firstEligibleBlockOffset: 1, firstEligibleTransactionIndex: 0,
 });
 assert.ok(pins);
+const pinsV2 = normalizeExpandedLiquidityV2Pins({
+  ...pins, txid: hash("21"), blockHeight: height - 3, blockHash: hash("ab"), firstEligibleBlockOffset: 2,
+});
+assert.ok(pinsV2);
 const commitment = (model) => ({ model, payloadBytes: 9, sha256: hash("de") });
 const payload = (blockHeight = height, atHash = blockHash) => ({
   bip141Witness: { model: "witness", required: "false" },
   blockAtomic: true, blockDescriptorCommitment: commitment("payload"),
   blockDescriptorModel: "descriptor", blockHash: atHash, blockHeight,
   blockTransactionCount: 3, closingNetworkValueQ8: "7", complete: true,
-  expandedLiquidity: pins, feeOnce: true, invalidZero: true, network: "livenet",
+  expandedLiquidity: pins, expandedLiquidityV2: pinsV2, feeOnce: true, invalidZero: true, network: "livenet",
   transitionChainCommitment: commitment("canonical-work-amo-raw-transition-chain-sha256-v1"),
   transitionChainModel: "canonical-work-amo-raw-transition-chain-sha256-v1",
   workBatchV1: { active: true }, workMailBatchV1: { active: true },
@@ -205,45 +216,94 @@ const guarded = (transition) => ({
   }),
 });
 
-test("the Expanded Liquidity check needs none of the states left out", async () => {
-  const first = { height: height - 1, blockHash: hash("61") };
+const first = { height: height - 1, blockHash: hash("61") };
+const larger = [
+  { declaration: pins, key: "expandedLiquidity", matches: expandedLiquidityTransitionMatches,
+    readiness: expandedLiquidityReadiness },
+  { declaration: pinsV2, key: "expandedLiquidityV2", matches: expandedLiquidityV2TransitionMatches,
+    readiness: expandedLiquidityV2Readiness },
+];
+test("the Expanded Liquidity checks need none of the states left out", async () => {
   const records = new Map([
     [first.height, { payload: payload(first.height, first.blockHash) }],
     [height, { payload: payload() }],
   ]);
-  const run = (change = () => {}) => {
-    const stored = structuredClone([...records]);
-    change(new Map(stored));
-    const byHeight = new Map(stored);
-    return expandedLiquidityReadiness({
-      declaration: pins, tipHeight: height, tipHash: blockHash,
-      baseAdmissionReady: true, writesEnabled: true,
-      readCanonicalHash: async () => first.blockHash,
-      readTransition: async (at) => guarded(byHeight.get(at)),
-      readSchema: async () => true,
-      readTip: async () => ({ height, blockHash }),
-    });
-  };
-  const ready = await run();
-  assert.equal(ready.replayReady, true);
-  assert.equal(ready.listingWritesEnabled, true);
-  for (const at of [first.height, height]) {
-    for (const change of [
-      (body) => { body.expandedLiquidity.txid = hash("12"); },
-      (body) => { body.transitionChainCommitment.sha256 = "bad"; },
-      (body) => { body.blockHash = hash("99"); },
-      (body) => { body.complete = false; },
-    ]) {
-      const refused = await run((byHeight) => change(byHeight.get(at).payload));
-      assert.equal(refused.replayReady, false);
-      assert.equal(refused.listingWritesEnabled, false);
+  for (const { declaration, key, matches, readiness } of larger) {
+    const run = (change = () => {}) => {
+      const stored = structuredClone([...records]);
+      change(new Map(stored));
+      const byHeight = new Map(stored);
+      return readiness({
+        declaration, tipHeight: height, tipHash: blockHash,
+        baseAdmissionReady: true, writesEnabled: true,
+        readCanonicalHash: async () => first.blockHash,
+        readTransition: async (at) => guarded(byHeight.get(at)),
+        readSchema: async () => true,
+        readTip: async () => ({ height, blockHash }),
+      });
+    };
+    const ready = await run();
+    assert.equal(ready.replayReady, true, key);
+    assert.equal(ready.listingWritesEnabled, true, key);
+    for (const at of [first.height, height]) {
+      for (const change of [
+        (body) => { body[key].txid = hash("12"); },
+        (body) => { body.transitionChainCommitment.sha256 = "bad"; },
+        (body) => { body.blockHash = hash("99"); },
+        (body) => { body.complete = false; },
+      ]) {
+        const refused = await run((byHeight) => change(byHeight.get(at).payload));
+        assert.equal(refused.replayReady, false, key);
+        assert.equal(refused.listingWritesEnabled, false, key);
+      }
+      // The other size's declaration has no say in this one.
+      const other = larger.find((size) => size.key !== key).key;
+      const apart = await run((byHeight) => { delete byHeight.get(at).payload[other]; });
+      assert.equal(apart.listingWritesEnabled, true, key);
     }
+    assert.equal(matches(guarded({ payload: payload() }), declaration, height, blockHash), true, key);
   }
-  assert.equal(expandedLiquidityTransitionMatches(guarded({ payload: payload() }), pins, height, blockHash), true);
 });
 
 const run = (name, dependencies) => new vm.Script(`${source(api, name)}; ${name}`)
   .runInNewContext(dependencies);
+
+test("one status reads each sealed block once for every larger size", async () => {
+  const reads = [];
+  const status = (declarationV2) => {
+    reads.length = 0;
+    return run("expandedLiquidityMetadata", {
+      EXPANDED_LIQUIDITY_V2_MODEL, HEALTH_CHECK_TIMEOUT_MS: 1_000,
+      expandedLiquidityReadiness, expandedLiquidityV2Readiness,
+      process: { env: { WORK_AMO_EXPANDED_LIQUIDITY_WRITES_ENABLED: "1", WORK_AMO_TIER_2500000_WRITES_ENABLED: "1" } },
+      configuredExpandedLiquidityDeclaration: () => pins,
+      configuredExpandedLiquidityV2Declaration: () => declarationV2,
+      expandedLiquidityReplayContext: async () => pins,
+      sharedExpandedLiquidityV2Boundary: async () => { reads.push("declaration-v2"); return pinsV2; },
+      proofIndexWorkAmoExpandedLiquiditySchemaReady: async () => { reads.push("schema"); return true; },
+      proofIndexWorkAmoExpandedLiquidityV2SchemaReady: async () => { reads.push("schema-v2"); return true; },
+      payloadWithFallbackAfterMs: (promise) => promise,
+      exactCoreTipFromBlockchainInfo: (value) => value,
+      bitcoinRpc: async (method) => method === "getblockhash" ? { result: first.blockHash } : { height, blockHash },
+      proofIndexWorkAmoBlockTransition: async (network, at, atHash, options) => {
+        assert.deepEqual([network, plain(options)], ["livenet", { withoutLargeStates: true }]);
+        reads.push(`${at}:${atHash}`);
+        return guarded({ payload: payload(at, atHash) });
+      },
+    })("livenet", height, blockHash, true);
+  };
+  const blocks = [`${first.height}:${first.blockHash}`, `${height}:${blockHash}`];
+  const both = await status(pinsV2);
+  assert.equal(both.expandedLiquidity.listingWritesEnabled, true);
+  assert.equal(both.expandedLiquidityV2.listingWritesEnabled, true);
+  assert.deepEqual([...reads].sort(), [...blocks, "declaration-v2", "schema", "schema-v2"]);
+  // Without a second declaration nothing is read on its behalf.
+  const alone = await status(undefined);
+  assert.equal(alone.expandedLiquidity.listingWritesEnabled, true);
+  assert.equal(alone.expandedLiquidityV2.listingWritesEnabled, false);
+  assert.equal(alone.expandedLiquidityV2.reasonCode, "work-amo-expanded-liquidity-v2-declaration-unavailable");
+  assert.deepEqual([...reads].sort(), [...blocks, "schema"]);
+});
 
 test("both batch statuses and the pending checkpoint use the smaller read as before", async () => {
   const tip = { height, blockHash };
@@ -262,8 +322,12 @@ test("both batch statuses and the pending checkpoint use the smaller read as bef
       [`${prefix}PublicStatus`]: (value) => value,
       bitcoinRpc: async () => ({}),
       exactCoreTipFromBlockchainInfo: () => tip,
-      workAmoV8Metadata: async () => ({ protocolReady: true, evidenceComplete: true, indexReady: true,
-        tipHeight: height, tipHash: blockHash, writeAdmission: true }),
+      workAmoV8Metadata: async (network, options) => {
+        // A batch never lists anything, so it does not wait for the larger sizes.
+        assert.deepEqual([network, plain(options)], ["livenet", { force: true, includeExpandedLiquidity: false }]);
+        return { protocolReady: true, evidenceComplete: true, indexReady: true,
+          tipHeight: height, tipHash: blockHash, writeAdmission: true };
+      },
       proofIndexWorkAmoBlockTransition: async (network, at, atHash, options) => {
         assert.deepEqual([network, at, atHash, plain(options)],
           ["livenet", height, blockHash, { withoutLargeStates: true }]);
@@ -280,20 +344,33 @@ test("both batch statuses and the pending checkpoint use the smaller read as bef
     }
   }
 
+  let checkpointReads = 0;
   const checkpoint = (body) => run("pendingExpandedLiquidityCheckpoint", {
     normalizeExpandedLiquidityPins, expandedLiquidityTransitionMatches,
+    normalizeExpandedLiquidityV2Pins, expandedLiquidityV2TransitionMatches, expandedLiquidityV2FirstHeight,
     exactCoreTipFromBlockchainInfo: () => tip,
     bitcoinRpc: async () => ({}),
     canonicalNonNegativeIntegerText: String,
     configuredExpandedLiquidityDeclaration: () => null,
+    configuredExpandedLiquidityV2Declaration: () => undefined,
     proofIndexWorkAmoBlockTransition: async (network, at, atHash, options) => {
+      checkpointReads += 1;
       assert.deepEqual(plain(options), { withoutLargeStates: true });
       return guarded({ blockHeight: at, blockHash: atHash, payload: body });
     },
   })("livenet", tip);
-  assert.deepEqual(plain(await checkpoint(payload())),
-    { verified: true, beforeBoundary: false, networkValueQ8: "7" });
-  assert.equal((await checkpoint({ ...payload(), complete: false })).verified, false);
+  assert.deepEqual(plain(await checkpoint(payload())), {
+    networkValueQ8: "7",
+    expandedLiquidity: { verified: true, beforeBoundary: false },
+    expandedLiquidityV2: { verified: true, beforeBoundary: false, undeclared: false },
+  });
+  assert.equal(checkpointReads, 1);
+  const incomplete = await checkpoint({ ...payload(), complete: false });
+  const { expandedLiquidityV2: _none, ...withoutV2 } = payload();
+  const undeclared = await checkpoint(withoutV2);
+  for (const { key } of larger) assert.equal(incomplete[key].verified, false, key);
+  assert.equal(undeclared.expandedLiquidity.verified, true);
+  assert.deepEqual(plain(undeclared.expandedLiquidityV2), { verified: false, beforeBoundary: false, undeclared: true });
 });
 
 test("every smaller read keeps the large states its caller uses", () => {

@@ -9,19 +9,26 @@ import { BUY_BACK_OLDEST_WINDOW_MS, BUYER_ARB_DENOMINATOR, buyBackCandidate, buy
 const FLOOR = 836197030072411053403n;
 const id = (n) => n.toString(16).padStart(64, "0");
 function listing({ n = 1, face = 25_000, height = 962_856, index = 10, subatoms = "749030366", price = face,
-  createdAt = "2026-08-17T07:42:24.000Z", ...rest } = {}) {
+  createdAt = "2026-08-17T07:42:24.000Z", buyer = "", expiresAt = "", ...rest } = {}) {
   const terms = { version: "pwt-sale-v8", unitFaceProofs: face, unitAmountSubatoms: subatoms,
     unitPriceSats: String(price), listingBlockHeight: height, listingBlockIndex: index };
   return { tokenId: WORK_BATCH_TOKEN_ID, valid: true, confirmed: true, sealConfirmed: true, unspent: true,
     dropped: false, closedConfirmed: false, closeTxid: "", listingId: id(n), sellerAddress: `seller-${n}`,
-    priceSats: price, createdAt, saleAuthorization: { version: "pwt-sale-v8", unitFaceProofs: face },
+    priceSats: price, createdAt, saleAuthorization: { version: "pwt-sale-v8", unitFaceProofs: face, buyerAddress: buyer, expiresAt },
     frozenTerms: terms, ...rest };
 }
 
 test("each declared face has one buy-back address", () => {
   assert.deepEqual(WORK_AMO_BUY_BACK_BOOKS.map((book) => book.unitFaceProofs), [...WORK_AMO_FACE_PROOFS]);
   assert.equal(WORK_AMO_BUY_BACK_BOOKS[1].address, WORK_AMO_LIQUIDITY_FEE_ADDRESS);
-  assert.equal(new Set(WORK_AMO_BUY_BACK_BOOKS.map((book) => book.address)).size, 2);
+  assert.equal(WORK_AMO_BUY_BACK_BOOKS[2].address, "15uuUe7ZUgHKxEKp2KSXTkSGJr6yoGNvhs");
+  assert.equal(new Set(WORK_AMO_BUY_BACK_BOOKS.map((book) => book.address)).size, 3);
+  // The page prints these sentences beside the addresses.
+  assert.deepEqual(WORK_AMO_BUY_BACK_BOOKS.map((book) => book.funding), [
+    "Sweeps of 546-proof WORK registry fees",
+    "The 5,460-proof liquidity fee paid by each 250,000-proof and 2,500,000-proof List",
+    "The 54,600-proof liquidity fee paid by each 2,500,000-proof List",
+  ]);
 });
 
 test("only a confirmed, sealed, unspent listing of the requested book is a candidate", () => {
@@ -38,6 +45,26 @@ test("only a confirmed, sealed, unspent listing of the requested book is a candi
   assert.equal(buyBackCandidate(listing({ subatoms: "1e9" }), 25_000), null);
   assert.equal(buyBackCandidate(listing({ index: -1 }), 25_000), null);
   assert.equal(buyBackCandidate(null, 25_000), null);
+});
+
+test("a reserved listing is a candidate only for the buy-back address it names", () => {
+  for (const { unitFaceProofs: face, address } of WORK_AMO_BUY_BACK_BOOKS) {
+    const others = WORK_AMO_BUY_BACK_BOOKS.map((book) => book.address).filter((other) => other !== address);
+    for (const buyer of [address, "", null, undefined]) {
+      const item = listing({ face });
+      item.saleAuthorization.buyerAddress = buyer;
+      assert.equal(buyBackCandidate(item, face)?.listingId, id(1), `${face}: ${buyer}`);
+    }
+    for (const buyer of ["1BoatSLRHtKNngkdXEeobR76b53LETtpyT", ...others, address.toLowerCase()]) {
+      assert.equal(buyBackCandidate(listing({ face, buyer }), face), null, `${face}: ${buyer}`);
+    }
+  }
+});
+
+test("a listing that ended or ends within a day is no candidate", () => {
+  const inHours = (hours) => new Date(Date.now() + hours * 60 * 60 * 1000).toISOString();
+  for (const expiresAt of ["", undefined, inHours(25)]) assert.equal(buyBackCandidate(listing({ expiresAt }), 25_000)?.listingId, id(1));
+  for (const expiresAt of [inHours(23), inHours(-1)]) assert.equal(buyBackCandidate(listing({ expiresAt }), 25_000), null);
 });
 
 test("buyer arb is the exact floor value received minus the price", () => {
@@ -76,9 +103,11 @@ test("oldest-first reading continues until block-time disorder cannot hide an ea
   assert.equal(oldestWindowCovered([], 25_000, true), false);
   assert.equal(oldestWindowCovered([first, listing({ n: 2, createdAt: at(BUY_BACK_OLDEST_WINDOW_MS) })], 25_000, true), false);
   assert.equal(oldestWindowCovered([first, listing({ n: 2, createdAt: at(BUY_BACK_OLDEST_WINDOW_MS + 1) })], 25_000, true), true);
-  // The window starts at the first buyable listing, not at one already being bought.
+  // The window starts at the first buyable listing, not at one already being bought or reserved for another buyer.
   const closing = listing({ n: 3, createdAt: at(-BUY_BACK_OLDEST_WINDOW_MS * 2), closeTxid: id(8) });
   assert.equal(oldestWindowCovered([closing, first], 25_000, true), false);
+  const reserved = listing({ n: 3, createdAt: at(-BUY_BACK_OLDEST_WINDOW_MS * 2), buyer: "1BoatSLRHtKNngkdXEeobR76b53LETtpyT" });
+  assert.equal(oldestWindowCovered([reserved, first], 25_000, true), false);
   assert.equal(oldestWindowCovered([first, listing({ n: 2, createdAt: "unknown" })], 25_000, true), false);
 });
 
