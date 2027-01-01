@@ -165,7 +165,7 @@
         "notifications"
       ],
       "disposition": "affected",
-      "reason": "Every form that pays an address or writes one into a record, here and in the Computer, Desktop, AMO, Wallet, Permission and Publish, turns a complete one typed in capital letters into its small letters before it is checked, shown or signed. So do the lookups of Log, Search, Boost and Notifications. Records name an address by its exact text, so credits, an ID or a name sent to the capitals belonged to nobody, and a credit listing locked to them could not be bought. An address that comes from a confirmed ID is used in small letters too, and one saved as a contact in both spellings becomes one contact. A purchase still repeats the receive address its listing locked, letter for letter. The bond form of Inception and Infinity reads the WORK transfer state itself once WORK is attached. Before, the bond could not be created there unless another page had read it. The form now says why the bond is still locked, and an amount or a balance it cannot read no longer creates a bond without the WORK that was typed. Mail follows the same rule: a WORK amount that was typed stays in the letter and in its saved draft until it goes out or the sender sets it to 0, and Send says why it is closed. The miner fee fields of these products follow the rule named under wallet, and a Boost is listed for a whole price of at least 1 proof. Everything else that is typed, every record format and fee, and the API and indexer rules for credit, ID, DNS, POWB and INCB stay the same.",
+      "reason": "Every form that pays an address or writes one into a record, here and in the Computer, Desktop, AMO, Wallet, Permission and Publish, turns a complete one typed in capital letters into its small letters before it is checked, shown or signed. So do the lookups of Log, Search, Boost and Notifications. Records name an address by its exact text, so credits, an ID or a name sent to the capitals belonged to nobody, and a credit listing locked to them could not be bought. An address that comes from a confirmed ID is used in small letters too, and one saved as a contact in both spellings becomes one contact. A purchase still repeats the receive address its listing locked, letter for letter. The bond form of Inception and Infinity reads the WORK transfer state itself once WORK is attached. Before, the bond could not be created there unless another page had read it. The form now says why the bond is still locked, and an amount or a balance it cannot read no longer creates a bond without the WORK that was typed. Mail follows the same rule: a WORK amount that was typed stays in the letter and in its saved draft until it goes out or the sender sets it to 0, and Send says why it is closed. The miner fee fields of these products follow the rule named under wallet, and a Boost is listed for a whole price of at least 1 proof. Credit supply, mint units and proof price, direct bond proofs, Mail payments and Boost proof signals take whole numbers. Mail restores matching per-recipient payments and WORK to To and CC. Boost holds one set of listing or transfer terms through wallet approval and shows the transfer fee rate. The same controls serve standalone and Computer views. Record formats, registry fees, replay and accounting remain unchanged.",
       "evidence": [
         "src/shared/bitcoin/typedAddress.mjs",
         "src/shared/bitcoin/typedAddress.test.mjs",
@@ -177,7 +177,10 @@
         "tests/browser/boost-tips.spec.mjs",
         "tests/browser/pay-ui.spec.mjs",
         "scripts/check-amo-id-ownership.test.mjs",
-        "src/features/notifications/NotificationsButton.tsx"
+        "src/features/notifications/NotificationsButton.tsx",
+        "src/shared/components/WholeProofInput.tsx",
+        "src/features/boost/BoostRoot.tsx",
+        "scripts/check-h19-work-capacity-client.mjs"
       ]
     },
     {
@@ -235,13 +238,15 @@
         "publish"
       ],
       "disposition": "affected",
-      "reason": "Articles and their pages do not change. The Transfer and Profile fields of the Publish tools show an address in small letters, as in Boost, and their miner fee field follows the rule named under wallet. The renderer on the UI host runs its own copy of src/app/seoMetadata.mjs, where this release rewords the Liquidity description. It has to be reinstalled after the UI is published, and the release synchronization check refuses until then.",
+      "reason": "Publish keeps the entered proof signal in a local draft. Both writers verify a whole amount before preparing the article. The commitment and published page format stay the same. The Transfer and Profile fields of the Publish tools show an address in small letters, as in Boost, and their miner fee field follows the rule named under wallet. The renderer on the UI host runs its own copy of src/app/seoMetadata.mjs, where this release rewords the Liquidity description. It has to be reinstalled after the UI is published, and the release synchronization check refuses until then.",
       "evidence": [
         "src/app/seoMetadata.mjs",
         "scripts/check-seo-metadata.test.mjs",
         "scripts/check-release-sync.mjs",
         "deploy/publish-render/package.py",
-        "src/features/boost/BoostRoot.tsx"
+        "src/features/boost/BoostRoot.tsx",
+        "src/features/publish/PublishComposer.tsx",
+        "tests/browser/publish-ui.spec.mjs"
       ]
     }
   ]

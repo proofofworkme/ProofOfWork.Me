@@ -1607,6 +1607,18 @@ Important implementation points:
 - ID refund log: `ID_REFUNDS.md`.
 - AMO protocol notes: `MARKETPLACE.md` (retained historical filename).
 
+### Whole amounts in payment forms
+
+Enter the credit supply, units per mint, proof price per mint, bond proofs,
+Mail proofs per recipient and proof signals as digits. For example, enter
+`1000` for one thousand. The forms require exact whole amounts within the
+safe integer range. WORK keeps its own decimal precision.
+
+Boost shows the miner fee rate for a listing and for a direct transfer.
+The form holds the selected terms through the wallet prompt. A change of
+wallet or network requires a fresh review. The sale ticket, registry
+payments and ownership records keep their existing formats.
+
 ### Custom miner fee precision
 
 Every miner fee-rate field, including listing, seal, and mint/transfer UTXO

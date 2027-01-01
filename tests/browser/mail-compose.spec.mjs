@@ -4370,3 +4370,186 @@ for (const amount of ["1,5", "0.5"]) {
     await expectLetter();
   });
 }
+
+async function checkWholeEntries(page, field, submit, values) {
+  for (const text of values) {
+    await field.fill(text);
+    await expect(field).toHaveValue(text);
+    await expect(submit).toBeDisabled();
+    expect(await field.evaluate(input => input.checkValidity())).toBe(false);
+  }
+  await field.evaluate(input => input.form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(await page.evaluate(() => window.__mailComposeFixture.signCalls)).toBe(0);
+}
+
+for (const route of ["/?token=1", "/?folder=token"]) {
+  test(`Whole credit amounts use the entered supply, mint and proof price on ${route}`, async ({ page }) => {
+    await installWallet(page);
+    await installApiFixtures(page);
+    await openConnected(page, route);
+    const form = page.locator("#credit-create");
+    const submit = form.locator("button[type=submit]");
+    await form.getByRole("button", { name: "Use 21M template" }).click();
+    await form.getByLabel("Ticker", { exact: true }).fill("FIXTURE");
+    await form.getByLabel(/^Credit registry/u).fill(RECIPIENT);
+    for (const [label, good, example] of [["Max supply", "21000000", "21.000.000"], ["Mint amount", "1000", "1.000"], ["Mint price proofs", "1000", "1,000"]]) {
+      const field = form.getByLabel(label, { exact: true });
+      await expect(submit).toBeEnabled();
+      await checkWholeEntries(page, field, submit, [example, "1e3", "", "0", "-1", "9007199254740993", "1000.000"]);
+      await field.fill(good);
+    }
+    await submit.click();
+    await expect.poll(() => page.evaluate(() => window.__mailComposeFixture.signCalls)).toBe(1);
+    for (const label of ["Max supply", "Mint amount", "Mint price proofs"]) {
+      await expect(form.getByLabel(label, { exact: true })).toBeDisabled();
+    }
+    await expect(form.getByRole("button", { name: "Use 21M template" })).toBeDisabled();
+    const hex = await page.evaluate(() => window.__mailComposeFixture.psbtHexes[0]);
+    expect(opReturnPayloads(hex)).toContain(`pwt1:create:FIXTURE:21000000:1000:1000:${RECIPIENT}`);
+  });
+}
+
+for (const route of ["/?infinity=1", "/?inception=1", "/?folder=infinity", "/?folder=inception"]) {
+  test(`Whole bond proofs are kept separate from decimal WORK on ${route}`, async ({ page }) => {
+    await openBondWithWork(page, route, "0");
+    const field = bondForm(page).getByLabel("Proofs", { exact: true });
+    await checkWholeEntries(page, field, createBond(page), ["1.000.000", "1e3", "1,000", "", "9007199254740993", "1.000"]);
+    await field.fill("1234");
+    await expect(createBond(page)).toBeEnabled();
+    await expectSignedBond(page, route.includes("infinity") ? "powb" : "incb");
+    await expect(field).toBeDisabled();
+    const hex = await page.evaluate(() => window.__mailComposeFixture.psbtHexes[0]);
+    const tx = bitcoin.Psbt.fromHex(hex);
+    expect(tx.txOutputs.some(output => Number(output.value) === 1234)).toBe(true);
+  });
+}
+
+test("Whole proofs each remain editable across Mail, Drafts and a reload", async ({ page }) => {
+  await openMailWithWork(page, "0.5");
+  const field = page.getByLabel("Proofs each", { exact: true });
+  await expect(mailSend(page)).toBeEnabled();
+  await checkWholeEntries(page, field, mailSend(page), ["546,000", "1e3", "", "9007199254740993", "546.000"]);
+  await page.goto("/");
+  await page.locator(".onboarding-pane").getByRole("button", { name: "Connect UniSat" }).click();
+  await expect(page.locator(".topbar-wallet-button")).toContainText("1BPVvi1G");
+  await page.locator(".sidebar").getByRole("button", { name: /^Drafts/u }).click();
+  await expect(field).toHaveValue("546.000");
+  await expect(mailWork(page)).toHaveValue("0.5");
+  await expect(mailSend(page)).toBeDisabled();
+  await field.fill("765");
+  await mailSend(page).click();
+  const review = page.getByRole("dialog", { name: "Review mail transaction" });
+  await expect(review).toContainText("765 proofs");
+  await expect(review.locator(".review-work")).toContainText("0.5 WORK");
+  expect(await page.evaluate(() => window.__mailComposeFixture.signCalls)).toBe(0);
+});
+
+test.describe("Mail draft recovery", () => {
+  const txid = "8".repeat(64);
+  const addresses = [RECIPIENT, ...SMALL_LETTERS];
+  const payments = addresses.map(address => ({ address, display: address, amountSats: 1000 }));
+  const credits = addresses.map(recipientAddress => ({ recipientAddress, amount: 1e-16,
+    amountSubatoms: "1", tokenId: WORK_TOKEN_ID, ticker: "WORK", registryAddress: WORK_REGISTRY, paidSats: 0 }));
+  const saved = { txid, from: SENDER, to: RECIPIENT + " +1", network: "livenet", createdAt: NOW,
+    status: "dropped", amountSats: 3000, feeRate: 1.5, memo: "A letter for three", subject: "Shared letter",
+    recipients: payments, toRecipients: payments.slice(0, 2), ccRecipients: payments.slice(2),
+    attachedCredits: credits };
+  const draft = page => page.evaluate(sender =>
+    JSON.parse(localStorage.getItem("proofofwork.draft.v1:livenet:" + sender) ?? "null"), SENDER);
+
+  async function openRecord(page, changes = {}, receipt = false, outbox = false) {
+    await page.setViewportSize({ width: 1440, height: 980 });
+    await installWallet(page);
+    await installApiFixtures(page, { mailBatchMode: "ready" });
+    await page.route("**/api/v1/tx/" + txid + "/status*", route => route.fulfill({ json: { status: "dropped" } }));
+    await page.addInitScript(record => localStorage.setItem("proofofwork.sent.v5", JSON.stringify([record])),
+      { ...saved, ...changes });
+    if (receipt) {
+      await seedActionRecovery(page, [actionRecoveryReceipt(txid, {
+        key: "mail-work-batch:" + txid, title: "Mail WORK attachment", status: "dropped",
+        fields: [["Transfer mode", "Mail WORK batch v1"], ["Mail To", addresses.slice(0, 2).join(", ")],
+          ["Mail CC", addresses[2]], ["WORK each", "0.0000000000000001"], ["Total WORK", "0.0000000000000003"],
+          ["Recipients", JSON.stringify(addresses.map((address, i) => ({ address, label: address, role: i === 2 ? "CC" : "To" })))],
+          ["WORK registry payment", "546 proofs"]],
+      })]);
+    }
+    await openConnectedCompose(page);
+    if (receipt && !outbox) {
+      await page.getByLabel("Proofs each", { exact: true }).fill("7777");
+      const panel = page.locator(".action-recovery-panel");
+      await panel.locator(".action-recovery-disclosure > summary").click();
+      await panel.locator(".action-recovery-history > summary").click();
+      return panel.getByRole("button", { name: "Restore task fields" });
+    }
+    await page.locator("nav.folders").getByRole("button", { name: /^Outbox/u }).click();
+    await page.locator(".message-row").filter({ hasText: saved.subject }).click();
+    return page.locator(".reader").getByRole("button", { name: "Rebuild Draft" });
+  }
+
+  for (const receipt of [false, true]) {
+    test((receipt ? "Retained Mail task" : "Outbox") + " restores To, CC and exact amounts through review", async ({ page }) => {
+      const button = await openRecord(page, receipt ? { recipients: undefined } : {}, receipt);
+      await button.click();
+      await expect(page.getByRole("combobox", { name: "To", exact: true })).toHaveValue(addresses.slice(0, 2).join(", "));
+      await expect(page.getByRole("combobox", { name: "CC", exact: true })).toHaveValue(addresses[2]);
+      await expect(page.getByLabel("Proofs each", { exact: true })).toHaveValue("1000");
+      await expect(mailWork(page)).toHaveValue("0.0000000000000001");
+      await expect.poll(() => draft(page)).toMatchObject({ amountSats: 1000, feeRate: 1.5,
+        workAmount: "0.0000000000000001", subject: saved.subject, memo: saved.memo });
+      await mailSend(page).click();
+      const review = page.getByRole("dialog", { name: "Review mail transaction" });
+      await expect(review.locator(".review-value-row code")).toHaveText(Array(3).fill("1000 proofs"));
+      await expect(review.locator(".review-work code")).toHaveText(Array(3).fill("0.0000000000000001 WORK"));
+      await expect(review.locator(".review-fields")).toContainText("0.0000000000000003 WORK");
+      expect(await page.evaluate(() => window.__mailComposeFixture.signCalls)).toBe(0);
+      await review.getByRole("button", { name: "Continue to wallet" }).click();
+      await expect.poll(() => page.evaluate(() => window.__mailComposeFixture.signCalls)).toBe(1);
+      const hex = await page.evaluate(() => window.__mailComposeFixture.psbtHexes[0]);
+      const tx = bitcoin.Psbt.fromHex(hex);
+      expect(tx.txOutputs.slice(0, addresses.length).map(output => [output.address, output.value]))
+        .toEqual(addresses.map(address => [address, 1000n]));
+      const batch = parseWorkMailBatchPayload(opReturnPayloads(hex).find(item => item.startsWith("pwt1:mailbatch1:")));
+      expect(batch.recipients.map(row => row.recipientAddress)).toEqual(addresses);
+      expect(batch.totalAmountSubatoms).toBe("3");
+      expect(tx.txOutputs.filter(output => output.address === WORK_REGISTRY && output.value === 546n)).toHaveLength(1);
+    });
+  }
+
+  test("Single-address history retains its payment and legacy WORK precision", async ({ page }) => {
+    const button = await openRecord(page, { to: RECIPIENT, recipients: undefined, toRecipients: undefined,
+      ccRecipients: undefined, amountSats: 1234, attachedCredits: [{ ...credits[0],
+        amountSubatoms: undefined, amountAtoms: "12345678", amount: 0.12345678 }] });
+    await button.click();
+    await expect(page.getByLabel("Proofs each", { exact: true })).toHaveValue("1234");
+    await expect(mailWork(page)).toHaveValue("0.12345678");
+    await expect(page.getByRole("combobox", { name: "To", exact: true })).toHaveValue(RECIPIENT);
+  });
+
+  test("Outbox uses matching retained WORK for a letter with saved recipients", async ({ page }) => {
+    const button = await openRecord(page, { attachedCredits: undefined }, true, true);
+    await button.click();
+    await expect(mailWork(page)).toHaveValue("0.0000000000000001");
+    await expect(page.getByLabel("Proofs each", { exact: true })).toHaveValue("1000");
+    expect(await page.evaluate(() => window.__mailComposeFixture.signCalls)).toBe(0);
+  });
+
+  for (const [name, changes, receipt, outbox] of [
+    ["inconsistent recipient labels", { toRecipients: [payments[0], { ...payments[1], display: RECIPIENT }] }],
+    ["a different message type", { socialMode: true }],
+    ["a different order in the receipt", { toRecipients: payments.slice(0, 2).reverse() }, true, true],
+    ["different payments", { recipients: [{ ...payments[0], amountSats: 998 }, { ...payments[1], amountSats: 1002 }, payments[2]] }],
+    ["partial WORK", { attachedCredits: credits.slice(0, 2) }],
+    ["incomplete payment history", { recipients: undefined, toRecipients: undefined, ccRecipients: undefined }, true],
+    ["different WORK amounts", { attachedCredits: [{ ...credits[0], amountSubatoms: "2" }, ...credits.slice(1)] }, true],
+  ]) {
+    test("Mail retains the existing draft for " + name, async ({ page }) => {
+      const button = await openRecord(page, changes, receipt, outbox);
+      const before = await draft(page);
+      await button.click();
+      await expect(page.getByText(/Mail could not restore each recipient’s payment/u).first()).toBeVisible();
+      expect(await draft(page)).toEqual(before);
+      expect(await page.evaluate(() => window.__mailComposeFixture.signCalls)).toBe(0);
+    });
+  }
+});

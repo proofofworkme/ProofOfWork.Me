@@ -22,7 +22,7 @@ const names=['canUseLegacyWorkAttachmentSender','canAttachWorkToBond','psbtUnsig
 const compiled=ts.transpileModule(names.map(x=>functions.get(x)).join('\n'),{compilerOptions:{module:ts.ModuleKind.None,target:ts.ScriptTarget.ES2022}}).outputText;
 const owner=createOwnerOutputCommitmentFixture({spendPath:'p2wpkh'}).ownerAddress;
 const status={protocol:'work-mail-batch-v1',network:'livenet',active:true,writeEnabled:true,ready:true,reasonCode:null,declarationTxid:'a'.repeat(64),activationHeight:100,checkedTipHeight:101,checkedTipHash:'b'.repeat(64),registryFeeProofs:546,limits:{minRecipients:1,maxRecipients:256,maxPayloadBytes:65536}};
-function fixture({count=78,bondMemo='',cancelReview=false,noConfirmedWork=false,contextChange=false,unknown=false,weak=false,storageFails=false,capacityChange=false,statusChange=false,routeChange=false,lateContextChange=false}={}){
+function fixture({count=78,amountSats=546,bondMemo='',cancelReview=false,noConfirmedWork=false,contextChange=false,unknown=false,weak=false,storageFails=false,capacityChange=false,statusChange=false,routeChange=false,lateContextChange=false}={}){
  const values=new Map();const storage={getItem:key=>values.get(key)??null,setItem:(key,value)=>{if(storageFails&&key===recovery.ACTION_RECEIPTS_KEY)throw new Error('storage full');values.set(key,value);}};
  const recipientAddresses=Array.from({length:count},(_,i)=>bitcoin.payments.p2wpkh({hash:Buffer.from((i+1).toString(16).padStart(40,'0'),'hex')}).address);
  // Include sender and registry as ordinary recipients; the dedicated fee is still after PWM.
@@ -40,7 +40,7 @@ function fixture({count=78,bondMemo='',cancelReview=false,noConfirmedWork=false,
   mailSendInFlightRef:{current:false},mailSendBusy:false,uncertainMailBroadcast:false,mailReviewReturnFocusRef:{current:null},mailReviewContextRef:{current:'draft'},mailWalletRevisionRef:{current:1},mailReviewResolverRef,
   composeDataCarrierBytes:100,MAX_DATA_CARRIER_BYTES:100000,messageWorkAmountInvalid:false,boostComposeReason:'',socialMode:false,
   recipient:'alice.pow',ccRecipient:'cc',recipientResolution:{recipients:to},ccRecipientResolution:{recipients:cc},registryAddress:'registry',
-  amountSats:546,messageWorkAmountValue:1e-16,messageWorkAmountAtoms:1n,workAttachmentSpendableAtoms:10000n,
+  amountSats,messageWorkAmountValue:1e-16,messageWorkAmountAtoms:1n,workAttachmentSpendableAtoms:10000n,
   mailWorkAttachmentPreview:{plan:planned},tokenListings:[],tokenClosedListings:[],tokenTransfers:[],tokenSales:[],
   WORK_TOKEN_ID:WORK_MAIL_BATCH_TOKEN_ID,WORK_TOKEN_TICKER:'WORK',WORK_TOKEN_DEFINITION:{},WORK_TOKEN_REGISTRY_ADDRESS:WORK_MAIL_BATCH_REGISTRY_ADDRESS,TOKEN_MIN_MUTATION_PRICE_SATS:546,
   protocolPayloads:['pwm1:s:U3ViamVjdA','pwm1:m:'+(bondMemo||'hello')],subject:'Subject',memo:bondMemo||'hello',attachment:undefined,replyParentTxid:undefined,
@@ -80,6 +80,12 @@ function fixture({count=78,bondMemo='',cancelReview=false,noConfirmedWork=false,
  vm.runInContext(compiled+'\nthis.run=sendOpReturn;',context);
  return {run:()=>context.run({preventDefault(){}}),storage,statuses,reviews,capacityTxids,pendingTransfers,allSentRef,counts:()=>({signCalls,broadcastCalls,capacityChecks,statusCalls}),planned};
 }
+test('Mail verifies the whole amount and the resolved payment total before review',async()=>{
+ for(const amountSats of [NaN, 0, -1, 1.5, Number.MAX_SAFE_INTEGER]){
+  const x=fixture({amountSats});await x.run();
+  assert.equal(x.reviews.length,0);assert.equal(x.counts().signCalls,0);assert.equal(x.counts().broadcastCalls,0);
+ }
+});
 test('actual Mail handler signs 78 recipients once, reviews one fee and holds one transaction',async()=>{
  const x=fixture();await x.run();assert.equal(x.counts().broadcastCalls,1,JSON.stringify(x.statuses));assert.equal(x.counts().signCalls,1);
  assert.equal(x.reviews[0].recipients.length,78);assert.equal(x.reviews[0].registry.proofs,'546');assert.equal(x.reviews[0].totalWork,'78');assert.equal(x.reviews[0].recipients[39].role,'CC');
@@ -114,6 +120,7 @@ test('actual Mail Send gate refuses routing errors even if stale resolved routes
   workAttachmentBalanceOk:true,mailWorkAdmissionReason:'',composeDataCarrierBytes:100,MAX_DATA_CARRIER_BYTES:100000,
   mailSendBusy:false,uncertainMailBroadcast:false};
  const check=override=>vm.runInNewContext(appInitializer('canSend'),{...base,...override});
+ for(const amountSats of [NaN, 0, -1, 1.5, Number.MAX_SAFE_INTEGER]) assert.equal(check({amountSats}),false);
  assert.equal(check({}),true);assert.equal(check({mailRecipientPlan:{error:'Routes changed'}}),false);
  for(const totalResolvedRecipients of [0,257])assert.equal(check({totalResolvedRecipients}),false);
  for(const totalResolvedRecipients of [1,78,256])assert.equal(check({totalResolvedRecipients}),true);

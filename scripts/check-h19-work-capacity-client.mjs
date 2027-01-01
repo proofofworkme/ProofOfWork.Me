@@ -18,11 +18,13 @@ async function loadTypeScript(path) {
     if (tsModuleCache.has(file.href)) return tsModuleCache.get(file.href);
     const source = readFileSync(file, "utf8");
     const compiled = ts.transpileModule(source, {
-      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+      fileName: file.pathname,
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React },
     }).outputText;
     const exports = {};
     tsModuleCache.set(file.href, exports);
-    vm.runInNewContext(compiled, { exports, TextEncoder, TextDecoder, require: name => {
+    vm.runInNewContext(compiled, { exports, TextEncoder, TextDecoder, React, require: name => {
+      if (name === "react") return React;
       if (name === "bitcoinjs-lib") return bitcoin;
       if (name === "buffer") return { Buffer };
       if (name === "../protocol/pay.mjs") return payProtocol;
@@ -34,6 +36,7 @@ async function loadTypeScript(path) {
   }
   return load(new URL(path, root));
 }
+const proofs = await loadTypeScript("src/shared/components/WholeProofInput.tsx");
 const work = await loadTypeScript("src/workAmount.ts");
 const exact = await loadTypeScript("src/exactAmount.ts");
 const capacity = await loadTypeScript("src/shared/work/canonicalWorkCapacity.ts");
@@ -71,7 +74,7 @@ for (const node of parsed.statements) {
 // Execute the actual transitive App functions and constants. No arithmetic,
 // listing merge, normalization, Wallet display or preflight function is mocked.
 function client(entries, overrides = {}) {
-  const context = vm.createContext({ ...work, ...exact, ...capacity, ...limits, ...utxos, ...encoding, ...minerFee, ...expandedLiquidity, ...buyBack, ...React, ...appIcons, React, bitcoin, Buffer, URLSearchParams, MAX_ATTACHMENT_BYTES, ...overrides });
+  const context = vm.createContext({ ...proofs, ...work, ...exact, ...capacity, ...limits, ...utxos, ...encoding, ...minerFee, ...expandedLiquidity, ...buyBack, ...React, ...appIcons, React, bitcoin, Buffer, URLSearchParams, MAX_ATTACHMENT_BYTES, ...overrides });
   const selected = new Set();
   const ordered = [];
   function visit(name) {
@@ -288,7 +291,7 @@ test("actual composer renders missing capacity as unavailable while keeping the 
     FeeRateControl: () => null, PowcatLink: () => null,
   });
   const props = {
-    amountSats: 546, busy: false, ccRecipient: "", ccRecipientError: false,
+    amountInput: "546", amountSats: 546, busy: false, ccRecipient: "", ccRecipientError: false,
     ccRecipientNote: "", contacts: [], dataCarrierBytes: 10, feeRate: 1,
     memo: "Draft", network: "livenet", recipient: "", recipientError: false,
     recipientNote: "", sendState: "disabled", sendStatus: "Canonical WORK capacity is unavailable.",
@@ -304,6 +307,26 @@ test("actual composer renders missing capacity as unavailable while keeping the 
   assert.match(html, /Canonical WORK capacity is unavailable/u);
 });
 
+
+test("whole amounts keep valid digits and require completion of unfinished drafts", () => {
+  const { address } = fixture();
+  let saved;
+  const { draftProofs, loadDraft } = client(["draftProofs", "loadDraft"], { localStorage: { getItem: () => saved } });
+  for (const raw of ["", " ", "21.000.000", "546.000", "1,000", "1e3", "-2", "+3", "1 000", "9007199254740992"]) {
+    assert.ok(Number.isNaN(proofs.wholeProofAmount(raw)));
+    saved = JSON.stringify(draftProofs(raw));
+    const draft = loadDraft(address, "livenet");
+    assert.equal(draft.amountInput, raw);
+    assert.equal(draft.amountSats, 0);
+  }
+  for (const raw of ["0", "000546", " 21000000 ", "9007199254740991"]) {
+    assert.equal(proofs.wholeProofAmount(raw), Number(raw));
+    saved = JSON.stringify(draftProofs(raw));
+    assert.equal(loadDraft(address, "livenet").amountSats, Number(raw));
+  }
+  saved = JSON.stringify({amountSats: 765});
+  assert.equal(loadDraft(address, "livenet").amountSats, 765);
+});
 
 test("a saved Mail draft keeps a WORK amount nobody can read as it was typed", () => {
   const { address } = fixture();

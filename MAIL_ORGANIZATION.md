@@ -721,6 +721,10 @@ Behavior:
 - Confirmed txs move into Sent.
 - Confirmed sent mail is also reconstructed from the connected address transaction history, so Sent and Files survive stale local browser state.
 - Dropped txs remain in Outbox with a restore-to-draft action.
+  Rebuild Draft restores To and CC with the original proofs and WORK per
+  recipient. The payments must agree with the saved total. If the evidence
+  is incomplete or the payments differ, Mail leaves the current draft in
+  place. Older records naming one address can still use their single payment.
 - Dropped txs should not appear in Sent or Files.
 - Pending txs should not appear in Files by default.
 - Pending visibility is best-effort because mempool transactions are gossip. The API can merge local node/proof-indexer mempool state with a pending fallback, but confirmation is the only durable state.
@@ -808,6 +812,8 @@ Multi-recipient mail:
 
 - Compose accepts addresses, confirmed ProofOfWork IDs, and saved Contacts separated by commas, semicolons, or new lines.
 - The To field and CC field both resolve through the same confirmed-ID/address logic.
+- Proofs each takes a positive whole number. Unfinished text stays editable
+  in the local draft. Send requires valid amounts for the recipients.
 - Each resolved recipient gets a normal ProofOfWork payment output before the first `pwm1:` OP_RETURN output.
 - The OP_RETURN payload is written once per transaction, so all recipients share the same txid and thread root.
 - The reader derives recipients from payment outputs, not OP_RETURN data.

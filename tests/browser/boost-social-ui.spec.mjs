@@ -227,6 +227,137 @@ test("a Boost is listed only for a whole price, and on a phone the field says wh
   expect(JSON.parse(Buffer.from(listing.split(":")[2], "base64url").toString("utf8"))).toMatchObject({ priceSats: 12345 });
 });
 
+const ownerWallet = "1F1zepCJ8VPcPoeMt6G4BPKuE3CYAxCKNY";
+async function ownerForm(page, action) {
+  const post = page.getByTestId("boost-post");
+  // Connection replaces the public feed with the wallet-scoped one.
+  await expect(post.getByTitle(action === "List" ? "List this Boost in AMO" : "Transfer this Boost")).toBeAttached();
+  await post.getByLabel("More Boost actions").click();
+  await post.getByRole("button", { name: action, exact: true }).click();
+  return page.locator("form.boost-action-panel").filter({ hasText: action + " Boost" });
+}
+
+// Pause a read and the wallet prompt independently. The fixture only inspects
+// the proposed transaction and always declines it.
+async function pauseOwnerWallet(page) {
+  await page.evaluate(() => {
+    const check = new Promise(resolve => { window.resumeCheck = resolve; });
+    const prompt = new Promise(resolve => { window.declinePrompt = resolve; });
+    window.unisat.getNetwork = async () => { await check; return "livenet"; };
+    window.unisat.signPsbt = async hex => {
+      window.offeredToWallet.push(hex);
+      await prompt;
+      throw new Error("Wallet review ended.");
+    };
+  });
+}
+
+for (const action of ["List", "Transfer"]) {
+  test(`Boost ${action} keeps one set of terms through wallet review`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.addInitScript(() => localStorage.setItem("proofofwork.social-fee.v1",
+      JSON.stringify({ rate: 15, updatedAt: Date.now() })));
+    const { records, small } = await openBoostWithCapitalId(page, ownerWallet, "/?boost=1");
+    const form = await ownerForm(page, action);
+    const input = form.getByLabel(action === "List" ? "Price proofs" : "New owner address or ID");
+    const terms = action === "List" ? "12345" : "alice@proofofwork.me";
+    await input.fill(terms);
+    const submit = form.locator('button[type="submit"]');
+    const fee = form.getByLabel("Fee proofs/vB");
+    await expect(fee).toHaveValue("15");
+    for (const raw of ["", "1,2,3", "0.01"]) {
+      await fee.fill(raw);
+      await expect(submit).toBeDisabled();
+      await expect(form.getByRole("alert")).toContainText("Choose a miner fee");
+    }
+    await fee.fill("1,5");
+    await expect(fee).toHaveValue("1.5");
+    await expect(submit).toBeEnabled();
+    await expectFeePresetsContained(form);
+    await pauseOwnerWallet(page);
+    await form.evaluate(node => { node.requestSubmit(); node.requestSubmit(); });
+    const frozen = async () => {
+      await expect(submit).toBeDisabled();
+      await expect(input).toBeDisabled();
+      await expect(input).toHaveValue(terms);
+      await expect(fee).toBeDisabled();
+      await expect(form.getByRole("button", { name: /^Close/u })).toBeDisabled();
+      await expect(form.locator(".fee-presets button:enabled")).toHaveCount(0);
+    };
+    await frozen();
+    await page.evaluate(() => window.resumeCheck());
+    const [message] = await records();
+    await frozen();
+    if (action === "List") {
+      expect(JSON.parse(Buffer.from(message.split(":")[2], "base64url").toString("utf8")))
+        .toMatchObject({ priceSats: 12345, boostTxid: txid, sellerAddress: ownerWallet });
+    } else {
+      expect(message).toBe(`pwb1:t:${txid}:${small}`);
+    }
+    const psbt = bitcoin.Psbt.fromHex(await page.evaluate(() => window.offeredToWallet[0]));
+    expect(psbt.inputCount).toBe(1);
+    const vbytes = 10 + 160 + psbt.txOutputs.reduce((sum, { script }) =>
+      sum + 8 + (script.length < 253 ? 1 : 3) + script.length, 0);
+    expect(2_000_000 - psbt.txOutputs.reduce((sum, output) => sum + Number(output.value), 0))
+      .toBe(Math.ceil(vbytes * 1.5));
+    await page.evaluate(() => window.declinePrompt());
+    await expect(submit).toBeEnabled();
+    await expect(input).toBeEditable();
+    await expect(input).toHaveValue(terms);
+    await expect(fee).toHaveValue("1.5");
+    expect(await page.evaluate(() => window.offeredToWallet.length)).toBe(1);
+    // The desktop sidebar can be narrower than the phone drawer.
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await expect(fee).toBeVisible();
+    await expectFeePresetsContained(form);
+  });
+}
+
+test("Boost listing review stays with the connected wallet", async ({ page }) => {
+  await openBoostWithCapitalId(page, ownerWallet, "/?boost=1");
+  const form = await ownerForm(page, "List");
+  await form.getByLabel("Price proofs").fill("12345");
+  await pauseOwnerWallet(page);
+  const submit = form.locator('button[type="submit"]');
+  await submit.click();
+  await expect(submit).toBeDisabled();
+  await page.evaluate(() => {
+    window.unisat = { ...window.unisat };
+    window.resumeCheck();
+  });
+  await expect(submit).toBeEnabled();
+  expect(await page.evaluate(() => window.offeredToWallet)).toEqual([]);
+});
+
+test("Boost proof signal keeps the whole amount across draft reopen", async ({ page }) => {
+  const { records } = await openBoostWithCapitalId(page, ownerWallet, "/?boost=1");
+  const open = page.getByRole("button", { name: "Post a Boost", exact: true }).first();
+  await open.click();
+  const form = page.getByRole("dialog", { name: "What’s happening?", exact: true });
+  await form.getByLabel("Boost text").fill("Signal fixture");
+  const signal = form.getByRole("textbox", { name: "Proof signal", exact: true });
+  const post = form.getByRole("button", { name: "Post", exact: true });
+  for (const raw of ["", "1e3", "-1", "9007199254740992", "1,000", "546.000"]) {
+    await signal.fill(raw);
+    await expect(post).toBeDisabled();
+    expect(await signal.evaluate(field => field.checkValidity())).toBe(false);
+  }
+  await page.keyboard.press("Escape");
+  await expect(form).toHaveCount(0);
+  await open.click();
+  await expect(signal).toHaveValue("546.000");
+  await expect(post).toBeDisabled();
+  await signal.fill("0");
+  expect(await signal.evaluate(field => field.checkValidity())).toBe(true);
+  await expect(post).toBeDisabled();
+  expect(await page.evaluate(() => window.offeredToWallet)).toEqual([]);
+  await signal.fill("12345");
+  await post.click();
+  await records();
+  const psbt = bitcoin.Psbt.fromHex(await page.evaluate(() => window.offeredToWallet[0]));
+  expect(psbt.txOutputs[0]).toMatchObject({ address: ownerWallet, value: 12345n });
+});
+
 test("owner asset controls still open the tools drawer without signing", async ({ page }) => {
   await page.setViewportSize({ width: 960, height: 1000 });
   await page.addInitScript((walletAddress) => {

@@ -245,6 +245,7 @@ import {
   FeeRateInput,
 } from "./shared/components/FeeRateControl";
 import { ProgressBar } from "./shared/components/ProgressBar";
+import { WholeProofInput, wholeProofAmount } from "./shared/components/WholeProofInput";
 import { assertSalePrice, salePriceReason, WholePriceInput } from "./shared/components/WholePriceInput";
 import { SocialFooter } from "./shared/components/SocialFooter";
 import {
@@ -603,6 +604,7 @@ type DraftMessage = {
   recipient: string;
   ccRecipient?: string;
   amountSats: number;
+  amountInput?: string;
   workAmount?: string | number;
   feeRate: number;
   subject?: string;
@@ -721,6 +723,7 @@ type SentMessage = MailArticleEvidence & {
   recipients?: MailRecipient[];
   toRecipients?: MailRecipient[];
   ccRecipients?: MailRecipient[];
+  draftPaymentsIncomplete?: boolean;
   amountSats: number;
   feeRate: number;
   subject?: string;
@@ -4603,37 +4606,70 @@ function attachedCreditLabel(credits: MailAttachedCredit[] | undefined) {
   return `${formatWorkAmount(totalAtoms)} WORK${recipientText}`;
 }
 
-function attachedCreditDraftAmount(credits: MailAttachedCredit[] | undefined) {
-  const workCredits = (credits ?? []).filter(
-    (credit) =>
-      credit.tokenId === WORK_TOKEN_ID &&
-      normalizeTokenTicker(credit.ticker) === WORK_TOKEN_TICKER &&
-      (workRecordAtoms(
-        credit.amount,
-        credit.amountAtoms,
-        credit.amountSubatoms,
-      ) ?? 0n) > 0n,
+// A sent record has a total. Compose has one payment and one WORK amount per recipient.
+// Only rebuild a record that fits those fields exactly.
+function sentDraftPayments(message: SentMessage, receipt?: ActionReceipt) {
+  if (message.draftPaymentsIncomplete || !Number.isSafeInteger(message.amountSats)) return null;
+  const cc = message.ccRecipients ?? [];
+  let to = message.toRecipients ?? message.recipients?.filter(
+    row => !cc.some(copy => samePaymentAddress(copy.address, row.address)),
   );
-  if (workCredits.length === 0) {
-    return "0";
+  if (!to) {
+    // Older single-address records have no payment rows.
+    if (cc.length || !isValidBitcoinAddress(message.to, message.network)) return null;
+    to = [{ address: message.to, display: message.to, amountSats: message.amountSats }];
+  }
+  const rows = [...to, ...cc];
+  const amountSats = to[0]?.amountSats;
+  if (!to.length || rows.length > MAX_RECIPIENTS || !Number.isSafeInteger(amountSats) ||
+      amountSats < 1 || amountSats * rows.length !== message.amountSats ||
+      (message.recipients && message.recipients.length !== rows.length)) return null;
+  if (message.socialMode && (rows.length !== 1 || to[0].id ||
+      !samePaymentAddress(to[0].address, message.from))) return null;
+  const seenIds = new Set<string>();
+  for (const [i, row] of rows.entries()) {
+    if (row.amountSats !== amountSats || splitRecipientInputs(row.display).length !== 1 ||
+        rows.some((other, j) => j < i && samePaymentAddress(other.address, row.address)) ||
+        (message.recipients && !message.recipients.some(other =>
+          samePaymentAddress(other.address, row.address) && other.amountSats === amountSats))) return null;
+    if (row.id) {
+      if (row.display !== `${row.id}@proofofwork.me` || seenIds.has(row.id)) return null;
+      seenIds.add(row.id);
+    } else if (!samePaymentAddress(row.display, row.address)) return null;
   }
 
-  const firstAmountAtoms = workRecordAtoms(
-    workCredits[0].amount,
-    workCredits[0].amountAtoms,
-    workCredits[0].amountSubatoms,
-  );
-  return firstAmountAtoms !== null &&
-    workCredits.every(
-      (credit) =>
-        workRecordAtoms(
-          credit.amount,
-          credit.amountAtoms,
-          credit.amountSubatoms,
-        ) === firstAmountAtoms,
-    )
-    ? workDecimalFromAtoms(firstAmountAtoms)
-    : "0";
+  const credits = message.attachedCredits ?? [];
+  let workEach = 0n;
+  if (credits.length) {
+    if (credits.length !== rows.length) return null;
+    for (const row of rows) {
+      const credit = credits.find(item => samePaymentAddress(item.recipientAddress, row.address));
+      if (!credit || credit.tokenId !== WORK_TOKEN_ID || credit.ticker !== WORK_TOKEN_TICKER) return null;
+      const units = workRecordAtoms(credit.amount, credit.amountAtoms, credit.amountSubatoms);
+      if (!units || (workEach && workEach !== units)) return null;
+      workEach = units;
+    }
+  }
+  if (receipt) {
+    const fields = Object.fromEntries(receipt.fields);
+    const each = workAtomsFromDecimal(fields["WORK each"]);
+    const total = workAtomsFromDecimal(fields["Total WORK"]);
+    if (receipt.key !== "mail-work-batch:" + message.txid || receipt.txid !== message.txid ||
+        !samePaymentAddress(receipt.address, message.from) || receipt.network !== message.network ||
+        Object.keys(fields).length !== receipt.fields.length || !each || (workEach && each !== workEach) ||
+        total !== each * BigInt(rows.length)) return null;
+    let routes: unknown;
+    try { routes = JSON.parse(fields.Recipients); } catch { return null; }
+    if (!Array.isArray(routes) || routes.length !== rows.length) return null;
+    for (const [i, row] of rows.entries()) {
+      const route = routes[i];
+      if (typeof route?.address !== "string" || !samePaymentAddress(route.address, row.address) ||
+          route.role !== (i < to.length ? "To" : "CC") || route.id !== row.id) return null;
+    }
+    workEach = each;
+  }
+  return { amountSats, workAmount: workDecimalFromAtoms(workEach),
+    recipient: recipientListText(to, ""), ccRecipient: recipientListText(cc, "") };
 }
 
 function mailAttachedWorkCredits(message: MailMessage) {
@@ -6135,9 +6171,18 @@ function loadSentMessages(): SentMessage[] {
         sent.attachedCredits,
         network,
       );
+      // The reader can display a partial record. Retain that distinction across local saves.
+      const incomplete = (input: MailRecipient[] | undefined, rows: MailRecipient[]) =>
+        input != null && (!Array.isArray(input) || input.length !== rows.length ||
+          input.some((row, i) => row.amountSats !== rows[i].amountSats));
+      const draftPaymentsIncomplete = sent.draftPaymentsIncomplete || !Number.isSafeInteger(sent.amountSats) ||
+        incomplete(sent.recipients, recipients) || incomplete(sent.toRecipients, toRecipients) ||
+        incomplete(sent.ccRecipients, ccRecipients) || (sent.attachedCredits != null &&
+          (!Array.isArray(sent.attachedCredits) || sent.attachedCredits.length !== attachedCredits.length));
 
       return [
         {
+          ...(draftPaymentsIncomplete ? { draftPaymentsIncomplete: true } : {}),
           amountSats:
             typeof sent.amountSats === "number"
               ? sent.amountSats
@@ -6640,10 +6685,10 @@ function loadDraft(
     }
 
     const draft = JSON.parse(stored) as Partial<DraftMessage>;
-    const amountSats =
-      typeof draft.amountSats === "number" && Number.isFinite(draft.amountSats)
-        ? draft.amountSats
-        : DEFAULT_AMOUNT_SATS;
+    const rawAmount = typeof draft.amountInput === "string"
+      ? draft.amountInput
+      : draft.amountSats === undefined ? String(DEFAULT_AMOUNT_SATS)
+      : typeof draft.amountSats === "number" ? String(draft.amountSats) : "";
     const feeRate =
       typeof draft.feeRate === "number" && Number.isFinite(draft.feeRate)
         ? draft.feeRate
@@ -6661,7 +6706,7 @@ function loadDraft(
         : new Date().toISOString();
 
     return {
-      amountSats,
+      ...draftProofs(rawAmount),
       attachment: storedAttachment(draft.attachment),
       ccRecipient:
         typeof draft.ccRecipient === "string" ? draft.ccRecipient : "",
@@ -6680,6 +6725,14 @@ function loadDraft(
   } catch {
     return undefined;
   }
+}
+
+// A draft with an unfinished amount is not payable, even in an older reader.
+function draftProofs(raw: string) {
+  const amount = wholeProofAmount(raw);
+  return Number.isSafeInteger(amount)
+    ? { amountSats: amount }
+    : { amountSats: 0, amountInput: raw };
 }
 
 function saveDraft(draft: DraftMessage) {
@@ -9385,6 +9438,12 @@ function bondUiConfigForTokenId(tokenId: string) {
   return BOND_UI_CONFIGS.find((config) => config.tokenId === normalized);
 }
 
+function validCreditAmounts(supply: number, mint: number, price: number) {
+  return Number.isSafeInteger(supply) && supply >= 1 &&
+    Number.isSafeInteger(mint) && mint >= 1 && mint <= supply &&
+    Number.isSafeInteger(price) && price >= TOKEN_MIN_MUTATION_PRICE_SATS;
+}
+
 function buildTokenCreatePayload({
   maxSupply,
   mintAmount,
@@ -9402,12 +9461,15 @@ function buildTokenCreatePayload({
   if (reservationError) {
     throw new Error(`${reservationError} No credit creation transaction was created.`);
   }
+  if (!validCreditAmounts(maxSupply, mintAmount, mintPriceSats)) {
+    throw new Error("Check the whole amounts for this credit.");
+  }
   return [
     `${TOKEN_PROTOCOL_PREFIX}${TOKEN_CREATE_ACTION}`,
     normalizeTokenTicker(ticker),
-    Math.floor(maxSupply),
-    Math.floor(mintAmount),
-    Math.floor(mintPriceSats),
+    maxSupply,
+    mintAmount,
+    mintPriceSats,
     registryAddress.trim(),
   ].join(":");
 }
@@ -22550,7 +22612,11 @@ export default function App() {
   const [address, setAddress] = useState("");
   const [recipient, setRecipient] = useAddressField();
   const [ccRecipient, setCcRecipient] = useAddressField();
-  const [amountSats, setAmountSats] = useState(DEFAULT_AMOUNT_SATS);
+  const [amountInput, setAmountInput] = useState(String(DEFAULT_AMOUNT_SATS));
+  const amountSats = wholeProofAmount(amountInput);
+  function setAmountSats(amount: number, raw = String(amount)) {
+    setAmountInput(raw);
+  }
   // null: nobody typed an amount for this letter. A typed one keeps its field.
   const [typedMessageWorkAmount, setMessageWorkAmount] = useState<string | null>(null);
   const messageWorkAmount = typedMessageWorkAmount ?? "0";
@@ -22681,9 +22747,9 @@ export default function App() {
         : tokenRouteTarget(),
   );
   const [tokenCreateTicker, setTokenCreateTicker] = useState("");
-  const [tokenCreateMaxSupply, setTokenCreateMaxSupply] = useState(0);
-  const [tokenCreateMintAmount, setTokenCreateMintAmount] = useState(0);
-  const [tokenCreateMintPriceSats, setTokenCreateMintPriceSats] = useState(0);
+  const [tokenCreateMaxSupply, setTokenCreateMaxSupply] = useState(NaN);
+  const [tokenCreateMintAmount, setTokenCreateMintAmount] = useState(NaN);
+  const [tokenCreateMintPriceSats, setTokenCreateMintPriceSats] = useState(NaN);
   const [tokenCreateRegistryAddress, setTokenCreateRegistryAddress] =
     useAddressField();
   const [tokenTransferTokenId, setTokenTransferTokenId] = useState("");
@@ -23041,7 +23107,7 @@ export default function App() {
   const computerLocalDataTriggerRef = useRef<HTMLElement | null>(null);
   const computerNavigationOverlay = compactComputerNavigation || computerLocalDataOpen;
   const [replyParentTxid, setReplyParentTxid] = useState<string | undefined>();
-  pagesMailStateRef.current = JSON.stringify([address, network, activeFolder, composeOpen, recipient, ccRecipient, amountSats, messageWorkAmount, feeRate, subject, memo, attachment?.sha256, replyParentTxid, socialMode]);
+  pagesMailStateRef.current = JSON.stringify([address, network, activeFolder, composeOpen, recipient, ccRecipient, amountInput, messageWorkAmount, feeRate, subject, memo, attachment?.sha256, replyParentTxid, socialMode]);
   const [busy, setBusy] = useState(false);
   const onCheckWorkReadiness = network === "livenet" && address && !busy
     ? () => { void refreshWorkFloor(false, true); }
@@ -24754,7 +24820,7 @@ export default function App() {
     [protocolPayloads, workAttachmentPayloads],
   );
   const mailReviewContext = JSON.stringify([address, network, activeFolder, composeOpen,
-    recipient, ccRecipient, amountSats, messageWorkAmount, feeRate, subject, memo,
+    recipient, ccRecipient, amountInput, messageWorkAmount, feeRate, subject, memo,
     attachment?.sha256, attachment?.name, attachment?.size, attachment?.mime, socialMode, replyParentTxid]);
   const mailReviewContextRef = useRef(mailReviewContext);
   mailReviewContextRef.current = mailReviewContext;
@@ -25095,7 +25161,8 @@ export default function App() {
     Boolean(
       address &&
       recipient.trim() &&
-      amountSats > 0 &&
+      Number.isSafeInteger(amountSats) && amountSats >= 1 &&
+      Number.isSafeInteger(amountSats * totalResolvedRecipients) &&
       Number.isFinite(feeRate) &&
       feeRate >= 0 &&
       (
@@ -25424,13 +25491,7 @@ export default function App() {
     () =>
       normalizedTokenTicker &&
       !tokenTickerReservationMessage &&
-      Number.isSafeInteger(Math.floor(tokenCreateMaxSupply)) &&
-      Math.floor(tokenCreateMaxSupply) >= 1 &&
-      Number.isSafeInteger(Math.floor(tokenCreateMintAmount)) &&
-      Math.floor(tokenCreateMintAmount) >= 1 &&
-      Math.floor(tokenCreateMintAmount) <= Math.floor(tokenCreateMaxSupply) &&
-      Number.isSafeInteger(Math.floor(tokenCreateMintPriceSats)) &&
-      Math.floor(tokenCreateMintPriceSats) >= TOKEN_MIN_MUTATION_PRICE_SATS &&
+      validCreditAmounts(tokenCreateMaxSupply, tokenCreateMintAmount, tokenCreateMintPriceSats) &&
       tokenResolvedRegistryAddress
         ? buildTokenCreatePayload({
             maxSupply: tokenCreateMaxSupply,
@@ -25890,8 +25951,8 @@ export default function App() {
           },
     [address, idRegistry, infinityBondRecipientInput],
   );
-  const infinityBondAmountValue = Number.isFinite(infinityBondAmount)
-    ? Math.floor(infinityBondAmount)
+  const infinityBondAmountValue = Number.isSafeInteger(infinityBondAmount)
+    ? infinityBondAmount
     : 0;
   const infinityBondSummary =
     infinitySummary?.tokenId === POWB_TOKEN_ID
@@ -27023,14 +27084,7 @@ export default function App() {
       /^[A-Z0-9]{1,12}$/u.test(normalizedTokenTicker) &&
       !tokenTickerReservationMessage &&
       tokenResolvedRegistryAddress &&
-      !tokenRegistryResolution.error &&
-      Number.isSafeInteger(Math.floor(tokenCreateMaxSupply)) &&
-      Math.floor(tokenCreateMaxSupply) >= 1 &&
-      Number.isSafeInteger(Math.floor(tokenCreateMintAmount)) &&
-      Math.floor(tokenCreateMintAmount) >= 1 &&
-      Math.floor(tokenCreateMintAmount) <= Math.floor(tokenCreateMaxSupply) &&
-      Number.isSafeInteger(Math.floor(tokenCreateMintPriceSats)) &&
-      Math.floor(tokenCreateMintPriceSats) >= TOKEN_MIN_MUTATION_PRICE_SATS,
+      !tokenRegistryResolution.error,
     ) &&
     tokenCreateBytes <= MAX_DATA_CARRIER_BYTES &&
     !busy;
@@ -27775,7 +27829,7 @@ export default function App() {
     if (pagesPublicationScopeRef.current && pagesPublicationScopeRef.current !== `${network}:${address}`) return;
 
     const draft: DraftMessage = {
-      amountSats,
+      ...draftProofs(amountInput),
       attachment,
       ccRecipient,
       feeRate,
@@ -27803,7 +27857,7 @@ export default function App() {
     }
   }, [
     address,
-    amountSats,
+    amountInput,
     attachment,
     ccRecipient,
     composeOpen,
@@ -28670,7 +28724,7 @@ export default function App() {
   function applyDraft(draft: DraftMessage, folder: Folder = "drafts") {
     setRecipient(draft.recipient);
     setCcRecipient(draft.ccRecipient ?? "");
-    setAmountSats(draft.amountSats);
+    setAmountSats(draft.amountSats, draft.amountInput);
     const workAmount = draftWorkAmount(draft.workAmount);
     setMessageWorkAmount(workAmount === "0" ? null : workAmount);
     setFeeRate(draft.feeRate);
@@ -28897,36 +28951,55 @@ export default function App() {
     });
   }
 
-  function restoreSentAsDraft(message: MailMessage) {
+  function restoreSentAsDraft(message: MailMessage, receipt?: ActionReceipt) {
     if (message.folder !== "sent") {
       return;
     }
 
+    // A batch receipt can retain WORK evidence missing from the Outbox copy.
+    // Both entry points check the same ordered recipients and exact totals.
+    let saved: ActionReceipt | undefined;
+    try {
+      saved = readActionReceipts(localStorage).find(item =>
+        item.network === message.network && item.txid === message.txid);
+    } catch {
+      setStatus({ tone: "bad", text: "Mail could not read the saved transaction. Your draft is unchanged." });
+      return;
+    }
+    const payments = sentDraftPayments(message, saved ?? receipt);
+    if (!payments) {
+      setStatus({
+        tone: "bad",
+        text: "Mail could not restore each recipient’s payment. Your draft is unchanged. Check the transaction before composing a new message.",
+      });
+      return;
+    }
     const draft: DraftMessage = {
-      amountSats: message.amountSats,
+      ...payments,
       attachment: message.attachment,
-      ccRecipient: recipientListText(message.ccRecipients, ""),
       feeRate: message.feeRate,
       from: message.from,
       memo: message.memo,
       network: message.network,
       parentTxid: message.parentTxid,
-      recipient: recipientListText(
-        message.toRecipients ?? message.recipients,
-        message.to,
-      ),
       socialMode: message.socialMode === true,
       subject: message.subject,
       updatedAt: new Date().toISOString(),
-      workAmount: attachedCreditDraftAmount(message.attachedCredits),
     };
 
-    saveDraft(draft);
+    try {
+      saveDraft(draft);
+    } catch {
+      setStatus({ tone: "bad", text: "Mail could not save this draft. Free some local storage and try again." });
+      return;
+    }
     setSavedDraft(draft);
     applyDraft(draft);
     setStatus({
       tone: "good",
-      text: "Dropped message restored as a draft. Review it, then send to sign a fresh transaction.",
+      text: receipt
+        ? "Mail restored as a draft. Check the transaction status before sending again."
+        : "Dropped message restored as a draft. Review it, then send to sign a fresh transaction.",
     });
   }
 
@@ -29257,7 +29330,7 @@ export default function App() {
         return false;
       }
       try {
-        const draft: DraftMessage = { amountSats, attachment, ccRecipient, feeRate, from: address, memo, network,
+        const draft: DraftMessage = { ...draftProofs(amountInput), attachment, ccRecipient, feeRate, from: address, memo, network,
           parentTxid: replyParentTxid, recipient, socialMode, subject, updatedAt: new Date().toISOString(),
           workAmount: draftWorkAmount(messageWorkAmount) };
         if (isDraftContentful(draft)) {
@@ -29293,7 +29366,7 @@ export default function App() {
   function composePublish() {
     if (!address || mailSendBusy) return;
     const draft: DraftMessage = {
-      amountSats, attachment, ccRecipient, feeRate, from: address, memo, network,
+      ...draftProofs(amountInput), attachment, ccRecipient, feeRate, from: address, memo, network,
       parentTxid: replyParentTxid, recipient, socialMode, subject,
       updatedAt: new Date().toISOString(),
       workAmount: draftWorkAmount(messageWorkAmount),
@@ -34890,6 +34963,10 @@ export default function App() {
     if (mailSendInFlightRef.current || mailSendBusy) {
       return;
     }
+    if (!Number.isSafeInteger(amountSats) || amountSats < 1) {
+      setStatus({ tone: "bad", text: "Enter a whole number of proofs for each recipient and check the total." });
+      return;
+    }
     if (uncertainMailBroadcast) {
       setStatus({ tone: "bad", text: mailRecoveryReason });
       return;
@@ -35028,6 +35105,10 @@ export default function App() {
       }
 
       const resolvedRoutes = canonicalMailRecipients(resolvedRecipients.recipients, resolvedCcRecipients.recipients, network);
+      if (!Number.isSafeInteger(amountSats * resolvedRoutes.length)) {
+        setStatus({ tone: "bad", text: "The total payment is too large. Enter fewer proofs per recipient." });
+        return;
+      }
       setStatus({ tone: "idle", text: "Building PSBT..." });
       await ensureWalletNetwork(window.unisat, network, address);
 
@@ -35045,7 +35126,7 @@ export default function App() {
         );
       }
 
-      const satoshis = Math.floor(amountSats);
+      const satoshis = amountSats;
       const mailRecipients: MailRecipient[] = resolvedRoutes.map(route => ({ address: route.address,
         amountSats: satoshis, display: route.label, id: route.id }));
       const toRecipients = mailRecipients.filter((_, index) => resolvedRoutes[index].role === "To");
@@ -35960,9 +36041,9 @@ export default function App() {
     }
 
     const ticker = normalizedTokenTicker;
-    const maxSupply = Math.floor(tokenCreateMaxSupply);
-    const mintAmount = Math.floor(tokenCreateMintAmount);
-    const mintPriceSats = Math.floor(tokenCreateMintPriceSats);
+    const maxSupply = tokenCreateMaxSupply;
+    const mintAmount = tokenCreateMintAmount;
+    const mintPriceSats = tokenCreateMintPriceSats;
     const registryAddress = tokenResolvedRegistryAddress;
     const registryError = tokenRegistryResolution.error?.replace(
       "before sending to this ID",
@@ -35972,13 +36053,7 @@ export default function App() {
     if (
       !ticker ||
       reservationError ||
-      !Number.isSafeInteger(maxSupply) ||
-      maxSupply < 1 ||
-      !Number.isSafeInteger(mintAmount) ||
-      mintAmount < 1 ||
-      mintAmount > maxSupply ||
-      !Number.isSafeInteger(mintPriceSats) ||
-      mintPriceSats < TOKEN_MIN_MUTATION_PRICE_SATS ||
+      !validCreditAmounts(maxSupply, mintAmount, mintPriceSats) ||
       !registryAddress ||
       tokenRegistryResolution.error
     ) {
@@ -38221,12 +38296,8 @@ export default function App() {
         setStatus({ tone: "idle", text: "Signed Mail evidence is retained. Inspect the saved draft and check the transaction status before spending WORK again." });
         return;
       }
-      const draft: DraftMessage = { amountSats: message.recipients?.[0]?.amountSats ?? amountSats,
-        attachment: message.attachment, ccRecipient: field("Mail CC"), feeRate: message.feeRate,
-        from: message.from, memo: message.memo, network: message.network,
-        parentTxid: message.parentTxid, recipient: field("Mail To"), socialMode: false,
-        subject: message.subject, updatedAt: new Date().toISOString(), workAmount: field("WORK each") };
-      saveDraft(draft); setSavedDraft(draft); applyDraft(draft);
+      restoreSentAsDraft({ ...message, folder: "sent" }, receipt);
+      return;
     } else if (receipt.key.startsWith("registerId:")) {
       setIdName(receipt.key.slice("registerId:".length)); setIdReceiveAddress(field("Mail receiver")); setIdPgpKey(field("PGP public key"));
       if (!idLaunchMode) openFolder("ids");
@@ -38902,7 +38973,7 @@ export default function App() {
             </div>
             <ComposePane
               allowLinkedFiles={!pagesRoute && !pagesPublicationScopeRef.current}
-              amountSats={amountSats} attachment={attachment} busy={mailSendBusy || pagesDnsLinkInFlightRef.current} contacts={contactsForNetwork}
+              amountInput={amountInput} amountSats={amountSats} attachment={attachment} busy={mailSendBusy || pagesDnsLinkInFlightRef.current} contacts={contactsForNetwork}
               feeRate={feeRate} memo={memo} dataCarrierBytes={composeDataCarrierBytes} network={network} draftMode onDiscardDraft={discardDraft} onPublish={composePublish}
               ccRecipient={ccRecipient} ccRecipientError={Boolean(ccRecipientResolution.error)} ccRecipientNote={ccRecipientNote}
               parentTxid={replyParentTxid} recipient={recipient} recipientError={Boolean(recipientResolution.error)} recipientNote={recipientNote}
@@ -40381,7 +40452,7 @@ export default function App() {
               ) : activeFolder === "drafts" && composeOpen ? (
                 <ComposePane
               allowLinkedFiles={!pagesRoute && !pagesPublicationScopeRef.current}
-                  amountSats={amountSats}
+                  amountInput={amountInput} amountSats={amountSats}
                   attachment={attachment}
                   busy={mailSendBusy}
                   contacts={contactsForNetwork}
@@ -40444,7 +40515,7 @@ export default function App() {
               ) : composeOpen ? (
                 <ComposePane
               allowLinkedFiles={!pagesRoute && !pagesPublicationScopeRef.current}
-                  amountSats={amountSats}
+                  amountInput={amountInput} amountSats={amountSats}
                   attachment={attachment}
                   busy={mailSendBusy}
                   contacts={contactsForNetwork}
@@ -42728,12 +42799,7 @@ function InfinityApp({
             <div className="token-form-grid">
               <label>
                 Proofs
-                <input
-                  min={1}
-                  onChange={(event) => setBondAmount(Number(event.target.value))}
-                  type="number"
-                  value={bondAmount}
-                />
+                <WholeProofInput aria-label="Proofs" amount={bondAmount} disabled={busy} setAmount={setBondAmount} />
               </label>
               <label>
                 Recipient
@@ -42790,7 +42856,7 @@ function InfinityApp({
                     : `${bondConfig.ticker} credit`}
                 </span>
                 <strong>
-                  {Math.max(0, Math.floor(bondAmount || 0)).toLocaleString()} {inceptionAccounting ? "proofs" : bondConfig.ticker}
+                  {Number.isSafeInteger(bondAmount) && bondAmount >= 1 ? bondAmount.toLocaleString() : "—"} {inceptionAccounting ? "proofs" : bondConfig.ticker}
                 </strong>
               </div>
               <div>
@@ -45519,10 +45585,10 @@ function TokenWorkspace({
   const createTickerReservationMessage =
     tokenTickerReservationError(createTicker);
   const createTickerLabel = normalizeTokenTicker(createTicker) || "TOKEN";
-  const createPricePerToken =
-    createMintAmount > 0 ? createMintPriceSats / createMintAmount : 0;
   const createHasMintPreview =
-    createMintAmount > 0 && createMintPriceSats > 0;
+    createMintAmount > 0 && createMintPriceSats >= TOKEN_MIN_MUTATION_PRICE_SATS;
+  const createPricePerToken =
+    createHasMintPreview ? createMintPriceSats / createMintAmount : 0;
   const createMintUsd = satsToUsd(createMintPriceSats, btcUsd);
   const createUnitUsd = satsToUsd(createPricePerToken, btcUsd);
   const selectedMintUsd = satsToUsd(selectedToken?.mintPriceSats ?? 0, btcUsd);
@@ -47299,38 +47365,35 @@ function TokenWorkspace({
               </label>
               <label>
                 Max supply
-                <input
+                <WholeProofInput
+                  aria-label="Max supply"
+                  amount={createMaxSupply}
                   min={1}
-                  onChange={(event) =>
-                    setCreateMaxSupply(Number(event.target.value))
-                  }
                   placeholder={String(WORK_TOKEN_MAX_SUPPLY)}
-                  type="number"
-                  value={createMaxSupply || ""}
+                  disabled={creatingToken}
+                  setAmount={setCreateMaxSupply}
                 />
               </label>
               <label>
                 Mint amount
-                <input
+                <WholeProofInput
+                  aria-label="Mint amount"
+                  amount={createMintAmount}
                   min={1}
-                  onChange={(event) =>
-                    setCreateMintAmount(Number(event.target.value))
-                  }
                   placeholder={String(WORK_TOKEN_MINT_AMOUNT)}
-                  type="number"
-                  value={createMintAmount || ""}
+                  disabled={creatingToken}
+                  setAmount={setCreateMintAmount}
                 />
               </label>
               <label>
                 Mint price proofs
-                <input
+                <WholeProofInput
+                  aria-label="Mint price proofs"
+                  amount={createMintPriceSats}
                   min={TOKEN_MIN_MUTATION_PRICE_SATS}
-                  onChange={(event) =>
-                    setCreateMintPriceSats(Number(event.target.value))
-                  }
                   placeholder={String(WORK_TOKEN_MINT_PRICE_SATS)}
-                  type="number"
-                  value={createMintPriceSats || ""}
+                  disabled={creatingToken}
+                  setAmount={setCreateMintPriceSats}
                 />
               </label>
               <label className="wide">
@@ -47361,6 +47424,7 @@ function TokenWorkspace({
             <div className="token-template-action">
               <button
                 className="secondary small"
+                disabled={creatingToken}
                 onClick={applyTokenTemplate}
                 type="button"
               >
@@ -60385,7 +60449,7 @@ function DraftList({
             {mailPreview(draft) || "Unsent ProofOfWork.Me mail"}
           </div>
           <div className="message-meta">
-            <span>{draft.amountSats.toLocaleString()} proofs</span>
+            <span>{draft.amountSats > 0 ? draft.amountSats.toLocaleString() + " proofs" : "Check proofs"}</span>
             {(positiveWorkAtoms(draft.workAmount) ?? 0n) > 0n ? (
               <span>
                 {formatWorkAmount(positiveWorkAtoms(draft.workAmount) ?? 0n)}{" "}
@@ -61244,6 +61308,7 @@ function OnboardingPane({
 
 function ComposePane({
   allowLinkedFiles = true,
+  amountInput,
   amountSats,
   attachment,
   busy,
@@ -61286,6 +61351,7 @@ function ComposePane({
   setWorkAmount,
 }: {
   allowLinkedFiles?: boolean;
+  amountInput: string;
   amountSats: number;
   attachment?: MailAttachment;
   busy: boolean;
@@ -61309,7 +61375,7 @@ function ComposePane({
   sender: string;
   setAttachment: (value: MailAttachment | undefined) => void;
   setAttachmentFile: (file: File) => void;
-  setAmountSats: (value: number) => void;
+  setAmountSats: (value: number, raw: string) => void;
   setCcRecipient: (value: string) => void;
   setFeeRate: (value: number) => void;
   setMemo: (value: string) => void;
@@ -61545,11 +61611,11 @@ function ComposePane({
       <div className="compose-grid">
         <label>
           {socialMode ? "Proof signal" : "Proofs each"}
-          <input
-            min={1}
-            onChange={(event) => setAmountSats(Number(event.target.value))}
-            type="number"
-            value={amountSats}
+          <WholeProofInput
+            aria-label={socialMode ? "Proof signal" : "Proofs each"}
+            amount={amountSats}
+            inputValue={amountInput}
+            setAmount={setAmountSats}
           />
         </label>
         <FeeRateControl feeRate={feeRate} setFeeRate={setFeeRate} />

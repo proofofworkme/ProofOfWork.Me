@@ -8,6 +8,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { ArrowLeft, BookOpen, Eye, PenLine, RefreshCw, Send } from "lucide-react";
 import type { BitcoinNetwork } from "../../shared/bitcoin/networks";
 import { FeeRateControl } from "../../shared/components/FeeRateControl";
+import { WholeProofInput, wholeProofAmount } from "../../shared/components/WholeProofInput";
 import { ActionTransactionReview } from "../../shared/components/ActionTransactionReview";
 import { PublishBodyEditor } from "./PublishBodyEditor";
 import { PUBLISH_DATA_CARRIER_LIMIT } from "../../shared/protocol/publishArticle.mjs";
@@ -18,8 +19,9 @@ import { isMobileWalletBrowser } from "../../shared/wallet/walletLinks";
 import { UnisatMobileHandoff } from "../../shared/components/UnisatMobileHandoff";
 import { socialFeeRateFromInput, validSocialFeeRate } from "../boost/socialFeePreference";
 
-type Draft = { title: string; body: string; signal: number; feeRate: number; linkedFile?: {txid: string; fileHash: string} };
+type Draft = { title: string; body: string; signal: number; signalInput?: string; feeRate: number; linkedFile?: {txid: string; fileHash: string} };
 const emptyDraft = (feeRate: number): Draft => ({ title: "", body: "", signal: 546, feeRate: validSocialFeeRate(feeRate) ? feeRate : 1 });
+const hasDraft = (draft: Draft) => Boolean(draft.title.trim() || draft.body.trim() || draft.signalInput !== undefined || draft.signal !== 546);
 
 export function PublishComposer({ address, network, identity, connecting = false, hasUnisat = true, onConnect, onClose, onPrepare, onSign, restoreDraft, initialFeeRate = 1, onFeeRateChange, returnLabel = "Articles", onLeaveGuardChange }: {
   address: string; network: BitcoinNetwork; identity?: BoostIdentityIntent;
@@ -70,11 +72,12 @@ export function PublishComposer({ address, network, identity, connecting = false
         if (cancelled) return;
         let candidate = raw ? JSON.parse(raw) : emptyDraft(sharedFeeRate.current);
         if (typeof candidate.title !== "string" || typeof candidate.body !== "string" ||
-            !Number.isSafeInteger(candidate.signal) || !Number.isFinite(candidate.feeRate)) throw new Error("The saved draft could not be read. Preserve browser storage before repairing it.");
+            !Number.isSafeInteger(candidate.signal) || (candidate.signalInput !== undefined && typeof candidate.signalInput !== "string") ||
+            !Number.isFinite(candidate.feeRate)) throw new Error("The saved draft could not be read. Preserve browser storage before repairing it.");
         const guestKey = `proofofwork.publish.draft.v1:${network}:disconnected`;
         let displacedWalletDraft: Draft | undefined;
-        if (!restoreDraft && address && loadedKey === guestKey && (draft.title.trim() || draft.body.trim())) {
-          if (candidate.title.trim() || candidate.body.trim()) {
+        if (!restoreDraft && address && loadedKey === guestKey && hasDraft(draft)) {
+          if (hasDraft(candidate)) {
             displacedWalletDraft = candidate;
             if (!cancelled) setDraftNotice("Continuing your disconnected draft. Your previous wallet draft is preserved in the disconnected draft.");
           }
@@ -106,10 +109,14 @@ export function PublishComposer({ address, network, identity, connecting = false
   }, [draft, loadedKey, storageKey, loadError]);
   useEffect(() => { setPrepared(undefined); }, [scope]);
 
+  const signalInput = draft.signalInput ?? String(draft.signal);
+  const signal = wholeProofAmount(signalInput);
   const budget = useMemo(() => {
-    try { return { plan: buildPublishPlan(draft.title, draft.body, draft.signal, identity, draft.linkedFile), error: "" }; }
+    if (!Number.isSafeInteger(signal) || signal < 546) return { plan: undefined, error: "" };
+    if (signal !== draft.signal) return { plan: undefined, error: "Re-enter the proof signal to confirm the saved amount." };
+    try { return { plan: buildPublishPlan(draft.title, draft.body, signal, identity, draft.linkedFile), error: "" }; }
     catch (cause) { return { plan: undefined, error: cause instanceof Error ? cause.message : "Article is invalid." }; }
-  }, [draft.title, draft.body, draft.signal, draft.linkedFile, identity]);
+  }, [draft.title, draft.body, draft.signal, signal, draft.linkedFile, identity]);
   const overBudget = Boolean(budget.plan && budget.plan.carrierBytes > PUBLISH_DATA_CARRIER_LIMIT);
   const words = draft.body.trim() ? draft.body.trim().split(/\s+/u).length : 0;
   const update = (patch: Partial<Draft>) => { setDraft(value => ({ ...value, ...patch, ...(patch.body !== undefined && patch.body !== value.body ? {linkedFile: undefined} : {}) })); setError(""); };
@@ -273,7 +280,14 @@ export function PublishComposer({ address, network, identity, connecting = false
           if (currentScope.current !== upload.scope || link.fileHash !== upload.hash) { setError("The linked file does not match this draft. Recheck the article text."); return; }
           update({linkedFile: {txid: link.txid, fileHash: link.fileHash}}); setUpload(undefined);
         }} />}
-      <div className="publish-publishing-options"><label>Proof signal<input type="number" aria-label="Article proof signal" min={546} step={1} value={draft.signal} onChange={event => update({ signal: Number(event.target.value) })} disabled={busy} /></label>
+      <div className="publish-publishing-options"><label>Proof signal
+        <WholeProofInput aria-label="Article proof signal" min={546} disabled={busy} amount={signal} inputValue={signalInput}
+          setAmount={(amount, raw) => {
+            if (flight.current) return;
+            // Keep the exact edit. Zero is an invalid signal even for readers of numeric-only drafts.
+            update({ signal: Number.isSafeInteger(amount) ? amount : 0, signalInput: raw });
+          }} />
+      </label>
         <FeeRateControl feeRate={draft.feeRate} disabled={busy} inputValue={feeInput}
           setFeeRate={value => update({ feeRate: value })} setInputValue={value => {
             if (flight.current) return;

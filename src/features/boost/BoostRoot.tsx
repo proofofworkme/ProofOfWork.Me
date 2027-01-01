@@ -77,6 +77,7 @@ import {
 } from "../../shared/components/AppStatusRow";
 import { FeeRateControl } from "../../shared/components/FeeRateControl";
 import { assertSalePrice, WholePriceInput } from "../../shared/components/WholePriceInput";
+import { wholeProofAmount, WholeProofInput } from "../../shared/components/WholeProofInput";
 import { FEE_RATE_RULE } from "../../shared/feeRate";
 import { useSocialFeeRate, validSocialFeeRate } from "./socialFeePreference";
 import { SocialFooter } from "../../shared/components/SocialFooter";
@@ -148,11 +149,13 @@ import {
   dataCarrierBytesForPayload,
   ensureWalletNetwork,
   fetchReservedAmoAnchorOutpoints,
+  getWalletNetwork,
   isValidBitcoinAddress,
   scriptForAddress,
   signAndBroadcastBoostPsbt,
   type BoostSpentOutpoint,
   type BoostPaymentPsbt,
+  type UnisatWallet,
 } from "./boostWallet";
 import { ActionTransactionReview, type ActionReview } from "../../shared/components/ActionTransactionReview";
 import { fetchBoostTipWorkCapacity } from "./boostTipWorkCapacity";
@@ -1129,7 +1132,7 @@ export default function BoostRoot({
   const publishWriterOpenRef = useRef(publishWriterOpen);
   publishWriterOpenRef.current = publishWriterOpen;
   const [publishRestoreDraft, setPublishRestoreDraft] = useState<{ address: string; network: BitcoinNetwork;
-    draft: { title: string; body: string; signal: number; feeRate: number; linkedFile?: {txid: string; fileHash: string} } }>();
+    draft: { title: string; body: string; signal: number; signalInput?: string; feeRate: number; linkedFile?: {txid: string; fileHash: string} } }>();
   const [publishReceipts, setPublishReceipts] = useState<ActionReceipt[]>([]);
   const [publishRecoveryError, setPublishRecoveryError] = useState("");
   const [publishRecoveryChecking, setPublishRecoveryChecking] = useState(false);
@@ -1160,7 +1163,7 @@ export default function BoostRoot({
   const [profileLookup, setProfileLookup] = useState(profileRouteValue);
   const [profileTab, setProfileTab] =
     useState<BoostProfileTab>(initialProfileTab);
-  const [listQuery] = useState(() => initialSearchParam("list"));
+  const [listQuery, setListQuery] = useState(() => initialSearchParam("list"));
   const [searchQuery, setSearchQuery] = useState(() => initialSearchParam("q") || initialSearchParam("search"));
   const [indexedSearchQuery, setIndexedSearchQuery] = useState(() => initialSearchParam("q") || initialSearchParam("search"));
   const [routeSearchActive] = useState(() => !(isPublish && isPublishWriterLocation()) && initialSearchView());
@@ -1197,7 +1200,8 @@ export default function BoostRoot({
   const postPageRef = useRef<HTMLElement>(null);
   const feedReturnRef = useRef<{ focus: HTMLElement | null; scroll: Array<{ node: HTMLElement; top: number; left: number }> }>();
   const [postText, setPostText] = useState("");
-  const [postSignalSats, setPostSignalSats] = useState(546);
+  const [postSignalInput, setPostSignalInput] = useState("546");
+  const postSignalSats = wholeProofAmount(postSignalInput);
   const [postWorkAmount, setPostWorkAmount] = useState("0");
   const [postWorkSpendable, setPostWorkSpendable] = useState<bigint | undefined>();
   const [postWorkStatus, setPostWorkStatus] = useState("");
@@ -1280,6 +1284,9 @@ export default function BoostRoot({
   const readStateLabel = busy || searchPending ? "Loading" : "Unavailable";
 
   const items = useMemo(() => payload?.items ?? [], [payload]);
+  const ownerDraft = { listingTarget, listingPriceSats, transferTarget, transferRecipient, feeRate, items };
+  const currentOwnerDraft = useRef(ownerDraft);
+  currentOwnerDraft.current = ownerDraft;
   const activeMarketListings = useMemo(
     () => boostMarketplaceListingsFromItems(items),
     [items],
@@ -1523,6 +1530,7 @@ export default function BoostRoot({
     action,
     additionalProtocolPayloads = [],
     beforeBroadcast,
+    signingWallet,
     onSigned,
     onBroadcast,
     extraExcludedOutpoints = [],
@@ -1536,6 +1544,7 @@ export default function BoostRoot({
     action: BoostActionBusy;
     additionalProtocolPayloads?: string[];
     beforeBroadcast?: () => Promise<void>;
+    signingWallet?: UnisatWallet;
     onSigned?: (txid: string) => void;
     onBroadcast?: () => void;
     extraExcludedOutpoints?: BoostSpentOutpoint[];
@@ -1590,7 +1599,7 @@ export default function BoostRoot({
         psbtHex: paymentPsbt.psbtHex,
         signInputIndexes: paymentPsbt.walletInputIndexes,
         signingAddress: walletAddress,
-        wallet: window.unisat!,
+        wallet: signingWallet ?? window.unisat!,
       });
       onBroadcast?.();
       setStatus({
@@ -2210,7 +2219,7 @@ export default function BoostRoot({
         closeBoostComposer(true);
         setQuoteTarget(undefined);
         setPostText("");
-        setPostSignalSats(546);
+        setPostSignalInput("546");
         setPostWorkAmount("0");
         setPostAttachment(undefined);
         setPostTweetDraft(EMPTY_BOOST_TWEET_DRAFT);
@@ -2226,99 +2235,117 @@ export default function BoostRoot({
     }
   }
 
-  async function publishBoostTransfer(event: FormEvent<HTMLFormElement>) {
+  async function publishBoostOwnerAction(event: FormEvent<HTMLFormElement>, action: "list" | "transfer") {
     event.preventDefault();
-    if (!transferTarget) return;
+    const form = event.currentTarget;
+    const target = action === "list" ? listingTarget : transferTarget;
+    if (!target || paidActionInFlight.current || actionBusy || publishSigning.current) return;
+
+    // Hold this form and its terms from the first wallet check through the result.
+    paidActionInFlight.current = true;
+    setActionBusy(action);
     try {
-      const ready = await ensureBoostWriterReady(true);
-      const ownerAddress = boostOwnerAddress(transferTarget);
-      if (ownerAddress !== ready.walletAddress) {
-        throw new Error("Only the current confirmed Boost owner can transfer it.");
+      if (!validSocialFeeRate(feeRate)) throw new Error(FEE_RATE_RULE);
+      if (action === "list") assertSalePrice(listingPriceSats);
+      const wallet = window.unisat;
+      const preparing = ensureBoostWriterReady();
+      // Starting a connection advances this generation. Any further switch
+      // belongs to a different wallet session, even if the address returns.
+      const generation = walletConnectionGeneration.current;
+      const ready = await preparing;
+      const assertCurrent = () => {
+        const current = currentOwnerDraft.current;
+        const latest = current.items.find(item => boostItemTxid(item) === boostItemTxid(target));
+        if (latest && (!sameBoostWalletAddress(boostOwnerAddress(latest), ready.walletAddress) ||
+            (action === "list" && boostListingForItem(latest)))) {
+          throw new Error("Boost ownership or listing changed. Refresh and review this Boost again.");
+        }
+        const sameTerms = action === "list"
+          ? current.listingTarget === target && current.listingPriceSats === listingPriceSats
+          : current.transferTarget === target && current.transferRecipient === transferRecipient;
+        if (!sameTerms || current.feeRate !== feeRate || !form.isConnected || !walletMounted.current ||
+            generation !== walletConnectionGeneration.current || window.unisat !== wallet ||
+            networkRef.current !== "livenet" || !sameBoostWalletAddress(walletAddressRef.current, ready.walletAddress)) {
+          throw new Error("Boost details or wallet changed. Check the form and try again.");
+        }
+      };
+      assertCurrent();
+      if (!wallet || !sameBoostWalletAddress(boostOwnerAddress(target), ready.walletAddress)) {
+        throw new Error("Only the current confirmed Boost owner can " + action + " this Boost.");
       }
-      const recipient = await resolveBoostTransferRecipient(transferRecipient);
-      if (recipient === ready.walletAddress) {
-        throw new Error("Choose a different Boost owner.");
+      if (!isValidBitcoinAddress(ready.registryAddress, "livenet")) {
+        throw new Error("boost@proofofwork.me receiver is not a valid address.");
       }
+      const verifyOwner = async () => {
+        assertCurrent();
+        const currentNetwork = await getWalletNetwork(wallet);
+        const [active] = (await wallet.getAccounts?.()) ?? [];
+        if (currentNetwork !== "livenet" || !sameBoostWalletAddress(active ?? "", ready.walletAddress)) {
+          throw new Error("Boost wallet or network changed. Reconnect and try again.");
+        }
+        assertCurrent();
+      };
+
+      let protocolPayload: string;
+      if (action === "list") {
+        const sellerPublicKey = (await wallet.getPublicKey?.().catch(() => "")) ?? "";
+        const authorization = boostSaleAuthorizationDraft({
+          anchorScriptPubKey: Buffer.from(
+            scriptForAddress(ready.walletAddress, "livenet", "Boost sale ticket"),
+          ).toString("hex"),
+          boostTxid: boostItemTxid(target),
+          priceSats: listingPriceSats,
+          sellerAddress: ready.walletAddress,
+          sellerPublicKey,
+        });
+        protocolPayload = buildBoostListingPayload(authorization);
+        if (dataCarrierBytesForPayload(protocolPayload) > 100_000) {
+          throw new Error("Boost listing OP_RETURN is over 100 KB.");
+        }
+      } else {
+        const recipient = await resolveBoostTransferRecipient(transferRecipient);
+        if (sameBoostWalletAddress(recipient, ready.walletAddress)) {
+          throw new Error("Choose a different Boost owner.");
+        }
+        protocolPayload = buildBoostTransferPayload(boostItemTxid(target), recipient);
+      }
+      assertCurrent();
       const sent = await broadcastBoostPayload({
-        action: "transfer",
-        paymentLabel: "Boost transfer",
+        action,
+        paymentLabel: action === "list" ? "Boost listing" : "Boost transfer",
         payments: [{ address: ready.registryAddress, amountSats: BOOST_ACTION_PAYMENT_SATS }],
-        protocolPayload: buildBoostTransferPayload(boostItemTxid(transferTarget), recipient),
+        postProtocolPayments: action === "list"
+          ? [{ address: ready.walletAddress, amountSats: BOOST_LISTING_ANCHOR_VALUE_SATS }]
+          : undefined,
+        protocolPayload,
+        beforeBroadcast: verifyOwner,
+        // The signer checks reservations asynchronously and may request the
+        // public-key form of the same signature. Check the owner at each call.
+        signingWallet: {
+          getPublicKey: wallet.getPublicKey?.bind(wallet),
+          signPsbt: async (hex, options) => {
+            await verifyOwner();
+            return wallet.signPsbt!(hex, options);
+          },
+        },
         walletAddress: ready.walletAddress,
       });
-      if (sent) {
+      if (!sent) return;
+      if (action === "list") {
+        setListingTarget(undefined);
+        setListingPriceSats(DEFAULT_LIST_PRICE_SATS);
+      } else {
         setTransferTarget(undefined);
         setTransferRecipient("");
       }
     } catch (error) {
       setStatus({
         tone: "bad",
-        text: error instanceof Error ? error.message : "Boost transfer failed.",
+        text: error instanceof Error ? error.message : "Boost action failed.",
       });
-    }
-  }
-
-  async function publishListing(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!listingTarget) {
-      return;
-    }
-    try {
-      const ready = await ensureBoostWriterReady();
-      const ownerAddress = boostOwnerAddress(listingTarget);
-      if (
-        ownerAddress.trim() !==
-        ready.walletAddress.trim()
-      ) {
-        throw new Error("Only the current Boost owner can list this Boost.");
-      }
-      const priceSats = listingPriceSats;
-      assertSalePrice(priceSats);
-      if (!isValidBitcoinAddress(ready.registryAddress, "livenet")) {
-        throw new Error("boost@proofofwork.me receiver is not a valid address.");
-      }
-      const sellerPublicKey =
-        (await window.unisat?.getPublicKey?.().catch(() => "")) ?? "";
-      const authorization = boostSaleAuthorizationDraft({
-        anchorScriptPubKey: Buffer.from(
-          scriptForAddress(ready.walletAddress, "livenet", "Boost sale ticket"),
-        ).toString("hex"),
-        boostTxid: boostItemTxid(listingTarget),
-        priceSats,
-        sellerAddress: ready.walletAddress,
-        sellerPublicKey,
-      });
-      const protocolPayload = buildBoostListingPayload(authorization);
-      if (dataCarrierBytesForPayload(protocolPayload) > 100_000) {
-        throw new Error("Boost listing OP_RETURN is over 100 KB.");
-      }
-      const sent = await broadcastBoostPayload({
-        action: "list",
-        paymentLabel: "Boost listing",
-        payments: [
-          {
-            address: ready.registryAddress,
-            amountSats: BOOST_ACTION_PAYMENT_SATS,
-          },
-        ],
-        postProtocolPayments: [
-          {
-            address: ready.walletAddress,
-            amountSats: BOOST_LISTING_ANCHOR_VALUE_SATS,
-          },
-        ],
-        protocolPayload,
-        walletAddress: ready.walletAddress,
-      });
-      if (sent) {
-        setListingTarget(undefined);
-        setListingPriceSats(DEFAULT_LIST_PRICE_SATS);
-      }
-    } catch (error) {
-      setStatus({
-        tone: "bad",
-        text: error instanceof Error ? error.message : "Boost listing failed.",
-      });
+    } finally {
+      paidActionInFlight.current = false;
+      setActionBusy(current => current === action ? "" : current);
     }
   }
 
@@ -2699,6 +2726,7 @@ export default function BoostRoot({
     }
     const target = items.find((item) => boostItemTxid(item) === listQuery);
     if (target) {
+      setListQuery("");
       setListingTarget(target);
     }
   }, [items, listQuery, listingTarget]);
@@ -2864,7 +2892,6 @@ export default function BoostRoot({
         setDirectPostOpen(false);
         setPendingPaidAction(undefined);
         setReplyTarget(undefined);
-        setTransferTarget(undefined);
         setReplyText("");
         return;
       }
@@ -3358,8 +3385,11 @@ export default function BoostRoot({
                 } finally { window.clearTimeout(timeout); }
               }
               if (expectedScope !== currentWriterScope.current || expectedSession !== publishRestoreSession.current) return;
+              const signalInput = fields["Proof signal"] ?? "";
+              const signal = wholeProofAmount(signalInput);
               setPublishRestoreDraft({ address: receipt.address, network: receipt.network,
-                draft: { title: fields.Title ?? "", body, signal: Number(fields["Proof signal"] ?? 546), feeRate: Number(fields["Fee rate"] ?? 1), linkedFile } });
+                draft: { title: fields.Title ?? "", body, signalInput, signal: Number.isSafeInteger(signal) ? signal : 0,
+                  feeRate: Number(fields["Fee rate"] ?? 1), linkedFile } });
               openPublishWriter();
             } catch (error) {
               if (expectedScope === currentWriterScope.current && expectedSession === publishRestoreSession.current)
@@ -3495,12 +3525,14 @@ export default function BoostRoot({
           {address ? <button className="secondary" type="button" disabled={Boolean(actionBusy)} onClick={() => setImageEditorOpen(true)}>Profile images</button> : null}
 
           {listingTarget ? (
-            <form className="boost-action-panel" onSubmit={publishListing}>
+            <form className="boost-action-panel" aria-busy={actionBusy === "list"}
+              onSubmit={(event) => void publishBoostOwnerAction(event, "list")}>
               <div className="boost-action-panel-head">
                 <strong>List Boost</strong>
                 <button
                   aria-label="Close listing"
                   className="secondary small"
+                  disabled={Boolean(actionBusy)}
                   onClick={() => setListingTarget(undefined)}
                   type="button"
                 >
@@ -3509,12 +3541,13 @@ export default function BoostRoot({
               </div>
               <label>
                 Price proofs
-                <WholePriceInput price={listingPriceSats} setPrice={setListingPriceSats} />
+                <WholePriceInput price={listingPriceSats} setPrice={setListingPriceSats} disabled={Boolean(actionBusy)} />
               </label>
               <FeeRateControl feeRate={feeRate} setFeeRate={setFeeRate} disabled={Boolean(actionBusy)} />
+              {validSocialFeeRate(feeRate) ? null : <p className="field-note bad" role="alert">{FEE_RATE_RULE}</p>}
               <button
                 className="primary"
-                disabled={Boolean(actionBusy)}
+                disabled={Boolean(actionBusy) || !validSocialFeeRate(feeRate)}
                 type="submit"
               >
                 <span className="button-content">
@@ -3526,12 +3559,14 @@ export default function BoostRoot({
           ) : null}
 
           {transferTarget ? (
-            <form className="boost-action-panel" onSubmit={publishBoostTransfer}>
+            <form className="boost-action-panel" aria-busy={actionBusy === "transfer"}
+              onSubmit={(event) => void publishBoostOwnerAction(event, "transfer")}>
               <div className="boost-action-panel-head">
                 <strong>Transfer Boost</strong>
                 <button
                   aria-label="Close Boost transfer"
                   className="secondary small"
+                  disabled={Boolean(actionBusy)}
                   onClick={() => setTransferTarget(undefined)}
                   type="button"
                 >
@@ -3545,14 +3580,17 @@ export default function BoostRoot({
                 New owner address or ID
                 <input
                   autoComplete="off"
+                  disabled={Boolean(actionBusy)}
                   onChange={(event) => setTransferRecipient(event.target.value)}
                   placeholder="bc1… or name@proofofwork.me"
                   value={transferRecipient}
                 />
               </label>
+              <FeeRateControl feeRate={feeRate} setFeeRate={setFeeRate} disabled={Boolean(actionBusy)} />
+              {validSocialFeeRate(feeRate) ? null : <p className="field-note bad" role="alert">{FEE_RATE_RULE}</p>}
               <button
                 className="primary"
-                disabled={Boolean(actionBusy) || !transferRecipient.trim()}
+                disabled={Boolean(actionBusy) || !transferRecipient.trim() || !validSocialFeeRate(feeRate)}
                 type="submit"
               >
                 <span className="button-content">
@@ -4063,12 +4101,13 @@ export default function BoostRoot({
                 <div className="boost-composer-signals">
                   <label>
                     Proof signal
-                    <input
+                    <WholeProofInput
+                      aria-label="Proof signal"
                       min={0}
-                      onChange={(event) => setPostSignalSats(Number(event.target.value))}
-                      step={1}
-                      type="number"
-                      value={postSignalSats}
+                      disabled={Boolean(actionBusy)}
+                      amount={postSignalSats}
+                      inputValue={postSignalInput}
+                      setAmount={(_, raw) => setPostSignalInput(raw)}
                     />
                   </label>
                   <label>

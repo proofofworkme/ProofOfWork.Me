@@ -18,16 +18,18 @@ const wholePrice = (text: string) => /^\s*\d+\s*$/u.test(text) ? Number(text) : 
  * The price field of a sale form. It takes digits only: a number field reads
  * 25.000 as 25. Any other text stays as typed and counts as 0, which is no price.
  */
-export function WholePriceInput({ price, setPrice, describedBy }: {
+export function WholePriceInput({ price, setPrice, describedBy, disabled }: {
   price: number;
   setPrice: (price: number) => void;
   describedBy?: string;
+  disabled?: boolean;
 }) {
   const [typed, setTyped] = useState<string>();
   return (
     <input
       aria-describedby={describedBy}
       autoComplete="off"
+      disabled={disabled}
       inputMode="numeric"
       onChange={(event) => {
         setTyped(event.target.value);
